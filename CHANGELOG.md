@@ -2,6 +2,11 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.0-alpha.16
+
+- The package check expects a format 003 key (`PNPKP003`) from `--protect`, now that containers are the
+  default (0.1.0-alpha.15's package builds failed that check; pnp itself is unchanged).
+
 ## 0.1.0-alpha.15
 
 - **Containers (format 003), now the default.** The ciphertext no longer has the file's length: it's a container
