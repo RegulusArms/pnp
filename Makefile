@@ -48,9 +48,11 @@ ALL_CFLAGS := $(WARN) $(HARDEN) $(REPRO) -pthread $(CFLAGS) -DPNP_VERSION='"$(VE
 # -lm: the signature scheme's parameter calculator (uss.c: lgamma, exp, log), part of glibc
 ALL_LDFLAGS := $(HARDEN_LD) -pthread $(LDFLAGS) -lm
 
+REMOTE_SRC := src/remote.c src/rcli.c src/keccak.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c
+REMOTE_HDR := src/remote.h src/rcli.h src/keccak.h src/slhdsa.h src/frodo.h src/mlkem.h src/mceliece.h
 GROUP_SRC := src/group.c src/courier.c src/uss.c src/meeting.c src/gmsg.c src/kill.c src/gcli.c src/gmeet.c
-SRC := src/main.c src/tui.c src/keys.c src/format.c src/sandbox.c src/progress.c src/rng.c src/fileio.c src/mac.c src/protect.c src/kdf.c src/blake2b.c src/chacha20.c $(GROUP_SRC)
-HDR := src/group.h src/courier.h src/uss.h src/meeting.h src/gmsg.h src/kill.h src/gcli.h src/pnp.h src/sandbox.h src/keys.h src/progress.h src/format.h src/rng.h src/fileio.h src/mac.h src/protect.h src/kdf.h src/blake2b.h src/chacha20.h build/wordlist.h
+SRC := src/main.c src/tui.c src/keys.c src/format.c src/sandbox.c src/progress.c src/rng.c src/fileio.c src/mac.c src/protect.c src/kdf.c src/blake2b.c src/chacha20.c $(GROUP_SRC) $(REMOTE_SRC)
+HDR := src/group.h src/courier.h src/uss.h src/meeting.h src/gmsg.h src/kill.h src/gcli.h src/pnp.h src/sandbox.h src/keys.h src/progress.h src/format.h src/rng.h src/fileio.h src/mac.h src/protect.h src/kdf.h src/blake2b.h src/chacha20.h $(REMOTE_HDR) build/wordlist.h
 KDF_SRC := src/kdf.c src/blake2b.c src/chacha20.c
 
 .PHONY: all test sanitize analyze install install-udev uninstall deb clean fuzz fuzz-run
@@ -84,9 +86,9 @@ build/test_kdf: tests/test_kdf.c $(KDF_SRC) src/protect.c src/kdf.h src/blake2b.
 build/test_uss: tests/test_uss.c tests/uss_vectors.h src/uss.c src/uss.h src/mac.c src/blake2b.c src/group.c src/fileio.c | build
 	$(CC) $(ALL_CFLAGS) -DPNP_TEST -Isrc -Itests -o $@ tests/test_uss.c src/uss.c src/mac.c src/blake2b.c src/group.c src/fileio.c $(ALL_LDFLAGS)
 
-# PNP Remote's primitives (todo/pubkey.md), not yet linked into pnp itself
-PQ_SRC := src/keccak.c src/slhdsa.c src/frodo.c src/mlkem.c
-PQ_HDR := src/keccak.h src/slhdsa.h src/frodo.h src/mlkem.h
+# PNP Remote's primitives (unit tests; pnp itself links them through REMOTE_SRC)
+PQ_SRC := src/keccak.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c
+PQ_HDR := src/keccak.h src/slhdsa.h src/frodo.h src/mlkem.h src/mceliece.h
 build/test_pq: tests/test_pq.c tests/pq_vectors.h tests/oqs_vectors.h $(PQ_SRC) $(PQ_HDR) | build
 	$(CC) $(ALL_CFLAGS) -Isrc -Itests -o $@ tests/test_pq.c $(PQ_SRC) $(ALL_LDFLAGS)
 
@@ -146,7 +148,7 @@ sanitize:
 # scan-build over the whole build. Any finding fails it: each is fixed, or the code is changed until the tool can
 # see it's sound (see the comment in blake2b.c's compress). Needs gcc 12+, cppcheck and clang-tools.
 analyze: build/wordlist.h
-	for f in $(SRC) $(PQ_SRC); do \
+	for f in $(SRC); do \
 		$(CC) -std=c11 -fanalyzer -Werror -O1 -pthread -Ibuild -c $$f -o /dev/null || exit 1; \
 		$(CC) -std=c11 -fanalyzer -Werror -O1 -pthread -Ibuild -DPNP_TEST -c $$f -o /dev/null || exit 1; \
 	done

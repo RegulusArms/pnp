@@ -1,9 +1,10 @@
-/* Unit tests of PNP Remote's primitives (todo/pubkey.md): SHA-3/SHAKE, SLH-DSA, FrodoKEM and ML-KEM so far. Expected values come
+/* Unit tests of PNP Remote's primitives (todo/pubkey.md): SHA-3/SHAKE, SLH-DSA, FrodoKEM, ML-KEM and Classic McEliece. Expected values come
  * from implementations independent of pnp's C code (tests/pq_vectors.py writes tests/pq_vectors.h: hashlib,
  * OpenSSL 3.5; tests/oqs_vectors.c writes tests/oqs_vectors.h: liboqs) and from FIPS 202's published examples. Prints PASS/FAIL lines; exits with the number of failures. */
 #define _GNU_SOURCE
 #include "keccak.h"
 #include "frodo.h"
+#include "mceliece.h"
 #include "mlkem.h"
 #include "slhdsa.h"
 
@@ -260,8 +261,71 @@ static void test_mlkem(void)
     check(pnp_mlkem_decaps(ss2, ct, sk) == -1, "ML-KEM-1024 refuses a decapsulation key whose H(ek) doesn't match");
 }
 
+/* hands out a vector's encapsulation bytes in order, as liboqs's randombytes did */
+struct fixed_rnd {
+    const uint8_t *p;
+    size_t left;
+    int overrun;
+};
+
+static void fixed_rnd(void *ctx, uint8_t *out, size_t n)
+{
+    struct fixed_rnd *f = ctx;
+    if (n > f->left) {
+        f->overrun = 1;
+        memset(out, 0, n);
+        return;
+    }
+    memcpy(out, f->p, n);
+    f->p += n;
+    f->left -= n;
+}
+
+static void test_mceliece(void)
+{
+    uint8_t *pk = malloc(PNP_MCE_PK), *ernd = malloc(4096), sk[PNP_MCE_SK], ct[PNP_MCE_CT], want_ct[PNP_MCE_CT];
+    uint8_t seed[PNP_MCE_SEED], head[40 + 256], ss[PNP_MCE_SS], ss2[PNP_MCE_SS], h[32];
+    if (!pk || !ernd) {
+        check(0, "Classic McEliece test memory");
+        return;
+    }
+    int keys_ok = 1, ct_ok = 1, dec_ok = 1, rej_ok = 1;
+    /* one vector under the sanitizers: key generation takes far longer there */
+    size_t n = getenv("PNP_SANITIZE") ? 1 : sizeof mce_vectors / sizeof mce_vectors[0];
+    for (size_t i = 0; i < n; i++) {
+        const struct mcev *v = &mce_vectors[i];
+        keys_ok &= from_hex(seed, sizeof seed, v->keygen_rnd) == sizeof seed;
+        size_t elen = from_hex(ernd, 4096, v->encaps_rnd);
+        keys_ok &= pnp_mce_keygen(pk, sk, seed) == 0;
+        pnp_sha3_256(h, pk, PNP_MCE_PK);
+        keys_ok &= same_hex(h, 32, v->pk_sha3);
+        /* the parts pnp's private key shares with the specification's: delta, c, g, then s */
+        keys_ok &= from_hex(head, sizeof head, v->sk_head) == sizeof head && !memcmp(sk, head, sizeof head);
+        pnp_sha3_256(h, sk + PNP_MCE_SK - 1024, 1024);
+        keys_ok &= same_hex(h, 32, v->sk_s_sha3);
+        struct fixed_rnd fr = {ernd, elen, 0};
+        pnp_mce_encaps(ct, ss, pk, fixed_rnd, &fr);
+        ct_ok &= !fr.overrun && fr.left == 0; /* every redraw liboqs made, and no more */
+        ct_ok &= from_hex(want_ct, sizeof want_ct, v->ct) == sizeof want_ct && !memcmp(ct, want_ct, sizeof ct);
+        ct_ok &= same_hex(ss, sizeof ss, v->ss);
+        pnp_mce_decaps(ss2, ct, sk);
+        dec_ok &= !memcmp(ss, ss2, sizeof ss);
+        ct[100] ^= 0x04;
+        pnp_mce_decaps(ss2, ct, sk);
+        ct[100] ^= 0x04;
+        rej_ok &= same_hex(ss2, sizeof ss2, v->ss_reject) && memcmp(ss, ss2, sizeof ss);
+    }
+    check(keys_ok, "Classic McEliece 8192128 public keys (and shared private-key parts) match liboqs's");
+    check(ct_ok, "Classic McEliece 8192128 ciphertexts and shared secrets match liboqs's, redraws included");
+    check(dec_ok, "Classic McEliece 8192128 decapsulation decodes the error vector back");
+    check(rej_ok, "Classic McEliece 8192128 rejects a changed ciphertext (liboqs's implicit-rejection secret)");
+    free(pk);
+    free(ernd);
+}
+
 int main(void)
 {
+    test_mceliece();
     test_mlkem();
     test_frodo();
     test_keccak();

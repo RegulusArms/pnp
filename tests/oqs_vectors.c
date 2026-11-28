@@ -2,7 +2,7 @@
  * pnp's C code). Run by hand, never by make or CI (liboqs isn't a dependency of pnp or its tests):
  *
  *   git clone --depth 1 https://github.com/open-quantum-safe/liboqs.git && cd liboqs
- *   cmake -S . -B build -DOQS_MINIMAL_BUILD="KEM_frodokem_1344_shake;KEM_classic_mceliece_8192128;KEM_ml_kem_1024" \
+ *   cmake -S . -B build -DOQS_ENABLE_KEM_CLASSIC_MCELIECE=ON -DOQS_MINIMAL_BUILD="KEM_frodokem_1344_shake;KEM_classic_mceliece_8192128;KEM_ml_kem_1024" \
  *         -DOQS_USE_OPENSSL=OFF -DOQS_BUILD_ONLY_LIB=ON -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
  *   cc -O2 -I build/include -I src/common/sha3 PNP/tests/oqs_vectors.c build/lib/liboqs.a \
  *      build/lib/liboqs-internal.a -o oqs_vectors && ./oqs_vectors > PNP/tests/oqs_vectors.h
@@ -18,7 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uint8_t stream[4096];
+static uint8_t stream[16384];
 static size_t stream_pos, stream_used;
 
 static void fixed_bytes(uint8_t *out, size_t n)
@@ -90,6 +90,63 @@ static void kem_case(const char *alg, unsigned seed)
     OQS_KEM_free(k);
 }
 
+/* Classic McEliece: pnp's private key has its own layout (the support instead of control bits), so the parts the
+ * two share are recorded: delta, c and g (the first 40 + 2t bytes) and s (the last n/8). Encapsulation may draw
+ * several 256-byte blocks (a draw with a repeated position is redrawn); all of them are recorded. */
+static void mce_case(unsigned seed)
+{
+    OQS_KEM *k = OQS_KEM_new(OQS_KEM_alg_classic_mceliece_8192128);
+    if (!k) {
+        fprintf(stderr, "Classic McEliece 8192128 not built\n");
+        exit(1);
+    }
+    uint8_t *pk = malloc(k->length_public_key), *sk = malloc(k->length_secret_key);
+    uint8_t *ct = malloc(k->length_ciphertext), ss[32], ss2[32], ssr[32];
+    /* SHAKE256 of the seed number: a pattern like kem_case's almost never repeats a 13-bit position, and the
+     * redraw path should be exercised */
+    uint8_t sb = (uint8_t)seed;
+    OQS_SHA3_shake256(stream, sizeof stream, &sb, 1);
+    stream_pos = 0;
+    if (OQS_KEM_keypair(k, pk, sk) != OQS_SUCCESS) {
+        fprintf(stderr, "McEliece keypair failed\n");
+        exit(1);
+    }
+    size_t kg = stream_pos;
+    if (OQS_KEM_encaps(k, ct, ss, pk) != OQS_SUCCESS) {
+        fprintf(stderr, "McEliece encaps failed\n");
+        exit(1);
+    }
+    size_t en = stream_pos - kg;
+    if (OQS_KEM_decaps(k, ss2, ct, sk) != OQS_SUCCESS || memcmp(ss, ss2, 32)) {
+        fprintf(stderr, "McEliece decaps failed\n");
+        exit(1);
+    }
+    ct[100] ^= 0x04;
+    OQS_KEM_decaps(k, ssr, ct, sk);
+    ct[100] ^= 0x04;
+    printf("    {%u, \"", seed);
+    hex(stream, kg);
+    printf("\",\n     \"");
+    hex(stream + kg, en);
+    printf("\",\n     \"");
+    sha3hex(pk, k->length_public_key);
+    printf("\",\n     \"");
+    hex(sk, 40 + 256);
+    printf("\",\n     \"");
+    sha3hex(sk + k->length_secret_key - 1024, 1024);
+    printf("\",\n     \"");
+    hex(ct, k->length_ciphertext);
+    printf("\", \"");
+    hex(ss, 32);
+    printf("\", \"");
+    hex(ssr, 32);
+    printf("\"},\n");
+    free(pk);
+    free(sk);
+    free(ct);
+    OQS_KEM_free(k);
+}
+
 int main(void)
 {
     OQS_randombytes_custom_algorithm(fixed_bytes);
@@ -103,6 +160,12 @@ int main(void)
     printf("static const struct kemv mlkem_vectors[] = {\n");
     for (unsigned s = 1; s <= 3; s++)
         kem_case(OQS_KEM_alg_ml_kem_1024, s);
+    printf("};\n");
+    printf("struct mcev { unsigned seed; const char *keygen_rnd, *encaps_rnd, *pk_sha3, *sk_head, *sk_s_sha3, *ct, "
+           "*ss, *ss_reject; };\n");
+    printf("static const struct mcev mce_vectors[] = {\n");
+    for (unsigned s = 1; s <= 3; s++) /* encapsulation draws 3, 1 and 2 blocks */
+        mce_case(s);
     printf("};\n");
     (void)stream_used;
     return 0;

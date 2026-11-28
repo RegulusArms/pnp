@@ -1,0 +1,838 @@
+/* The command line for PNP Remote (rcli.h; docs/remote.md): identities, trust, key bundles, remote packages.
+ *
+ * State, under $XDG_STATE_HOME/pnp (~/.local/state/pnp), folders 0700 and files 0600:
+ *   identities/FINGERPRINT.pnp-id.pub   identities the user has confirmed (--trust); nothing is trusted otherwise
+ *   remote/BUNDLEID                     the sender's record of the bundle's keys: one byte per key, 1 once used
+ * Every remote encrypt and decrypt prints the warning (rm_warning), whatever -q says. */
+#define _GNU_SOURCE
+#include "rcli.h"
+
+#include "fileio.h"
+#include "group.h"
+#include "pnp.h"
+#include "remote.h"
+#include "rng.h"
+#include "sandbox.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <getopt.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int quiet;
+
+static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void say(const char *fmt, ...)
+{
+    char msg[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    pnp_clean(msg);
+    fprintf(stderr, "pnp: %s\n", msg);
+}
+
+static void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void note(const char *fmt, ...)
+{
+    if (quiet)
+        return;
+    char msg[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    pnp_clean(msg);
+    fprintf(stderr, "pnp: %s\n", msg);
+}
+
+const char *const RM_WARNING_LINES[] = {
+    "WARNING: COMPUTATIONAL SECURITY MODE",
+    "",
+    "You are establishing confidentiality without a",
+    "previously shared one-time pad.",
+    "",
+    "This mode relies on computational hardness",
+    "assumptions that may weaken or fail as mathematics",
+    "and computing capabilities advance.",
+    "",
+    "Its objective is to maximize the economic cost",
+    "of unauthorized decryption, not to guarantee",
+    "that decryption is impossible.",
+    "",
+    "An adversary may retain this package indefinitely",
+    "and decrypt it in the future.",
+    "",
+    "For information-theoretic confidentiality,",
+    "exchange a one-time pad securely in advance.",
+    "",
+    "PNP's preferred answer remains: meet first.",
+    NULL,
+};
+
+void pnp_remote_warning(void)
+{
+    fputc('\n', stderr);
+    for (int i = 0; RM_WARNING_LINES[i]; i++)
+        fprintf(stderr, "  %s\n", RM_WARNING_LINES[i]);
+    fputc('\n', stderr);
+}
+
+static const char *const COMMANDS[] = {"--remote-identity", "--fingerprint", "--trust", "--remote-keygen", "--to",
+                                       "--bundle-info", NULL};
+
+int pnp_is_remote_command(int argc, char **argv)
+{
+    for (int i = 1; i < argc && strcmp(argv[i], "--") != 0; i++)
+        for (int c = 0; COMMANDS[c]; c++)
+            if (!strcmp(argv[i], COMMANDS[c]))
+                return 1;
+    return 0;
+}
+
+/* ---- state folders ---- */
+
+/* $XDG_STATE_HOME/pnp/sub (or ~/.local/state/pnp/sub), created 0700 as needed; malloc'd, or NULL */
+static char *state_dir(const char *sub)
+{
+    const char *x = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
+    char base[4096];
+    if (x && *x)
+        snprintf(base, sizeof base, "%s", x);
+    else if (home && *home)
+        snprintf(base, sizeof base, "%s/.local/state", home);
+    else
+        return NULL;
+    char *p;
+    if (asprintf(&p, "%s/pnp/%s", base, sub) < 0)
+        return NULL;
+    /* every missing level, as mkdir -p would (0700: the XDG state folder and pnp's own are private) */
+    for (char *s = p + 1;; s++) {
+        if (*s == '/' || !*s) {
+            char c = *s;
+            *s = 0;
+            if (mkdir(p, 0700) < 0 && errno != EEXIST) {
+                free(p);
+                return NULL;
+            }
+            *s = c;
+            if (!c)
+                break;
+        }
+    }
+    return p;
+}
+
+static void hex(const uint8_t *b, size_t n, char *out)
+{
+    for (size_t i = 0; i < n; i++)
+        sprintf(out + 2 * i, "%02x", b[i]);
+}
+
+/* the trusted identity with fingerprint fp, into id: 0, or -1 if it isn't trusted (or unreadable) */
+static int trusted(const uint8_t fp[RM_FP_LEN], struct rm_id *id)
+{
+    char h[2 * RM_FP_LEN + 1], err[512], *dir = state_dir("identities"), *path = NULL;
+    int ret = -1;
+    hex(fp, RM_FP_LEN, h);
+    if (dir && asprintf(&path, "%s/%s.pnp-id.pub", dir, h) >= 0 && rm_id_read(id, path, NULL, err, sizeof err) == 0) {
+        uint8_t got[RM_FP_LEN];
+        rm_fingerprint(id->pk, got);
+        ret = memcmp(got, fp, RM_FP_LEN) ? -1 : 0;
+    }
+    free(dir);
+    free(path);
+    return ret;
+}
+
+/* a file name part from a label: letters, digits, ".", "_" and "-" kept, the rest "_" */
+static void name_part(const char *label, char *out, size_t len)
+{
+    size_t i = 0;
+    for (; label[i] && i + 1 < len; i++) {
+        char c = label[i];
+        out[i] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                         c == '-'
+                     ? c
+                     : '_';
+    }
+    out[i] = 0;
+}
+
+static char *join(const char *dir, const char *name)
+{
+    char *p;
+    if (!dir)
+        return strdup(name);
+    return asprintf(&p, "%s/%s", dir, name) < 0 ? NULL : p;
+}
+
+/* the Landlock fence: file access only beneath the folders given, the state folder and the current one */
+static void fence(const char *const *paths, int n)
+{
+    char *dirs[16], *state = state_dir("");
+    int nd = 0;
+    for (int i = 0; i < n && nd < 13; i++)
+        if (paths[i])
+            dirs[nd++] = pnp_dir_of(paths[i]);
+    if (state)
+        dirs[nd++] = state;
+    dirs[nd++] = (char *)".";
+    pnp_sandbox_dirs(dirs, nd);
+    for (int i = 0; i < nd - 1; i++)
+        free(dirs[i]);
+}
+
+struct ropts {
+    const char *identity, *forwho, *out, *passfile;
+    int force, verbose, indefinite, expires_set;
+    long expires_days;
+    uint64_t size;
+    struct protect_opts po;
+};
+
+static const char *g_passfile;
+
+/* rm_id_read's unlock: the passphrase for a protected private identity */
+static int unlock_id(const struct pnp_protect *pp, uint8_t key[32], char *err, size_t errlen)
+{
+    if (pnp_protect_open(pp, key, g_passfile, "the private identity") < 0) {
+        snprintf(err, errlen, "the private identity stays locked");
+        return -1;
+    }
+    return 0;
+}
+
+static int read_id(struct rm_id *id, const char *path, int need_private)
+{
+    char err[1024];
+    if (rm_id_read(id, path, unlock_id, err, sizeof err) < 0) {
+        say("%s", err);
+        return -1;
+    }
+    if (need_private && !id->has_sk) {
+        say("%s is a public identity; this needs your private one (NAME.pnp-id)", path);
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- the commands ---- */
+
+static int cmd_identity(const char *name, const struct ropts *o)
+{
+    char err[1024], part[RM_LABEL_MAX + 1], file[RM_LABEL_MAX + 16];
+    struct rm_id id;
+    struct pnp_rng rng;
+    struct pnp_protect pp;
+    uint8_t key[32];
+    int ret = 1;
+    name_part(name, part, sizeof part);
+    snprintf(file, sizeof file, "%s.pnp-id", part);
+    char *priv = join(o->out, file), *pub = NULL;
+    if (!priv || asprintf(&pub, "%s.pub", priv) < 0)
+        goto out0;
+    if (pnp_rng_start(&rng, o->verbose, "identity key") < 0)
+        goto out0;
+    if (rm_id_new(&id, name, &rng, err, sizeof err) < 0) {
+        say("%s", err);
+        goto out;
+    }
+    if (o->po.on && pnp_protect_make(&pp, key, &o->po, "the private identity") < 0)
+        goto out;
+    if (rm_id_write_priv(&id, priv, o->po.on ? &pp : NULL, key, o->force, err, sizeof err) < 0 ||
+        rm_id_write_pub(&id, pub, o->force, err, sizeof err) < 0) {
+        say("%s", err);
+        goto out;
+    }
+    uint8_t fp[RM_FP_LEN];
+    char fps[80];
+    rm_fingerprint(id.pk, fp);
+    rm_fp_str(fp, fps);
+    printf("%s\n", fps);
+    fflush(stdout);
+    note("made %s (keep it private%s) and %s (give it to your correspondents)", priv,
+         o->po.on ? ", locked with your passphrase" : "", pub);
+    note("its fingerprint (above): read it to each correspondent over another channel, or carry the .pub file to "
+         "them on a pad (pnp FILE) at a meeting, so they can check it before trusting it");
+    ret = 0;
+out:
+    pnp_rng_close(&rng);
+out0:
+    explicit_bzero(&id, sizeof id);
+    explicit_bzero(key, sizeof key);
+    free(priv);
+    free(pub);
+    return ret;
+}
+
+static void print_fp(const char *what, const uint8_t pk[PNP_SLH_PK], const char *label)
+{
+    uint8_t fp[RM_FP_LEN];
+    char fps[80];
+    rm_fingerprint(pk, fp);
+    rm_fp_str(fp, fps);
+    printf("%s %s: %s\n", what, label, fps);
+}
+
+static int cmd_fingerprint(const char *path)
+{
+    char err[1024];
+    struct rm_id id;
+    if (rm_id_read(&id, path, NULL, err, sizeof err) == 0) {
+        print_fp("identity", id.pk, id.label);
+        explicit_bzero(&id, sizeof id);
+        return 0;
+    }
+    struct rm_bundle b;
+    if (rm_bundle_read(path, &b, err, sizeof err) == 0) {
+        print_fp("bundle owned by", b.owner_pk, b.owner_label);
+        return 0;
+    }
+    say("%s", err);
+    return 1;
+}
+
+static int cmd_trust(const char *path)
+{
+    char err[1024], fps[80], h[2 * RM_FP_LEN + 1], line[64];
+    struct rm_id id;
+    if (rm_id_read(&id, path, NULL, err, sizeof err) < 0) {
+        say("%s", err);
+        return 1;
+    }
+    if (id.has_sk) {
+        say("%s is a private identity: trust the public one (.pnp-id.pub)", path);
+        explicit_bzero(&id, sizeof id);
+        return 1;
+    }
+    uint8_t fp[RM_FP_LEN];
+    rm_fingerprint(id.pk, fp);
+    rm_fp_str(fp, fps);
+    char label[RM_LABEL_MAX + 1];
+    snprintf(label, sizeof label, "%s", id.label);
+    pnp_clean(label);
+    fprintf(stderr, "Identity: %s\nFingerprint: %s\n\n", label, fps);
+    fprintf(stderr, "Compare this fingerprint with the one %s gave you over another channel (in person, by phone, or\n"
+                    "on a pad from a meeting). Type yes only if every group matches: ", label);
+    fflush(stderr);
+    if (!fgets(line, sizeof line, stdin) || strcmp(line, "yes\n") != 0) {
+        say("not trusted (nothing changed)");
+        return 1;
+    }
+    char *dir = state_dir("identities"), *dest = NULL;
+    hex(fp, RM_FP_LEN, h);
+    int ret = 1;
+    err[0] = 0;
+    if (!dir || asprintf(&dest, "%s/%s.pnp-id.pub", dir, h) < 0) {
+        say("can't make pnp's state folder (~/.local/state/pnp)");
+    } else if (rm_id_write_pub(&id, dest, 1, err, sizeof err) < 0 || chmod(dest, 0600) < 0) {
+        say("%s", err[0] ? err : strerror(errno));
+    } else {
+        note("trusted %s", label);
+        ret = 0;
+    }
+    free(dir);
+    free(dest);
+    return ret;
+}
+
+static void keygen_progress(uint32_t done, uint32_t n)
+{
+    if (quiet || !isatty(STDERR_FILENO))
+        return;
+    if (1)
+        fprintf(stderr, "\rpnp: key set %u of %u made", done, n), fflush(stderr);
+    if (done == n)
+        fputc('\n', stderr);
+}
+
+static int cmd_keygen(long count, const struct ropts *o)
+{
+    char err[1024];
+    struct rm_id owner, forid, check;
+    struct pnp_rng rng;
+    struct pnp_protect pp;
+    uint8_t key[32], for_fp[RM_FP_LEN];
+    int ret = 1, rng_open = 0;
+    char *pub = NULL, *priv = NULL;
+    memset(&owner, 0, sizeof owner);
+    if (!o->identity || !o->forwho) {
+        say("--remote-keygen needs --identity YOUR.pnp-id and --for THEIR.pnp-id.pub (one bundle per "
+            "correspondent)");
+        return 2;
+    }
+    if (read_id(&forid, o->forwho, 0) < 0)
+        return 1;
+    rm_fingerprint(forid.pk, for_fp);
+    if (trusted(for_fp, &check) < 0) {
+        say("%s isn't trusted yet: check its fingerprint with its owner, then run pnp --trust %s", o->forwho, o->forwho);
+        return 1;
+    }
+    if (read_id(&owner, o->identity, 1) < 0)
+        goto out;
+    int32_t today = grp_today(0);
+    int32_t expires = o->indefinite ? 0 : today + (int32_t)(o->expires_set ? o->expires_days : 365);
+    /* names: OWNER-for-THEM-IDPREFIX.pnp-bundle(.key); the ID isn't known until made, so a random tag stands in */
+    char op[RM_LABEL_MAX + 1], fpn[RM_LABEL_MAX + 1], file[3 * RM_LABEL_MAX], tag[9];
+    uint8_t t[4];
+    if (pnp_rng_start(&rng, o->verbose, "key bundle") < 0)
+        goto out;
+    rng_open = 1;
+    if (pnp_rng_fill(&rng, t, sizeof t, err, sizeof err) < 0) {
+        say("%s", err);
+        goto out;
+    }
+    hex(t, sizeof t, tag);
+    name_part(owner.label, op, sizeof op);
+    name_part(forid.label, fpn, sizeof fpn);
+    snprintf(file, sizeof file, "%s-for-%s-%s.pnp-bundle", op, fpn, tag);
+    pub = join(o->out, file);
+    if (!pub || asprintf(&priv, "%s.key", pub) < 0)
+        goto out;
+    if (o->po.on && pnp_protect_make(&pp, key, &o->po, "the private bundle") < 0)
+        goto out;
+    note("making %ld key sets (Classic McEliece 8192128 + FrodoKEM-1344 + ML-KEM-1024 each; about 1.4 MB and a "
+         "second or two per key)...", count);
+    if (rm_bundle_make(pub, priv, &owner, for_fp, (uint32_t)count, expires, o->po.on ? &pp : NULL, key, o->force,
+                       &rng, keygen_progress, err, sizeof err) < 0) {
+        say("%s", err);
+        goto out;
+    }
+    char day[16];
+    grp_day_str(expires, day);
+    note("made %s (send it to %s) and %s (keep it: it opens what they send)", pub, forid.label, priv);
+    note("%ld keys, each opens one package; valid %s", count, expires ? day : "with no expiry date");
+    if (!expires)
+        note("note: a bundle with no expiry keeps unused keys around indefinitely (harvest-and-wait has longer)");
+    ret = 0;
+out:
+    if (rng_open)
+        pnp_rng_close(&rng);
+    explicit_bzero(&owner, sizeof owner);
+    explicit_bzero(key, sizeof key);
+    free(pub);
+    free(priv);
+    return ret;
+}
+
+/* the sender's record for bundle b: picks and marks the lowest unused key (fsynced before anything is written);
+ * -1 after saying why */
+static int take_key(const struct rm_bundle *b, uint32_t *idx)
+{
+    char h[2 * RM_ID_LEN + 1], *dir = state_dir("remote"), *path = NULL;
+    uint8_t used[RM_MAX_KEYS];
+    int ret = -1, fd = -1;
+    hex(b->id, RM_ID_LEN, h);
+    if (!dir || asprintf(&path, "%s/%s", dir, h) < 0) {
+        say("can't make pnp's state folder (~/.local/state/pnp)");
+        goto out;
+    }
+    fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    memset(used, 0, sizeof used);
+    if (fd < 0 || read(fd, used, b->count) < 0) {
+        say("can't open %s: %s", path, strerror(errno));
+        goto out;
+    }
+    uint32_t i = 0;
+    while (i < b->count && used[i])
+        i++;
+    if (i == b->count) {
+        say("every key of this bundle has been used (%u packages sent): ask %s for a new bundle", b->count,
+            b->owner_label);
+        goto out;
+    }
+    uint8_t one = 1;
+    if (pwrite(fd, &one, 1, (off_t)i) != 1 || fsync(fd) < 0) {
+        say("can't record the key as used in %s: %s", path, strerror(errno));
+        goto out;
+    }
+    *idx = i;
+    if (b->count - i - 1 <= b->count / 10)
+        note("this bundle has %u key%s left after this one", b->count - i - 1, b->count - i - 1 == 1 ? "" : "s");
+    ret = 0;
+out:
+    if (fd >= 0)
+        close(fd);
+    free(dir);
+    free(path);
+    return ret;
+}
+
+static int cmd_to(const char *bundle, const char *in, const struct ropts *o)
+{
+    char err[1024];
+    struct rm_bundle b;
+    struct rm_id me, owner;
+    struct pnp_rng rng;
+    uint8_t myfp[RM_FP_LEN], ownfp[RM_FP_LEN];
+    int ret = 1, rng_open = 0;
+    char *out = NULL;
+    memset(&me, 0, sizeof me);
+    if (!o->identity) {
+        say("--to needs --identity YOUR.pnp-id: every package is signed, so the recipient knows it's from you");
+        return 2;
+    }
+    pnp_remote_warning();
+    if (rm_bundle_read(bundle, &b, err, sizeof err) < 0) {
+        say("%s", err);
+        return 1;
+    }
+    rm_fingerprint(b.owner_pk, ownfp);
+    if (trusted(ownfp, &owner) < 0) {
+        say("this bundle's owner (%s) isn't trusted yet: check their identity's fingerprint with them, then pnp "
+            "--trust THEIR.pnp-id.pub", b.owner_label);
+        return 1;
+    }
+    if (read_id(&me, o->identity, 1) < 0)
+        goto out;
+    rm_fingerprint(me.pk, myfp);
+    if (memcmp(myfp, b.for_fp, RM_FP_LEN)) {
+        say("this bundle was made for someone else, not for %s: each correspondent needs their own bundle (two "
+            "senders using one would pick the same keys)", me.label);
+        goto out;
+    }
+    int32_t today = grp_today(0);
+    if (b.expires && today > b.expires) {
+        char day[16];
+        grp_day_str(b.expires, day);
+        say("this bundle expired on %s: ask %s for a new one", day, b.owner_label);
+        goto out;
+    }
+    if (o->out)
+        out = strdup(o->out);
+    else if (asprintf(&out, "%s.pnp", in) < 0)
+        out = NULL;
+    if (!out)
+        goto out;
+    const char *paths[] = {bundle, in, out, o->identity};
+    if (pnp_rng_start(&rng, o->verbose, "package") < 0)
+        goto out;
+    rng_open = 1;
+    fence(paths, 4);
+    uint32_t idx;
+    if (take_key(&b, &idx) < 0)
+        goto out;
+    note("encrypting %s for %s with key %u of %u (signing takes a few seconds)...", in, b.owner_label, idx + 1,
+         b.count);
+    if (rm_pkg_encrypt(in, out, bundle, &b, idx, &me, o->size, o->force, &rng, err, sizeof err) < 0) {
+        say("%s (key %u is recorded as used all the same: a key is never risked twice)", err, idx + 1);
+        goto out;
+    }
+    note("wrote %s: PNP Remote, COMPUTATIONAL SECURITY", out);
+    ret = 0;
+out:
+    if (rng_open)
+        pnp_rng_close(&rng);
+    explicit_bzero(&me, sizeof me);
+    free(out);
+    return ret;
+}
+
+static int cmd_info(const char *path)
+{
+    char err[1024], day[16], h[2 * RM_ID_LEN + 1];
+    struct rm_bundle b;
+    struct rm_bkey k;
+    uint8_t states[RM_MAX_KEYS];
+    if (rm_bundle_read(path, &b, err, sizeof err) == 0) {
+        hex(b.id, RM_ID_LEN, h);
+        printf("public key bundle %s\nowner: %s\n", h, b.owner_label);
+        struct rm_id f;
+        char fps[80];
+        rm_fp_str(b.for_fp, fps);
+        if (trusted(b.for_fp, &f) == 0)
+            printf("for: %s\n", f.label);
+        else
+            printf("for: the identity %s (yours, if this bundle was sent to you)\n", fps);
+        grp_day_str(b.created, day);
+        printf("made: %s\n", day);
+        grp_day_str(b.expires, day);
+        printf("expires: %s\n", b.expires ? day : "never");
+        char *dir = state_dir("remote"), *sp = NULL;
+        uint8_t used[RM_MAX_KEYS];
+        memset(used, 0, sizeof used);
+        if (dir && asprintf(&sp, "%s/%s", dir, h) >= 0) {
+            int fd = open(sp, O_RDONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                if (read(fd, used, b.count) < 0)
+                    memset(used, 0, sizeof used);
+                close(fd);
+            }
+        }
+        free(dir);
+        free(sp);
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < b.count; i++)
+            n += used[i] != 0;
+        printf("keys: %u, used by you: %u, left: %u\n", b.count, n, b.count - n);
+        return 0;
+    }
+    if (rm_bkey_read(path, &k, states, sizeof states, err, sizeof err) == 0) {
+        hex(k.id, RM_ID_LEN, h);
+        printf("private key bundle %s%s\n", h, k.prot ? " (locked with a passphrase)" : "");
+        struct rm_id f;
+        printf("for: %s\n", trusted(k.for_fp, &f) == 0 ? f.label : "(an identity no longer trusted)");
+        grp_day_str(k.expires, day);
+        printf("expires: %s\n", k.expires ? day : "never");
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < k.count; i++)
+            n += states[i] != 0;
+        printf("keys: %u, used and destroyed: %u, left: %u\n", k.count, n, k.count - n);
+        return 0;
+    }
+    say("%s isn't a key bundle", path);
+    return 1;
+}
+
+/* ---- decrypting (called by pnp_decrypt for a PNPRC001 file) ---- */
+
+/* the private bundle for bundle ID id: given, or found beside the package or in the current folder */
+static char *find_bkey(const char *pkg, const uint8_t id[RM_ID_LEN], char *const *keys, int nkeys)
+{
+    char err[512];
+    struct rm_bkey k;
+    for (int i = 0; i < nkeys; i++)
+        if (rm_bkey_read(keys[i], &k, NULL, 0, err, sizeof err) == 0 && !memcmp(k.id, id, RM_ID_LEN))
+            return strdup(keys[i]);
+    if (nkeys)
+        return NULL;
+    char *dirs[2] = {pnp_dir_of(pkg), strdup(".")};
+    char *found = NULL;
+    for (int d = 0; d < 2 && !found; d++) {
+        DIR *dp = dirs[d] ? opendir(dirs[d]) : NULL;
+        struct dirent *e;
+        while (dp && !found && (e = readdir(dp))) {
+            size_t l = strlen(e->d_name);
+            if (l < 15 || strcmp(e->d_name + l - 15, ".pnp-bundle.key") != 0)
+                continue;
+            char *p = join(dirs[d], e->d_name);
+            if (p && rm_bkey_read(p, &k, NULL, 0, err, sizeof err) == 0 && !memcmp(k.id, id, RM_ID_LEN))
+                found = p;
+            else
+                free(p);
+        }
+        if (dp)
+            closedir(dp);
+    }
+    free(dirs[0]);
+    free(dirs[1]);
+    return found;
+}
+
+int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char *out_opt, int force,
+                       const char *passfile, int verify)
+{
+    char err[1024];
+    struct rm_pkg p;
+    struct rm_bkey k;
+    struct rm_id sender;
+    uint8_t key[32];
+    int ret = 1;
+    char *bkey = NULL, *out = NULL;
+    pnp_remote_warning();
+    if (rm_pkg_peek(pkg, &p, err, sizeof err) < 0) {
+        say("%s", err);
+        return 1;
+    }
+    bkey = find_bkey(pkg, p.bundle_id, keys, nkeys);
+    if (!bkey) {
+        say("no private bundle for %s: give it with -k NAME.pnp-bundle.key (it's the bundle you made for the "
+            "sender)", pkg);
+        return 1;
+    }
+    if (rm_bkey_read(bkey, &k, NULL, 0, err, sizeof err) < 0) {
+        say("%s", err);
+        goto out;
+    }
+    if (trusted(k.for_fp, &sender) < 0) {
+        say("the bundle was made for an identity that is no longer in your trusted identities: trust it again "
+            "(pnp --trust) to check this package's signature");
+        goto out;
+    }
+    if (!verify) {
+        if (out_opt)
+            out = strdup(out_opt);
+        else {
+            size_t l = strlen(pkg);
+            if (l > 4 && !strcmp(pkg + l - 4, ".pnp"))
+                out = strndup(pkg, l - 4);
+            else {
+                say("%s doesn't end in .pnp: name the output with -o", pkg);
+                goto out;
+            }
+        }
+        if (!out)
+            goto out;
+    }
+    if (k.prot) {
+        g_passfile = passfile;
+        if (pnp_protect_open(&k.pp, key, passfile, "the private bundle") < 0)
+            goto out;
+    }
+    const char *paths[] = {pkg, bkey, out};
+    fence(paths, 3);
+    note("checking %s's signature, then decrypting (PNP Remote: COMPUTATIONAL SECURITY)...", sender.label);
+    if (rm_pkg_decrypt(pkg, bkey, sender.pk, k.prot ? key : NULL, out, force, verify, err, sizeof err) < 0) {
+        say("%s", err);
+        goto out;
+    }
+    if (err[0])
+        say("warning: %s", err);
+    if (verify)
+        note("%s checks out: signed by %s, intact (nothing written; the key was kept)", pkg, sender.label);
+    else
+        note("wrote %s: from %s (signature checked), PNP Remote, COMPUTATIONAL SECURITY; key %u destroyed", out,
+             sender.label, (unsigned)p.idx + 1);
+    ret = 0;
+out:
+    explicit_bzero(key, sizeof key);
+    free(bkey);
+    free(out);
+    return ret;
+}
+
+int pnp_is_remote_package(const char *path)
+{
+    uint8_t m[RM_MAGIC_LEN];
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    int r = read(fd, m, sizeof m) == (ssize_t)sizeof m && !memcmp(m, RM_MAGIC_PKG, RM_MAGIC_LEN);
+    close(fd);
+    return r;
+}
+
+/* ---- the command line ---- */
+
+int pnp_remote_cli(int argc, char **argv)
+{
+    enum { O_IDENTITY = 400, O_FP, O_TRUST, O_KEYGEN, O_TO, O_INFO, O_ID, O_FOR, O_EXPIRES, O_INDEF, O_PROTECT, O_KDF,
+           O_PASSFILE, O_SIZE };
+    static const struct option lo[] = {
+        {"remote-identity", required_argument, NULL, O_IDENTITY}, {"fingerprint", no_argument, NULL, O_FP},
+        {"trust", no_argument, NULL, O_TRUST},       {"remote-keygen", required_argument, NULL, O_KEYGEN},
+        {"to", required_argument, NULL, O_TO},       {"bundle-info", no_argument, NULL, O_INFO},
+        {"identity", required_argument, NULL, O_ID}, {"for", required_argument, NULL, O_FOR},
+        {"expires", required_argument, NULL, O_EXPIRES}, {"indefinite", no_argument, NULL, O_INDEF},
+        {"protect", no_argument, NULL, O_PROTECT},   {"kdf-memory", required_argument, NULL, O_KDF},
+        {"passphrase-file", required_argument, NULL, O_PASSFILE}, {"size", required_argument, NULL, O_SIZE},
+        {"output", required_argument, NULL, 'o'},    {"force", no_argument, NULL, 'f'},
+        {"quiet", no_argument, NULL, 'q'},           {"verbose", no_argument, NULL, 'v'},
+        {NULL, 0, NULL, 0},
+    };
+    struct ropts o;
+    memset(&o, 0, sizeof o);
+    o.po.mib = PNP_PROTECT_MIB;
+    int cmd = 0, c;
+    const char *cmdarg = NULL;
+    long count = 0;
+    optind = 0;
+    while ((c = getopt_long(argc, argv, "o:fqv", lo, NULL)) != -1) {
+        char *end;
+        switch (c) {
+        case O_IDENTITY: case O_FP: case O_TRUST: case O_KEYGEN: case O_TO: case O_INFO:
+            if (cmd) {
+                say("one command at a time");
+                return 2;
+            }
+            cmd = c, cmdarg = optarg;
+            break;
+        case O_ID: o.identity = optarg; break;
+        case O_FOR: o.forwho = optarg; break;
+        case O_EXPIRES:
+            errno = 0;
+            o.expires_days = strtol(optarg, &end, 10);
+            if (errno || *end || o.expires_days < 1 || o.expires_days > 36500) {
+                say("--expires takes a number of days from 1 to 36500");
+                return 2;
+            }
+            o.expires_set = 1;
+            break;
+        case O_INDEF: o.indefinite = 1; break;
+        case O_PROTECT: o.po.on = 1; break;
+        case O_KDF:
+            errno = 0;
+            o.po.mib = (uint32_t)strtoul(optarg, &end, 10);
+            if (errno || *end || o.po.mib < PNP_PROTECT_MIB_MIN || o.po.mib > PNP_PROTECT_MIB_MAX) {
+                say("--kdf-memory takes MiB from %u to %u", PNP_PROTECT_MIB_MIN, PNP_PROTECT_MIB_MAX);
+                return 2;
+            }
+            break;
+        case O_PASSFILE: o.po.passfile = o.passfile = optarg; break;
+        case O_SIZE: {
+            unsigned long long n = strtoull(optarg, &end, 10);
+            int shift = !*end ? 0 : !end[1] ? (*end == 'K' ? 10 : *end == 'M' ? 20 : *end == 'G' ? 30 : -1) : -1;
+            if (shift < 0 || n == 0 || n > (RM_PKG_MAX_N >> shift)) {
+                say("--size takes bytes (or K, M, G), from 1M to 256G");
+                return 2;
+            }
+            o.size = (uint64_t)n << shift;
+            if (o.size < RM_PKG_MIN_N) {
+                say("--size: a remote package is at least 1M");
+                return 2;
+            }
+            break;
+        }
+        case 'o': o.out = optarg; break;
+        case 'f': o.force = 1; break;
+        case 'q': quiet = 1; break;
+        case 'v': o.verbose = 1; break;
+        default: return 2;
+        }
+    }
+    pnp_set_quiet(quiet);
+    g_passfile = o.passfile;
+    if (o.indefinite && o.expires_set) {
+        say("--expires and --indefinite don't go together");
+        return 2;
+    }
+    if ((o.expires_set || o.indefinite || o.forwho) && cmd != O_KEYGEN) {
+        say("--for, --expires and --indefinite go with --remote-keygen");
+        return 2;
+    }
+    if (o.size && cmd != O_TO) {
+        say("--size goes with --to");
+        return 2;
+    }
+    int nargs = argc - optind;
+    switch (cmd) {
+    case O_IDENTITY:
+        if (nargs) {
+            say("--remote-identity NAME takes no file");
+            return 2;
+        }
+        return cmd_identity(cmdarg, &o);
+    case O_FP:
+    case O_TRUST:
+    case O_INFO:
+        if (nargs != 1) {
+            say("give one file");
+            return 2;
+        }
+        return cmd == O_FP ? cmd_fingerprint(argv[optind]) : cmd == O_TRUST ? cmd_trust(argv[optind])
+                                                                             : cmd_info(argv[optind]);
+    case O_KEYGEN:
+        errno = 0;
+        count = strtol(cmdarg, NULL, 10);
+        if (count < 1 || count > RM_MAX_KEYS || nargs) {
+            say("--remote-keygen N: N keys, from 1 to %d", RM_MAX_KEYS);
+            return 2;
+        }
+        return cmd_keygen(count, &o);
+    case O_TO:
+        if (nargs != 1) {
+            say("--to BUNDLE --identity YOUR.pnp-id FILE: one file at a time");
+            return 2;
+        }
+        return cmd_to(cmdarg, argv[optind], &o);
+    }
+    return 2;
+}

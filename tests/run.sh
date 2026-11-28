@@ -821,6 +821,10 @@ R="$PWD"
 cd "$T" && source "$R/tests/group.sh"
 cd "$R"
 
+# --- PNP Remote: identities, trust, bundles, remote packages (tests/remote.sh)
+source "$R/tests/remote.sh"
+cd "$R"
+
 # --- the fuzz harnesses (tests/fuzz/), run once on their seeds: they build and pass here (make fuzz-run fuzzes)
 tests/fuzz/seeds.sh "$PNP" "$T/seeds" >/dev/null
 for f in header keys passfile verify group kill courier; do

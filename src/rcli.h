@@ -1,0 +1,19 @@
+/* PNP Remote's command line (rcli.c): --remote-identity, --fingerprint, --trust, --remote-keygen, --to,
+ * --bundle-info; and decrypting a remote package, which pnp_decrypt hands over when it sees one. */
+#ifndef PNP_RCLI_H
+#define PNP_RCLI_H
+
+/* 1 if the command line holds a PNP Remote command */
+int pnp_is_remote_command(int argc, char **argv);
+/* runs it; the exit status */
+int pnp_remote_cli(int argc, char **argv);
+/* 1 if path starts with a remote package's magic */
+int pnp_is_remote_package(const char *path);
+/* decrypts (or with verify, checks) a remote package; keys: -k files (the private bundle). Exit status. */
+int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char *out_opt, int force,
+                       const char *passfile, int verify);
+/* the warning shown before every remote encrypt and decrypt, line by line (NULL-terminated), and printing it */
+extern const char *const RM_WARNING_LINES[];
+void pnp_remote_warning(void);
+
+#endif

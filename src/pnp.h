@@ -43,6 +43,15 @@ char *pnp_secure_buf(int which);
 /* replaces control characters in s with "?", so a file name printed can't drive the terminal */
 void pnp_clean(char *s);
 
+/* For PNP Remote (rcli.c), main.c's own machinery: -q; the random sources (refusing without a hardware one, saying
+ * which make the bytes, what: "pad", "key bundle"...); a new passphrase lock (asked twice, memory checked, KDF with
+ * progress); unlocking with a passphrase. Each 0, or -1 after saying why. */
+struct pnp_rng;
+struct pnp_protect;
+void pnp_set_quiet(int q);
+int pnp_rng_start(struct pnp_rng *rng, int verbose, const char *what);
+int pnp_protect_make(struct pnp_protect *pp, uint8_t key[32], const struct protect_opts *po, const char *what);
+int pnp_protect_open(const struct pnp_protect *pp, uint8_t key[32], const char *passfile, const char *what);
 /* the interactive mode: "pnp" alone in a terminal */
 int pnp_tui(void);
 
