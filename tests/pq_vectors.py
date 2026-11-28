@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Writes tests/pq_vectors.h: expected values for PNP Remote's primitives, from implementations independent of
-pnp's C code (Python's hashlib for SHA-3/SHAKE). Run by hand (CI has no Python):
+pnp's C code: Python's hashlib for SHA-3/SHAKE, OpenSSL 3.5+ (/usr/bin/openssl) for SLH-DSA and ML-KEM. Each run makes
+fresh SLH-DSA keys, so the file changes every time; any run's output is a valid test. Run by hand (CI has no
+Python):
     python3 tests/pq_vectors.py > tests/pq_vectors.h
 The message for length n is bytes (i*7+3) mod 256, as msg() in tests/test_pq.c."""
-import hashlib
+import hashlib, os, re, subprocess, tempfile
+
+OPENSSL = "/usr/bin/openssl"
 
 def msg(n):
     return bytes((i * 7 + 3) & 0xff for i in range(n))
@@ -18,4 +22,57 @@ for n in LENS:
     print(f'    {{"sha3-512", {n}, 64, "{hashlib.sha3_512(m).hexdigest()}"}},')
     print(f'    {{"shake128", {n}, 400, "{hashlib.shake_128(m).hexdigest(400)}"}},')
     print(f'    {{"shake256", {n}, 300, "{hashlib.shake_256(m).hexdigest(300)}"}},')
+print("};")
+
+def ossl(*args, **kw):
+    return subprocess.run([OPENSSL, *args], check=True, capture_output=True, **kw).stdout
+
+def slh_case(mlen, ctx):
+    """An OpenSSL SLH-DSA-SHAKE-256s key, and its deterministic signature of msg(mlen) under ctx."""
+    with tempfile.TemporaryDirectory() as d:
+        k, m, sg = (os.path.join(d, x) for x in ("k.pem", "m", "s"))
+        ossl("genpkey", "-algorithm", "SLH-DSA-SHAKE-256s", "-out", k)
+        text = ossl("pkey", "-in", k, "-text", "-noout").decode()
+        priv = re.search(r"priv:\n((?:\s+[0-9a-f:]+\n)+)", text).group(1)
+        sk = bytes.fromhex(re.sub(r"[\s:]", "", priv))
+        assert len(sk) == 128
+        open(m, "wb").write(msg(mlen))
+        opts = ["-pkeyopt", "deterministic:1"]
+        if ctx:
+            opts += ["-pkeyopt", "hexcontext-string:" + ctx.hex()]
+        ossl("pkeyutl", "-sign", "-rawin", "-inkey", k, "-in", m, "-out", sg, *opts)
+        sig = open(sg, "rb").read()
+        assert len(sig) == 29792
+        return sk, sig
+
+print("struct slhv { size_t mlen; const char *ctx_hex, *sk_hex, *sig_sha3; };")
+print("static const struct slhv slh_vectors[] = {")
+for mlen, ctx in [(1, b""), (5, bytes([1, 2])), (1000, bytes(range(255)))]:
+    sk, sig = slh_case(mlen, ctx)
+    print(f'    {{{mlen}, "{ctx.hex()}", "{sk.hex()}", "{hashlib.sha3_256(sig).hexdigest()}"}},')
+print("};")
+
+def pem_field(text, name):
+    m = re.search(name + r":\n((?:\s+[0-9a-f:]+\n)+)", text)
+    return bytes.fromhex(re.sub(r"[\s:]", "", m.group(1)))
+
+def mlkem_case(seed):
+    """An OpenSSL ML-KEM-1024 key from seed (d || z), and an OpenSSL encapsulation to it."""
+    with tempfile.TemporaryDirectory() as d:
+        k, pub, ct, ss = (os.path.join(d, x) for x in ("k.pem", "pub.pem", "ct", "ss"))
+        ossl("genpkey", "-algorithm", "ML-KEM-1024", "-pkeyopt", "hexseed:" + seed.hex(), "-out", k)
+        text = ossl("pkey", "-in", k, "-text", "-noout").decode()
+        dk, ek = pem_field(text, "dk"), pem_field(text, "ek")
+        assert len(dk) == 3168 and len(ek) == 1568
+        ossl("pkey", "-in", k, "-pubout", "-out", pub)
+        ossl("pkeyutl", "-encap", "-pubin", "-inkey", pub, "-out", ct, "-secret", ss)
+        return dk, ek, open(ct, "rb").read(), open(ss, "rb").read()
+
+print("struct mlkv { const char *seed, *dk_sha3, *ek_sha3, *ct, *ss; };")
+print("static const struct mlkv mlkem_openssl[] = {")
+for n in range(2):
+    seed = os.urandom(64)
+    dk, ek, ct, ss = mlkem_case(seed)
+    print(f'    {{"{seed.hex()}", "{hashlib.sha3_256(dk).hexdigest()}", "{hashlib.sha3_256(ek).hexdigest()}",')
+    print(f'     "{ct.hex()}", "{ss.hex()}"}},')
 print("};")

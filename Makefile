@@ -85,8 +85,9 @@ build/test_uss: tests/test_uss.c tests/uss_vectors.h src/uss.c src/uss.h src/mac
 	$(CC) $(ALL_CFLAGS) -DPNP_TEST -Isrc -Itests -o $@ tests/test_uss.c src/uss.c src/mac.c src/blake2b.c src/group.c src/fileio.c $(ALL_LDFLAGS)
 
 # PNP Remote's primitives (todo/pubkey.md), not yet linked into pnp itself
-PQ_SRC := src/keccak.c
-build/test_pq: tests/test_pq.c tests/pq_vectors.h $(PQ_SRC) src/keccak.h | build
+PQ_SRC := src/keccak.c src/slhdsa.c src/frodo.c src/mlkem.c
+PQ_HDR := src/keccak.h src/slhdsa.h src/frodo.h src/mlkem.h
+build/test_pq: tests/test_pq.c tests/pq_vectors.h tests/oqs_vectors.h $(PQ_SRC) $(PQ_HDR) | build
 	$(CC) $(ALL_CFLAGS) -Isrc -Itests -o $@ tests/test_pq.c $(PQ_SRC) $(ALL_LDFLAGS)
 
 build/xorcheck: tests/xorcheck.c | build

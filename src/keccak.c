@@ -25,31 +25,47 @@ static const unsigned rho_off[25] = {
     18, 2, 61, 56, 14,
 };
 
-static uint64_t rotl(uint64_t v, unsigned n)
+/* rotate left; the masks make n = 0 well defined without a branch (compilers turn this into one rol) */
+static inline uint64_t rotl(uint64_t v, unsigned n)
 {
-    return n ? (v << n) | (v >> (64 - n)) : v;
+    return (v << (n & 63)) | (v >> ((64 - n) & 63));
 }
+
+/* pi's destination for lane x + 5y: (x, y) moves to (y, 2x + 3y mod 5), written out so no % is left in the loop */
+static const unsigned pi_dst[25] = {
+    0, 10, 20, 5, 15,
+    16, 1, 11, 21, 6,
+    7, 17, 2, 12, 22,
+    23, 8, 18, 3, 13,
+    14, 24, 9, 19, 4,
+};
 
 void pnp_keccak_f1600(uint64_t a[25])
 {
     for (int r = 0; r < 24; r++) {
-        uint64_t c[5], b[25];
+        uint64_t c[5], d[5], b[25];
         /* theta: each lane gets the parity of two neighbouring columns */
         for (int x = 0; x < 5; x++)
             c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
-        for (int x = 0; x < 5; x++) {
-            uint64_t d = c[(x + 4) % 5] ^ rotl(c[(x + 1) % 5], 1);
-            for (int y = 0; y < 25; y += 5)
-                a[x + y] ^= d;
-        }
-        /* rho and pi: rotate each lane, then move (x, y) to (y, 2x + 3y) */
-        for (int x = 0; x < 5; x++)
-            for (int y = 0; y < 5; y++)
-                b[y + 5 * ((2 * x + 3 * y) % 5)] = rotl(a[x + 5 * y], rho_off[x + 5 * y]);
-        /* chi: the only non-linear step, along each row */
+        d[0] = c[4] ^ rotl(c[1], 1);
+        d[1] = c[0] ^ rotl(c[2], 1);
+        d[2] = c[1] ^ rotl(c[3], 1);
+        d[3] = c[2] ^ rotl(c[4], 1);
+        d[4] = c[3] ^ rotl(c[0], 1);
         for (int y = 0; y < 25; y += 5)
             for (int x = 0; x < 5; x++)
-                a[x + y] = b[x + y] ^ (~b[(x + 1) % 5 + y] & b[(x + 2) % 5 + y]);
+                a[x + y] ^= d[x];
+        /* rho and pi: rotate each lane, then move it to its new place */
+        for (int i = 0; i < 25; i++)
+            b[pi_dst[i]] = rotl(a[i], rho_off[i]);
+        /* chi: the only non-linear step, along each row */
+        for (int y = 0; y < 25; y += 5) {
+            a[y + 0] = b[y + 0] ^ (~b[y + 1] & b[y + 2]);
+            a[y + 1] = b[y + 1] ^ (~b[y + 2] & b[y + 3]);
+            a[y + 2] = b[y + 2] ^ (~b[y + 3] & b[y + 4]);
+            a[y + 3] = b[y + 3] ^ (~b[y + 4] & b[y + 0]);
+            a[y + 4] = b[y + 4] ^ (~b[y + 0] & b[y + 1]);
+        }
         /* iota */
         a[0] ^= round_const[r];
     }
