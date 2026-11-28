@@ -36,6 +36,8 @@ fresh() { rm -rf "$T/w" && mkdir "$T/w"; }
 "$B/test_kdf" || fails=$((fails + $?))
 # --- the group signature's hash family and parameters (unit tests of src/uss.c)
 "$B/test_uss" || fails=$((fails + $?))
+# --- PNP Remote's primitives (unit tests of src/keccak.c, ...)
+"$B/test_pq" || fails=$((fails + $?))
 
 # --- encrypt and decrypt: format 3 (containers, the default) and format 2
 bucket() { local n=$((1 << 20)); while ((n < $1 + 16)); do n=$((n * 2)); done; echo $n; } # docs/format.md

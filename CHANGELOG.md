@@ -2,6 +2,10 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.0
+
+- Start of the 0.1.1 series (work on an optional public-key layer; nothing user-facing has changed yet).
+
 ## 0.1.0-alpha.16
 
 - The package check expects a format 003 key (`PNPKP003`) from `--protect`, now that containers are the

@@ -84,6 +84,11 @@ build/test_kdf: tests/test_kdf.c $(KDF_SRC) src/protect.c src/kdf.h src/blake2b.
 build/test_uss: tests/test_uss.c tests/uss_vectors.h src/uss.c src/uss.h src/mac.c src/blake2b.c src/group.c src/fileio.c | build
 	$(CC) $(ALL_CFLAGS) -DPNP_TEST -Isrc -Itests -o $@ tests/test_uss.c src/uss.c src/mac.c src/blake2b.c src/group.c src/fileio.c $(ALL_LDFLAGS)
 
+# PNP Remote's primitives (todo/pubkey.md), not yet linked into pnp itself
+PQ_SRC := src/keccak.c
+build/test_pq: tests/test_pq.c tests/pq_vectors.h $(PQ_SRC) src/keccak.h | build
+	$(CC) $(ALL_CFLAGS) -Isrc -Itests -o $@ tests/test_pq.c $(PQ_SRC) $(ALL_LDFLAGS)
+
 build/xorcheck: tests/xorcheck.c | build
 	$(CC) $(ALL_CFLAGS) -o $@ tests/xorcheck.c $(ALL_LDFLAGS)
 
@@ -124,7 +129,7 @@ fuzz-run: fuzz build/fuzz/seeds
 			-artifact_prefix=build/fuzz/crash-$$f- build/fuzz/corpus/$$f build/fuzz/seeds/$$f || exit 1; \
 	done
 
-test: build/pnp build/pnp-test build/test_health build/test_mac build/test_kdf build/test_uss build/xorcheck $(FUZZ:%=build/fuzz/replay_%)
+test: build/pnp build/pnp-test build/test_health build/test_mac build/test_kdf build/test_uss build/test_pq build/xorcheck $(FUZZ:%=build/fuzz/replay_%)
 	tests/run.sh
 
 # Memory errors and undefined behaviour (out-of-bounds, use-after-free, overflow...) stop the run. build/ is wiped
@@ -140,7 +145,7 @@ sanitize:
 # scan-build over the whole build. Any finding fails it: each is fixed, or the code is changed until the tool can
 # see it's sound (see the comment in blake2b.c's compress). Needs gcc 12+, cppcheck and clang-tools.
 analyze: build/wordlist.h
-	for f in $(SRC); do \
+	for f in $(SRC) $(PQ_SRC); do \
 		$(CC) -std=c11 -fanalyzer -Werror -O1 -pthread -Ibuild -c $$f -o /dev/null || exit 1; \
 		$(CC) -std=c11 -fanalyzer -Werror -O1 -pthread -Ibuild -DPNP_TEST -c $$f -o /dev/null || exit 1; \
 	done
