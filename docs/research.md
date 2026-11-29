@@ -27,6 +27,10 @@ Computer and System Sciences* 22(3), pp. 265-279, 1981.
   secure.
 - **Where:** src/mac.c, docs/format.md "The integrity check", docs/threat-model.md; pairs' seals and group
   messages (src/gmsg.c), which use the same MAC with keys from a shared pool.
+- **Decoy keys** (docs/hidden.md, src/main.c pnp_decoy): a decoy is the same MAC with a fresh key over an innocent
+  file, its stored tag XOR the decoy's tag taken as the tag pad. That a decoy is distributed like a real key rests on
+  the construction's one-time parts (s, the tag pad, the pad) being uniform and used once, not on any change to the
+  MAC; the argument is in docs/hidden.md.
 - **Still to pin:** the exact source for mac.c's polynomial-evaluation forgery bound (L/p for L blocks mod
   2^127 − 1) isn't recorded yet. It's a standard result for polynomial-evaluation hashing. Record the paper and
   theorem once it has been checked.

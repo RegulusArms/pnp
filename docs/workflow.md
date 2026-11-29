@@ -8,7 +8,7 @@ do with pnp, and why it works. Each story ends with the commands, and links to t
 | Keep your own files secret | [1. Encrypting a file](#1-encrypting-a-file), [2. The interactive mode](#2-the-interactive-mode) |
 | Make sure no single stolen drive is enough | [3. Splitting a key into shares](#3-splitting-a-key-into-shares) |
 | Slow down a thief who gets your key | [4. Locking a key with a passphrase](#4-locking-a-key-with-a-passphrase) |
-| Hide how big a file is | [5. Hiding a file's size](#5-hiding-a-files-size) |
+| Hide how big a file is, or that a file exists at all | [5. Hiding a file's size](#5-hiding-a-files-size) |
 | Check your archives are still whole | [6. Checking an archive](#6-checking-an-archive) |
 | Clean up after a crash | [7. After a crash or power cut](#7-after-a-crash-or-power-cut) |
 | Swap keys with people you can meet | [8. Preparing drives](#8-preparing-drives), [9. The meeting](#9-the-meeting), [10. At home after the meeting](#10-at-home-after-the-meeting) |
@@ -140,6 +140,21 @@ number of files, and when they're written, still show.
 
 `--format 2` writes the older format (exactly as long as the file plus 40 bytes) for comparison or for tools
 that expect it; it doesn't hide the length.
+
+Lena also crosses borders, where she could be made to hand over "the key". So her source's notes go into the same
+container as an ordinary recording, with their own key on a second drive she keeps elsewhere. If she's pressed
+further, she can make a decoy key, at any time and from the container alone, that opens the notes' region to a
+harmless file:
+
+```
+pnp interview.wav --hide source-notes.txt --hidden-key-out /media/lena/SECRET/notes.key
+pnp --decoy grocery-list.txt --at OFFSET --check-against interview.wav.pnp.key --key-out decoy.key interview.wav.pnp
+```
+
+**Why it works:** every key opens one range of the container and says nothing about the rest, and a decoy key is
+distributed exactly like a real one. Nobody can prove from the bytes that another key exists, though they can
+still disbelieve her: deniability, not immunity. The rules (never reveal two keys that overlap, never keep a decoy
+with the real key of its bytes) are in [hidden.md](hidden.md).
 
 ### 6. Checking an archive
 
@@ -295,7 +310,9 @@ pnp --send summary.txt --to all              # one per member: summary.txt.N.pnp
 pnp --receive documents.zip.pnp              # Dev: documents.zip, and documents.zip.pnp-signed
 ```
 
-The `.pnp` files can travel any way at all: email, a shared folder, a stick in the post.
+The `.pnp` files can travel any way at all: email, a shared folder, a stick in the post. With `--pad`, a message
+is padded to the next power of two (at least 4 KiB), so its size doesn't say how long the summary is; that uses up
+pool pad like content does, so it's a choice per message.
 
 **Why it works:** each message is encrypted with a one-time pad from the pool Ben and Dev share, with a MAC, so
 it's secret and tamper-evident whatever the attacker's computing power. Its header is a one-time random locator

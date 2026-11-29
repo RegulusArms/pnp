@@ -10,25 +10,14 @@ young program into a hardened one.
 - [ ] **An independent security audit** of rng.c, mac.c, kdf.c/protect.c, fileio.c and tui.c's terminal handling,
   by someone who didn't write them, together with format.c (every header parsed), keys.c (terminal input) and
   sandbox.c (the seccomp filter and Landlock rules), and the pairs and groups code (uss.c, gmsg.c, meeting.c,
-  courier.c, kill.c, group.c), including a constant-time review of uss.c. docs/threat-model.md and
+  courier.c, kill.c, group.c), including a constant-time review of uss.c, and main.c's placement of hidden ranges
+  and decoy keys (docs/hidden.md). docs/threat-model.md and
   docs/constant-time.md are the starting points.
 - [ ] **Power-cut testing of the commit sequence.** Simulate a real power cut (dm-log-writes or dm-flakey, needs
   root), which would also check that the fsyncs are in the right places. Kills at every write are already
   tested.
 - [ ] **Entropy measurements on more machines,** especially Intel CPUs and a USB TRNG (docs/entropy.md has the
   method).
-
-## Containers, decoys and hidden files
-
-Containers (format 003) are in 0.1.0-alpha.15 ([docs/format.md](docs/format.md)). Still to come:
-
-- [ ] **Decoy keys (`--decoy`):** a second key, made later from the container alone, that opens a range of it to an
-  innocent file of your choice. Nothing in the bytes tells it from a real key, so nobody can prove another key
-  exists (deniability, not immunity: they can still disbelieve you).
-- [ ] **Hidden files (`--hide`):** more files in the same container at encryption time, each at a random place with
-  its own independent key. Whoever holds one key sees only random bytes where the others are.
-- [ ] **Padding for seals and messages in pairs and groups** (files only for now: a group's pool is finite, and
-  padding would use it up faster).
 
 ## Pairs and groups
 
@@ -44,8 +33,8 @@ The first version is in 0.1.0-alpha.9 ([docs/group.md](docs/group.md)). Still to
 
 ## PNP Remote
 
-The computational mode for people who can't meet is in 0.1.1-alpha.0 ([docs/remote.md](docs/remote.md)). Still to
-come:
+The computational mode for people who can't meet is in 0.1.1-alpha.0, with signatures, drop bundles and packages
+holding several files since 0.1.1-alpha.2 ([docs/remote.md](docs/remote.md)). Still to come:
 
 - [ ] **An experimental profile:** oversized, non-standard parameters (larger FrodoKEM and Classic McEliece
   instances), clearly labelled as having no validated security estimate.
@@ -57,7 +46,8 @@ come:
 - [ ] **Constant-time checks for the new code:** the compiler check that guards the MAC (docs/constant-time.md),
   extended to FrodoKEM's sampler and rejection mask, ML-KEM's reduction and selection, and Classic McEliece's
   decoder.
-- [ ] **The independent audit** to cover src/keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c, remote.c and rcli.c.
+- [ ] **The independent audit** to cover src/keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c, remote.c,
+  rcli.c and rsign.c.
 
 ## Interactive mode
 

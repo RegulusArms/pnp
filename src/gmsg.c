@@ -8,8 +8,15 @@
  *             tag = MAC over "PNPSE001" | key set ID | from | to | item | u64 length | the file
  *   message:  locator (16) | offset xor mask (8) | frame xor pad (L bytes) | tag (16)
  *             tag = MAC over "PNPGM001" | key set ID | from | to | item | u64 L | the frame
- *   frame:    "PNPGF001" | group ID | generation (4) | from | count | to... | message ID (16) | flags (1: signed) |
- *             u32 length + kill notices | u16 length + file name | u64 length + content | [u32 length + signature]
+ *   frame:    "PNPGF001" | group ID | generation (4) | from | count | to... | message ID (16) | flags (1: signed,
+ *             2: padded) | u32 length + kill notices | u16 length + file name | u64 length + content |
+ *             [u32 length + signature] | [padded: P zero bytes | u64 P]
+ *
+ * Padding (--pad, opt-in) makes the message file a chosen size, so its length doesn't give the content's away. It's
+ * inside the encryption and the MAC like the rest of the frame (so it's uniform on the way and can't be changed),
+ * and outside the signature (which covers what was said, not how it was sent). It costs as much pool pad as it
+ * adds, which is why it's never the default: a pairwise pool is finite. Seals have nothing to pad: they encrypt
+ * nothing, and travel beside a file anyone can see.
  *
  * The header outside the encryption is a one-time locator and a masked offset: random bytes that name no group,
  * pair or key set and link no two messages. The sender's and recipients' names are inside both the signature and the
@@ -328,7 +335,8 @@ int seal_check_mem(struct grp *g, const uint8_t *buf, size_t len, const uint8_t 
 }
 
 /* ---- messages ---- */
-/* the plaintext, as a stream: the frame's header, the file, then the signature trailer */
+/* the plaintext, as a stream: the frame's header, the file, the signature trailer, then any padding (zeros and
+ * their count) */
 struct src {
     const uint8_t *head;
     size_t head_len;
@@ -336,6 +344,9 @@ struct src {
     uint64_t file_len, file_done;
     const uint8_t *tail;
     size_t tail_len;
+    uint64_t zeros;
+    uint8_t trailer[8];
+    size_t trailer_len;
     uint64_t pos;
     int failed;
 };
@@ -360,10 +371,19 @@ static long src_read(void *ctx, uint8_t *buf, size_t n)
             done += (size_t)r, s->file_done += (uint64_t)r, s->pos += (uint64_t)r;
         } else {
             uint64_t into = s->pos - s->head_len - s->file_len;
-            if (into >= s->tail_len)
+            size_t t;
+            if (into < s->tail_len) {
+                t = s->tail_len - (size_t)into < n - done ? s->tail_len - (size_t)into : n - done;
+                memcpy(buf + done, s->tail + into, t);
+            } else if ((into -= s->tail_len) < s->zeros) {
+                t = s->zeros - into < n - done ? (size_t)(s->zeros - into) : n - done;
+                memset(buf + done, 0, t);
+            } else if ((into -= s->zeros) < s->trailer_len) {
+                t = s->trailer_len - (size_t)into < n - done ? s->trailer_len - (size_t)into : n - done;
+                memcpy(buf + done, s->trailer + into, t);
+            } else {
                 break;
-            size_t t = s->tail_len - (size_t)into < n - done ? s->tail_len - (size_t)into : n - done;
-            memcpy(buf + done, s->tail + into, t);
+            }
             done += t, s->pos += t;
         }
     }
@@ -381,8 +401,20 @@ static const char *base_name(const char *path)
     return b ? b + 1 : path;
 }
 
-int msg_send(struct grp *g, struct grp_set *s, int to, const char *in_path, const char *out_path, int sign, int force,
-             char *err, size_t errlen)
+/* the message file's size with padding: pad_to (0: none; MSG_PAD_AUTO: the next power of two, at least
+ * MSG_PAD_MIN) for a frame of L bytes before padding. 0 if pad_to is too small (the frame + its 8-byte trailer). */
+uint64_t msg_padded_size(uint64_t L, uint64_t pad_to)
+{
+    uint64_t least = MSG_OVERHEAD + L + 8, n = MSG_PAD_MIN;
+    if (pad_to != MSG_PAD_AUTO)
+        return pad_to >= least ? pad_to : 0;
+    while (n < least && n < (uint64_t)1 << 62)
+        n <<= 1;
+    return n;
+}
+
+int msg_send(struct grp *g, struct grp_set *s, int to, const char *in_path, const char *out_path, int sign,
+             uint64_t pad_to, int force, char *err, size_t errlen)
 {
     int fd = open(in_path, O_RDONLY | O_CLOEXEC);
     struct stat st;
@@ -411,18 +443,24 @@ int msg_send(struct grp *g, struct grp_set *s, int to, const char *in_path, cons
     if (getrandom(h, 16, 0) != 16)
         goto out;
     h += 16;
-    *h++ = sign ? 1 : 0;
+    *h++ = (uint8_t)((sign ? 1 : 0) | (pad_to ? 2 : 0));
     put32(h, (uint32_t)klen), h += 4;
     if (klen)
         memcpy(h, kills, klen), h += klen;
     put16(h, (uint16_t)nlen), h += 2;
     memcpy(h, name, nlen), h += nlen;
     put64(h, (uint64_t)st.st_size);
-    struct src sr = {head, hlen, fd, (uint64_t)st.st_size, 0, NULL, 0, 0, 0};
+    struct src sr = {head, hlen, fd, (uint64_t)st.st_size, 0, NULL, 0, 0, {0}, 0, 0, 0};
+    uint64_t unpadded = hlen + (uint64_t)st.st_size + (sign ? 4 + uss_sig_len(g->n - 1, s->k) : 0), total = 0;
+    if (pad_to && !(total = msg_padded_size(unpadded, pad_to))) {
+        snprintf(err, errlen, "--pad %llu is too small: this message needs at least %llu bytes",
+                 (unsigned long long)pad_to, (unsigned long long)(MSG_OVERHEAD + unpadded + 8));
+        goto out;
+    }
     {
         /* room in the pool first: a send that can't happen mustn't use up a signing slot */
         struct pool p;
-        uint64_t need = GRP_KEY_LEN + hlen + (uint64_t)st.st_size + (sign ? 4 + uss_sig_len(g->n - 1, s->k) : 0);
+        uint64_t need = GRP_KEY_LEN + (pad_to ? total - MSG_OVERHEAD : unpadded);
         if (pool_open(g, s, g->me, to, &p, err, errlen) < 0)
             goto out;
         int room = p.next_loc < p.nloc && need <= p.bytes - p.next_off;
@@ -446,7 +484,13 @@ int msg_send(struct grp *g, struct grp_set *s, int to, const char *in_path, cons
         sr.tail = tail, sr.tail_len = 4 + siglen;
         src_rewind(&sr);
     }
-    uint64_t L = hlen + (uint64_t)st.st_size + sr.tail_len, off;
+    if (pad_to) {
+        /* the padding goes after the signature: P zero bytes, then P (encrypted with the rest) */
+        sr.zeros = total - MSG_OVERHEAD - hlen - (uint64_t)st.st_size - sr.tail_len - 8;
+        put64(sr.trailer, sr.zeros);
+        sr.trailer_len = 8;
+    }
+    uint64_t L = hlen + (uint64_t)st.st_size + sr.tail_len + (pad_to ? sr.zeros + 8 : 0), off;
     uint32_t item;
     uint8_t lochdr[GRP_LOC_LEN + 8], key[GRP_KEY_LEN];
     struct pool p;
@@ -500,6 +544,7 @@ out:
 /* parsing a decrypted frame held in fd (len bytes) */
 struct frame {
     int from, nto, to_me, is_signed;
+    uint64_t pad_len; /* padding and its trailer, at the end */
     int to[GRP_MAX_MEMBERS];
     uint64_t kills_at, kills_len, name_at, content_at, content_len, signed_len, sig_at, sig_len;
     char name[256];
@@ -523,9 +568,31 @@ static int parse_frame(int fd, uint64_t len, const struct grp *g, struct frame *
     }
     at += (uint64_t)f->nto + 16; /* the message ID */
     uint8_t b[8];
-    if (at + 1 + 4 > len || read_at(fd, b, 5, at) < 0 || b[0] > 1)
+    if (at + 1 + 4 > len || read_at(fd, b, 5, at) < 0 || b[0] > 3)
         return -1;
-    f->is_signed = b[0];
+    f->is_signed = b[0] & 1;
+    if (b[0] & 2) {
+        /* padded: the last 8 bytes say how many zero bytes come before them; the frame proper ends there */
+        uint8_t z[4096];
+        if (len < at + 5 + 8 || read_at(fd, z, 8, len - 8) < 0)
+            return -1;
+        uint64_t P = get64(z);
+        if (P > len - 8 - (at + 5))
+            return -1;
+        f->pad_len = P + 8;
+        for (uint64_t done = 0; done < P;) {
+            size_t n = P - done < sizeof z ? (size_t)(P - done) : sizeof z;
+            if (read_at(fd, z, n, len - 8 - P + done) < 0)
+                return -1;
+            for (size_t i = 0; i < n; i++)
+                if (z[i])
+                    return -1;
+            done += n;
+        }
+        len -= P + 8;
+        if (read_at(fd, b, 5, at) < 0)
+            return -1;
+    }
     f->kills_len = get32(b + 1);
     f->kills_at = at + 5;
     at = f->kills_at + f->kills_len;
@@ -557,6 +624,19 @@ static int parse_frame(int fd, uint64_t len, const struct grp *g, struct frame *
     /* a received file's name never leads out of its folder */
     if (!f->name[0] || strchr(f->name, '/') || !strcmp(f->name, ".") || !strcmp(f->name, ".."))
         snprintf(f->name, sizeof f->name, "message");
+    return 0;
+}
+
+int msg_frame_check(int fd, uint64_t len, const uint8_t gid[GRP_ID_LEN], int me, uint64_t *content_at,
+                    uint64_t *content_len, uint64_t *pad_len)
+{
+    static struct grp g; /* parse_frame reads only the group's ID and who "me" is */
+    struct frame f;
+    memcpy(g.id, gid, GRP_ID_LEN);
+    g.me = me;
+    if (parse_frame(fd, len, &g, &f) < 0)
+        return -1;
+    *content_at = f.content_at, *content_len = f.content_len, *pad_len = f.pad_len;
     return 0;
 }
 

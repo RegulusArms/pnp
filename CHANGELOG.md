@@ -2,6 +2,25 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.7
+
+- **Hidden files** (`--hide H --hidden-key-out HKEY`, up to 8; docs/hidden.md): more files in the same container,
+  each at its own random place with its own key. Every key looks like the file's own, and each range's offset is
+  uniform whatever else the container holds, so whoever holds one key sees only random bytes where the others are.
+  The container's size still comes from the file alone; hidden files must fit beside it (or give `--size`).
+  `--shares`, `--key-form` and `--protect` apply to every key (each locked with its own salt).
+- **Decoy keys** (`--decoy INNOCENT --key-out PATH FILE.pnp`): a key made later, from the container alone, that opens
+  a range of it to an innocent file. It's distributed exactly like a real key. `--at OFFSET` places it,
+  `--check-against KEY` keeps it clear of keys already shown, and it takes the container's modification time.
+  Deniability, not immunity: the rules for using it are in docs/hidden.md.
+- **Padded group messages** (`--send --pad`, or `--pad=SIZE`): the message file padded to the next power of two (at
+  least 4 KiB) or to a size you choose, so its length doesn't give the content's away. Opt-in, since padding uses
+  up pool pad. Members on older versions can't receive a padded message.
+- `--verify` now says where a key's range is in its container (offset and length).
+- In the interactive mode: a "Hidden files" row on the encrypt screen; `d` on a container makes a decoy key; when
+  several keys are found for one container, the decrypt screen chooses among them and can name the output (it now
+  starts on `[Decrypt]`); sending a group message asks whether to pad it.
+
 ## 0.1.1-alpha.6
 
 - Build: the package build uses the Azure mirror too (alpha.4's change missed it, because that job installs its tools

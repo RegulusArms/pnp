@@ -51,6 +51,24 @@ The ciphertext is a **container**: a header, then n bytes that look uniformly ra
 Decrypting checks, before writing anything: the IDs match; offset < n and len + 16 ≤ n; the key material is
 64 + len or 64 + n bytes (every share alike); then the tag. The output takes its real name only if the tag matches.
 
+**Several ranges in one container** ([hidden.md](hidden.md)). A container may hold more than one range, each opened
+by its own key: hidden files (`--hide`), made with the container, and decoy keys (`--decoy`), made later from the
+container alone. The format doesn't change: every key, hidden or not, is exactly the key described above, with the
+container's ID, and nothing in a key or the container says how many ranges there are.
+
+- Ranges never overlap (round the circle). n comes from the first file alone (or `--size`), and every range must fit:
+  the sum of (len + 16) over all ranges ≤ n.
+- Placement: each range's offset is uniform on 0 … n − 1, whatever else the container holds. pnp draws the first
+  range's offset, a uniform order of the others round the circle, and the free bytes after each range as k gaps
+  ≥ 0 summing to the free space (k − 1 distinct uniform "bars" among free + k − 1 places), all from the hardware
+  sources.
+- The container is written round the circle from the first range: each range (file XOR pad, tag XOR tag pad), then
+  noise up to the next.
+- Each range's key is protected (`--protect`) with its own salt, so with its own ChaCha20 key: the keystream for a
+  share number is the same within one salt, and the same keystream over two key materials would give away their XOR.
+- A decoy key for a range holding C then T is pad = C XOR M′, a fresh MAC key, tag pad = T XOR MAC(ID ‖ offset ‖
+  len ‖ M′): an ordinary key, decrypted and checked like any other.
+
 ## Version 002 (`--format 2`)
 
 The ciphertext is as long as the file plus 40 bytes, so it doesn't hide the file's length. For a file of n bytes:
@@ -291,10 +309,17 @@ item's 32 key bytes, fixed up like a key's MAC key (top bits cleared).
 over `"PNPGM001" | key set ID | from | to | item | length (8) | the frame`. The frame, only ever seen decrypted:
 
 ```
-"PNPGF001" | group ID | generation (4) | from | recipients (1) | each recipient | message ID (16) | flags (1: signed)
-| kill notices: length (4) + bytes | file name: length (2) + bytes | content: length (8) + bytes
-| when signed: length (4) + the signature over everything before it
+"PNPGF001" | group ID | generation (4) | from | recipients (1) | each recipient | message ID (16)
+| flags (1: signed, 2: padded) | kill notices: length (4) + bytes | file name: length (2) + bytes
+| content: length (8) + bytes | when signed: length (4) + the signature over everything before it
+| when padded: P zero bytes | P (8)
 ```
+
+**Padding** (`--send --pad`): the frame ends with P zero bytes and then P, chosen so the message file has the size
+asked for (`--pad=SIZE`), or the next power of two of at least 4 KiB (`--pad`). The padding is inside the
+encryption and the MAC like the rest of the frame, and outside the signature. A receiver checks the padding bytes
+are zero and that P fits, then reads the frame as if the padding weren't there. pnp before 0.1.1-alpha.7 refuses a
+padded frame (unknown flag), and so receives nothing from it.
 
 A received signed message is kept as `NAME.pnp-signed`: the decrypted frame, so its signature can be checked again
 and shown to others.

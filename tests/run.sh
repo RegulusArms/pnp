@@ -437,8 +437,8 @@ rm -rf "$T/tw" "$T/media" && mkdir -p "$T/tw" "$T/media/KEYS" "$T/media/OTHER"
 echo "made in the interactive mode" >"$T/tw/a.txt" && cp "$T/tw/a.txt" "$T/a.orig"
 printf x >"$T/tw/$(printf 'n\033]0;pwned\007.txt')" # a file name with an escape sequence (sets the window title)
 # the list: .., a.txt, n...; j a.txt, Enter, then the rows key-goes-to, split, lock, format, container size,
-# key form, [Encrypt]: jjjjjj Enter
-tui 'j\rjjjjjj\r\nq'
+# key form, hidden files, [Encrypt]: jjjjjjj Enter
+tui 'j\rjjjjjjj\r\nq'
 check '[[ -f "$T/tw/a.txt.pnp" && -f "$T/media/KEYS/a.txt.pnp.key" && ! -e "$T/tw/a.txt.pnp.key" ]] &&
        "$B/xorcheck" "$T/a.orig" "$T/tw/a.txt.pnp" "$T/media/KEYS/a.txt.pnp.key" && grep -q "Will write" "$T/tui.out"' \
     "interactive: Enter on a file shows what will be written, and encrypts it with its key on the code cylinder"
@@ -449,7 +449,7 @@ tui 'j\r\r\nq' # the list: .., a.txt.pnp, n...; Enter, [Decrypt]
 check 'cmp -s "$T/tw/a.txt" "$T/a.orig" && grep -q "media/KEYS/a.txt.pnp.key" "$T/tui.out"' \
     "interactive: Enter on a .pnp file shows the key it found on the code cylinder, and decrypts with it"
 rm "$T/tw/a.txt.pnp" "$T/media/KEYS/a.txt.pnp.key"
-tui 'j\rjljjjjjjj\r\nq' # split: 2 shares (share 1 to the cylinder, share 2 to the other drive), [Encrypt]
+tui 'j\rjljjjjjjjj\r\nq' # split: 2 shares (share 1 to the cylinder, share 2 to the other drive), [Encrypt]
 check '[[ -f "$T/media/KEYS/a.txt.pnp.key.1" && -f "$T/media/OTHER/a.txt.pnp.key.2" ]]' \
     "interactive: a key split into 2 shares goes to two different drives"
 rm "$T/tw/a.txt"
@@ -461,7 +461,7 @@ check 'grep -q "only 1 of 2 shares found" "$T/tui.out" && [[ ! -e "$T/tw/a.txt" 
     "interactive: with a drive unplugged it says which share is missing, and decrypts nothing"
 rm -f "$T/tw/a.txt.pnp" && cp "$T/a.orig" "$T/tw/a.txt"
 # lock on, generated passphrase, Words 7 -> 12, memory 1024 -> 256 MiB, [Encrypt]; Enter once it's written down
-tui 'j\rjj\rjjllllljhjjjj\r\r\nq'
+tui 'j\rjj\rjjllllljhjjjjj\r\r\nq'
 grep -a -A2 "Your passphrase" "$T/tui.out" | tail -1 | tr -d '\r' | sed 's/^ *//' >"$T/tuipass"
 check 'grep -q "Your passphrase (12 words from the EFF list, about 155 bits)" "$T/tui.out" &&
        [[ $(wc -w <"$T/tuipass") == 12 ]] && rm "$T/tw/a.txt" &&
@@ -473,7 +473,7 @@ tui 'j\rjjjlj\r\nq' # Format: 3 -> 2 (the size and key form rows go), [Encrypt]
 check '[[ $(head -c 8 "$T/tw/a.txt.pnp") == PNPCT002 ]] && "$B/xorcheck" "$T/a.orig" "$T/tw/a.txt.pnp" "$T/media/KEYS/a.txt.pnp.key"' \
     "interactive: Format 2 writes the older format"
 rm -f "$T/tw/a.txt.pnp" "$T/media/KEYS/a.txt.pnp.key"
-tui 'j\rjjjjljlj\r\nq' # Container size: automatic -> 1 MiB; Key form: padded; [Encrypt]
+tui 'j\rjjjjljljj\r\nq' # Container size: automatic -> 1 MiB; Key form: padded; [Encrypt]
 check '[[ $(head -c 8 "$T/tw/a.txt.pnp") == PNPCT003 && $(stat -c %s "$T/tw/a.txt.pnp") == $((24 + (1 << 20))) &&
        $(stat -c %s "$T/media/KEYS/a.txt.pnp.key") == $((24 + 64 + (1 << 20))) ]] &&
        "$B/xorcheck" "$T/a.orig" "$T/tw/a.txt.pnp" "$T/media/KEYS/a.txt.pnp.key"' \
@@ -612,7 +612,7 @@ check 'PNP_TEST_VM=KVMKVMKVM "$PNP" -f "$T/w/f" 2>"$T/err" && grep -q "virtual m
 # PNP_TEST_FDS: on quitting, pnp-test lists what it still has open (pnp is non-dumpable, so /proc can't be read
 # from outside).
 rm -rf "$T/tw" "$T/media" && mkdir -p "$T/tw" "$T/media/KEYS" && echo x >"$T/tw/a.txt" && echo y >"$T/tw/b.txt"
-(cd "$T/tw" && printf 'j\rjjjjjj\r\njj\rjjjjjj\r\nq' |
+(cd "$T/tw" && printf 'j\rjjjjjjj\r\njj\rjjjjjjj\r\nq' |
     TERM=xterm PNP_TEST_MEDIA="$T/media" PNP_TEST_FDS="$T/fds" script -qec "$PNP" "$T/tui.out" >/dev/null 2>&1)
 check '[[ -f "$T/tw/a.txt.pnp" && -f "$T/tw/b.txt.pnp" && -s "$T/fds" ]] && ! grep -q "$T/rng" "$T/fds"' \
     "interactive: after encrypting two files, no random source is left open"
@@ -650,7 +650,7 @@ rm -rf "$T/tw" "$T/media" "$T/state" && mkdir -p "$T/tw" "$T/media/KEYS"
 echo "for the key drive" >"$T/tw/b.txt"
 export PNP_TEST_UUIDS="$T/uuids"
 printf '%s uuid-AAAA\n' "$T/media/KEYS" >"$T/uuids"
-tui 'j\rjjjjjj\r\nq' # encrypt b.txt with its key on KEYS
+tui 'j\rjjjjjjj\r\nq' # encrypt b.txt with its key on KEYS
 check '[[ -e "$T/media/KEYS/b.txt.pnp.key" ]] && grep -q "^uuid-AAAA	KEYS$" "$T/state/pnp/drives" &&
        [[ $(stat -c %a "$T/state/pnp/drives") == 600 && $(stat -c %a "$T/state/pnp") == 700 ]]' \
     "interactive: the drive keys were written to is remembered by its UUID (private to the user)"
@@ -664,7 +664,7 @@ check '! grep -q "NOT the KEYS drive" "$T/tui.out" && grep -q "Code cylinder: .*
     "interactive: the remembered drive brings no warning"
 printf '%s uuid-BBBB\n' "$T/media/KEYS" >"$T/uuids"
 rm "$T/tw/b.txt.pnp" "$T/media/KEYS/b.txt.pnp.key"
-tui 'j\rjjjjjj\r\nq' # keys written to the new drive on purpose: it's a second key drive now
+tui 'j\rjjjjjjj\r\nq' # keys written to the new drive on purpose: it's a second key drive now
 tui 'q'
 check '! grep -q "NOT the KEYS drive" "$T/tui.out" && [[ $(grep -c KEYS "$T/state/pnp/drives") == 2 ]]' \
     "interactive: writing keys to the new drive anyway remembers it too (a backup key drive)"
@@ -818,8 +818,12 @@ crash_walk "decrypting with -f" \
     '"$PNP" -q -d -f -k "$O/f.pnp.key" "$T/w/f.pnp"' \
     '{ cmp -s "$T/w/f" "$T/old" || cmp -s "$T/w/f" "$T/new"; } && "$PNP" -q --verify -k "$O/f.pnp.key" "$T/w/f.pnp"'
 
-# --- pairs and groups: seals, signatures, messages, kills, windows, couriers (tests/group.sh)
+# --- hidden files and decoy keys (tests/hidden.sh)
 R="$PWD"
+source "$R/tests/hidden.sh"
+cd "$R"
+
+# --- pairs and groups: seals, signatures, messages, kills, windows, couriers (tests/group.sh)
 cd "$T" && source "$R/tests/group.sh"
 cd "$R"
 

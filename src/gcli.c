@@ -99,6 +99,7 @@ struct opts {
     const char *card_used; /* --kill with a card: the card, which must stay reachable to be written back */
     const char *from;      /* --meet --from GROUP-FOLDER: a re-meeting */
     int force, sign, clock_ok, despite, lookahead, wipe_verify;
+    uint64_t pad; /* --send --pad: 0, MSG_PAD_AUTO, or the message's size */
 };
 
 #ifdef PNP_TEST
@@ -738,12 +739,16 @@ static int cmd_send(const struct opts *o, const char *file)
         else if (asprintf(&dest, "%s.%d.pnp", file, to[t] + 1) < 0)
             dest = NULL;
         char err[512], who[48];
-        if (!dest || msg_send(g, s, to[t], file, dest, sign, o->force, err, sizeof err) < 0) {
+        if (!dest || msg_send(g, s, to[t], file, dest, sign, o->pad, o->force, err, sizeof err) < 0) {
             say("%s", dest ? err : "out of memory");
             ret = 1;
         } else {
-            note("%s for %s: %s", sign ? "signed and encrypted" : "encrypted", grp_member_name(g, to[t], who, sizeof who),
-                 dest);
+            struct stat ms;
+            char padded[64] = "";
+            if (o->pad && stat(dest, &ms) == 0)
+                snprintf(padded, sizeof padded, " (padded to %lld bytes)", (long long)ms.st_size);
+            note("%s for %s: %s%s", sign ? "signed and encrypted" : "encrypted",
+                 grp_member_name(g, to[t], who, sizeof who), dest, padded);
         }
         free(dest);
     }
@@ -1160,12 +1165,24 @@ static int cmd_info(const struct opts *o, const char *path)
     return ret;
 }
 
+/* --pad=SIZE: bytes, or with K, M or G (powers of 1024) */
+static int parse_pad(const char *s, uint64_t *v)
+{
+    char *end;
+    errno = 0;
+    unsigned long long n = strtoull(s, &end, 10);
+    int shift = !*end ? 0 : end[1] ? -1 : *end == 'K' || *end == 'k' ? 10 : *end == 'M' ? 20 : *end == 'G' ? 30 : -1;
+    if (errno || end == s || *s == '-' || shift < 0 || n == 0 || n > ((unsigned long long)1 << 50) >> shift)
+        return -1;
+    *v = (uint64_t)n << shift;
+    return 0;
+}
 
 int pnp_group_cli(int argc, char **argv)
 {
     enum {
         O_GROUPS = 300, O_GROUP, O_TO, O_SIGN, O_CLOCK, O_DESPITE, O_LOOK, O_LEVEL, O_REASON, O_SINCE, O_WIPEV,
-        O_SELF, O_COURIER, O_STICKS, O_CARD, O_CCHECK, O_FROM,
+        O_SELF, O_COURIER, O_STICKS, O_CARD, O_CCHECK, O_FROM, O_PAD,
     };
     static const struct option lo[] = {
         {"seal", no_argument, NULL, 'S'},         {"check-seal", no_argument, NULL, 'C'},
@@ -1184,7 +1201,7 @@ int pnp_group_cli(int argc, char **argv)
         {"wipe-verify", no_argument, NULL, O_WIPEV},     {"self", required_argument, NULL, O_SELF},
         {"courier", required_argument, NULL, O_COURIER}, {"sticks", required_argument, NULL, O_STICKS},
         {"kill-card", required_argument, NULL, O_CARD},  {"courier-check", no_argument, NULL, O_CCHECK},
-        {"from", required_argument, NULL, O_FROM},
+        {"from", required_argument, NULL, O_FROM},       {"pad", optional_argument, NULL, O_PAD},
         {NULL, 0, NULL, 0},
     };
     struct opts o = {0};
@@ -1218,11 +1235,24 @@ int pnp_group_cli(int argc, char **argv)
         case O_STICKS: o.sticks = optarg; break;
         case O_CARD: o.card = optarg; break;
         case O_FROM: o.from = optarg; break;
+        case O_PAD:
+            if (!optarg) {
+                o.pad = MSG_PAD_AUTO;
+            } else if (parse_pad(optarg, &o.pad) < 0) {
+                say("--pad takes the message's size in bytes (K, M, G suffixes: powers of 1024), or nothing for the "
+                    "next power of two (at least %d)", MSG_PAD_MIN);
+                return 2;
+            }
+            break;
         default: return 2;
         }
     }
     int nargs = argc - optind;
     char **args = argv + optind;
+    if (o.pad && cmd != 's') {
+        say("--pad goes with --send (seals encrypt nothing, so there's no length to hide)");
+        return 2;
+    }
     switch (cmd) {
     case 'S': return nargs == 1 ? cmd_seal(&o, args[0]) : (say("usage: pnp --seal FILE --to MEMBER"), 2);
     case 'C':
@@ -1232,7 +1262,7 @@ int pnp_group_cli(int argc, char **argv)
     case 'V':
         return nargs == 1 || nargs == 2 ? cmd_verify_sig(&o, args[0], nargs == 2 ? args[1] : NULL)
                                         : (say("usage: pnp --verify-sig FILE [SIG]"), 2);
-    case 's': return nargs == 1 ? cmd_send(&o, args[0]) : (say("usage: pnp --send FILE --to MEMBER"), 2);
+    case 's': return nargs == 1 ? cmd_send(&o, args[0]) : (say("usage: pnp --send FILE --to MEMBER [--pad[=SIZE]]"), 2);
     case 'r': return nargs == 1 ? cmd_receive(&o, args[0]) : (say("usage: pnp --receive FILE.pnp"), 2);
     case 'K':
         return nargs == 1 ? cmd_kill(&o, args[0])

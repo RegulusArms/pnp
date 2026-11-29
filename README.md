@@ -8,7 +8,7 @@
 [![C11, libc only](https://img.shields.io/badge/C11-libc%20only-A8B9CC?logo=c&logoColor=white)](#building-from-source)
 [![License: MIT](https://img.shields.io/github/license/RegulusArms/pnp)](LICENSE)
 
-**Version 0.1.1-alpha.6**: early alpha. See [Installing](#installing).
+**Version 0.1.1-alpha.7**: early alpha. See [Installing](#installing).
 
 **An experimental information-theoretic cryptography and communications suite, designed for a world beyond
 computational security.** For Debian, Ubuntu, Linux Mint and other Debian-based systems.
@@ -52,6 +52,8 @@ pnp --shares 2 photo.jpg                # the key as two shares, both needed to 
 pnp --protect photo.jpg                 # the key also locked with a passphrase (see below)
 pnp --size 64M photo.jpg                # a container of exactly 64 MiB, whatever the file's size
 pnp --format 2 photo.jpg                # the older format: as long as the file (doesn't hide its length)
+pnp photo.jpg --hide notes.txt --hidden-key-out /media/you/SECRET/notes.key   # a hidden file in the same container
+pnp --decoy recipe.txt --key-out decoy.key photo.jpg.pnp                      # a decoy key, made later
 pnp --gen-passphrase                    # print a strong random passphrase
 ```
 
@@ -181,10 +183,14 @@ and its key to /media/you/KEYS/report.pdf.pnp.key
 - **Enter on files to encrypt** shows exactly what will be written before anything is: each `.pnp` file and
   where its key goes. There you choose where the key goes, whether to split it into shares (each share on a
   different drive), whether to lock it with a passphrase (pnp can make one for you), the format, the container's
-  size and the key form.
+  size and the key form, and, for one file, files to hide in the same container (each with its key's drive and
+  name).
+- **`d` on a `.pnp` container** makes a decoy key for it ([docs/hidden.md](docs/hidden.md)): the innocent file,
+  where it goes, which keys have already been shown, and where the decoy key goes.
 - **Enter on `.pnp` files** shows which key decrypting will use, on which drive, before it does. pnp matches
   each file to its key by the ID they share, so renamed files are still matched, and shares spread over
-  several drives are all found. If a key or a share is missing, it says which, and skips that file.
+  several drives are all found. If a key or a share is missing, it says which, and skips that file. When several
+  keys are found for one container (its file's, hidden files', decoys), you choose which, and can name the output.
 - **The code cylinder** (your key drive, see [docs/code-cylinder.md](docs/code-cylinder.md)) is found among the
   drives mounted in `/media/$USER` or `/run/media/$USER`, preferring one labelled `KEYS`. Press `c` to choose
   another drive or type a folder, and `r` to look again after plugging a drive in. pnp looks for keys at the top
@@ -253,7 +259,8 @@ People who meet in person can afterwards **seal**, **sign** and **message** each
     one honest member accepts and another rejects, each succeeds with probability at most 2^-64.
   - Those bounds assume no more than the tolerated number of members cheat (fewer than half), and that the
     meeting's custody rules were kept, instead of assuming hard problems.
-- **Messages:** `pnp --send FILE --to bob [--sign]`, then `pnp --receive FILE.pnp`.
+- **Messages:** `pnp --send FILE --to bob [--sign]`, then `pnp --receive FILE.pnp`. `--pad` pads the message to
+  the next power of two (or `--pad=SIZE` to a size), so its length doesn't show, at the cost of pool pad.
   - One-time-pad encrypted, with a header that names no one.
   - The pad is wiped as it's used, so a cylinder stolen later can't read old messages.
 
@@ -332,6 +339,8 @@ pnp -d tip.pdf.pnp                              # Bob: decrypted; the signer sho
 | `--size N` | The container's size in bytes, or with `K`, `M`, `G`, `T` (powers of 1024). Default: the next power of two that holds the file and its 16-byte tag, at least 1 MiB. A fixed size for every file hides even the bucket |
 | `--key-form short\|padded` | `short` (default): the key is as long as the file, plus 88 bytes. `padded`: as long as the container, so the key's size doesn't give the file's length away either |
 | `--format 2\|3` | `3` (default): a container ([docs/format.md](docs/format.md)). `2`: the older format, as long as the file plus 40 bytes, so it doesn't hide the length; no `--size` or `--key-form`. Decrypting reads both (and 001) by itself |
+| `--hide H --hidden-key-out HKEY` | Also put file `H` in the container, at its own random place, with its own key written to the file name `HKEY` (with `--shares`: `HKEY.1`, `.2`…). Up to 8. The container's size comes from `FILE` alone; the hidden files must fit beside it (or give `--size`). Whoever holds one key sees only random bytes where the others are: [docs/hidden.md](docs/hidden.md) |
+| `--decoy INNOCENT FILE.pnp` | Make a key for an existing container that opens a range of it to the file `INNOCENT`, from the container alone. Needs `--key-out`. `--at OFFSET` places it (`--verify` prints a key's offset); `--check-against KEY` (once per key) names keys already shown, which it mustn't overlap. Deniability, not proof: [docs/hidden.md](docs/hidden.md) |
 | `--protect` | Also lock the key (or each share) with a passphrase, asked for twice. Decrypting asks for it. See [Locking a key with a passphrase](#locking-a-key-with-a-passphrase) |
 | `--kdf-memory MIB` | With `--protect`: the memory each passphrase guess costs, in MiB (default 1024, 8 to 65536). The decrypting computer needs this much free memory; pnp checks before it starts |
 | `--passphrase-file FILE` | Read the passphrase from the first line of `FILE` instead of asking (for scripts). Anyone who can read that file has the passphrase |
@@ -343,7 +352,7 @@ pnp -d tip.pdf.pnp                              # Bob: decrypted; the signer sho
 | `--sources` | List the hardware random sources and exit |
 | `--seal FILE --to M`, `--check-seal FILE [SEAL]` | Seal a file for another member (pairs), or check a seal: see [Pairs and groups](#pairs-and-groups) |
 | `--sign FILE`, `--verify-sig FILE [SIG]` | Sign a file for the group (3 or more), or check a signature. `--level -1` gives your vote in a dispute |
-| `--send FILE --to M[,M…]\|all [--sign]`, `--receive FILE.pnp` | Send an encrypted message to members, or receive one |
+| `--send FILE --to M[,M…]\|all [--sign] [--pad[=SIZE]]`, `--receive FILE.pnp` | Send an encrypted message to members (padded to the next power of two, at least 4 KiB, or to `SIZE` bytes, with `--pad`), or receive one |
 | `--kill SCOPE`, `--kill-sign FILE`, `--leave` | Report keys compromised (`group`, `member:M` or `sets:ID,…`; with `--reason`, `--since`, or `--kill-card DEVICE` when the cylinder is gone), confirm someone's report, or leave a group (`--wipe-verify` also wipes your verify keys) |
 | `--despite-warning`, `--clock-ok`, `--lookahead N` | Send although a kill notice is below the threshold; go on although the clock is earlier than a day already seen; look further ahead for out-of-order messages |
 | `--info [PATH]` | What's left in your groups and who can read what; or what a key, share, ciphertext or pnp drive is |
@@ -532,6 +541,7 @@ MIT. See [LICENSE](LICENSE).
 | [docs/remote-design.md](docs/remote-design.md) | Why PNP Remote is built the way it is: six layers, the maths behind each, and what survives better attacks, quantum computers, the collapse of one family of hard problems, or P = NP |
 | [docs/research.md](docs/research.md) | Every paper and standard pnp relies on, and exactly what was taken from each |
 | [docs/code-cylinder.md](docs/code-cylinder.md) | Setting up an encrypted key drive (an external hard disk) to carry with you, and why pnp relies on physical security |
+| [docs/hidden.md](docs/hidden.md) | Hidden files and decoy keys: several files in one container, keys made later that open part of it to an innocent file, and the rules for using them under coercion |
 | [docs/format.md](docs/format.md) | The file formats (containers, ranges and keys, format 002, key shares, keys locked with a passphrase, PNP Remote's files), and how to decrypt without pnp |
 | [docs/threat-model.md](docs/threat-model.md) | Who pnp defends against, who it can't, and every assumption the guarantee rests on |
 | [docs/recovery.md](docs/recovery.md) | What an interrupted run can leave behind, and how to recover |
