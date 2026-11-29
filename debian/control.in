@@ -29,6 +29,11 @@ Description: experimental information-theoretic cryptography and communications 
  gdisk; external spinning disks preferred), and compromised keys are
  reported with kill notices.
  .
+ For people who cannot meet, PNP Remote is a separate, explicitly weaker,
+ computationally secure mode (never part of the P = NP claim): identities,
+ single-use key bundles combining Classic McEliece, FrodoKEM and ML-KEM, and
+ packages signed with SLH-DSA.
+ .
  Experimental alpha software, not yet independently audited.
  .
  Members of the pnp group may read /dev/hwrng and use pnp's courier drives.

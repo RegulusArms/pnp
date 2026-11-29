@@ -2,6 +2,29 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.1
+
+- PNP Remote: an identity or key bundle whose name contains a zero byte is now refused as damaged. Before, such a
+  file could show up with an empty or shortened name (found by fuzzing).
+
+## 0.1.1-alpha.0
+
+- **PNP Remote, for people who can't meet** (docs/remote.md): a separate, explicitly weaker mode, **computationally
+  secure only** and never part of the P = NP claim. Every remote encrypt and decrypt prints a warning that an
+  adversary may keep a package and decrypt it in the future; the interactive mode shows it as a flashing screen
+  whose default is "No, go back".
+  - `--remote-identity NAME`: an identity (SLH-DSA-SHAKE-256s, hash-based signatures) and its 256-bit fingerprint.
+  - `--trust FILE.pnp-id.pub`: trusts an identity only after you compare its fingerprint and type yes.
+  - `--remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub`: a bundle of N single-use keys for one
+    correspondent, each Classic McEliece 8192128 + FrodoKEM-1344 + ML-KEM-1024 combined. Expires after a year
+    (`--expires DAYS`, `--indefinite`).
+  - `--to BUNDLE --identity MY.pnp-id FILE`: a signed remote package that hides the file's size like a container;
+    `pnp -d` checks the signature, decrypts and destroys the key's slot. `--bundle-info`, `--fingerprint`.
+  - `--protect` locks private identities and bundles with a passphrase.
+  - In the interactive mode: `R` for the remote screen; Enter on remote packages, identities and bundles.
+- All five primitives are pnp's own (C, libc only) and match OpenSSL 3.5 and liboqs 0.16 byte for byte on the test
+  vectors (tests/test_pq.c).
+
 ## 0.1.0-alpha.16
 
 - The package check expects a format 003 key (`PNPKP003`) from `--protect`, now that containers are the

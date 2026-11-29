@@ -152,3 +152,69 @@ Open copy: https://eprint.iacr.org/2016/027
   CPUs.
   - Used: pnp uses only the native-width form.
   - Where: src/rng.c.
+
+## PNP Remote (computationally secure only; docs/remote.md)
+
+These are the sources of PNP Remote's building blocks. pnp's code for each is its own (C, libc only), checked byte
+for byte against independent implementations on the vectors in tests/test_pq.c. Where an entry says the document
+itself hasn't been re-read, the parameters were written from knowledge of it and confirmed only by those matches;
+re-reading each against the code is listed in TODO.md.
+
+- **FIPS 202:** NIST, "SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions", FIPS PUB 202,
+  August 2015. doi:10.6028/NIST.FIPS.202.
+  - Used: Keccak-f[1600] (theta, rho, pi, chi, iota), its 24 round constants and rho offsets; pad10*1 with the
+    domain bytes 0x06 (SHA3) and 0x1F (SHAKE); rates 168 (SHAKE128), 136 (SHAKE256, SHA3-256), 72 (SHA3-512).
+  - Checked: Python's hashlib on 52 vectors (every length around the rate boundaries, tests/pq_vectors.py) and
+    SHA3-256("abc"). Not yet re-read against the document.
+  - Where: src/keccak.c, and everything below.
+- **FIPS 205:** NIST, "Stateless Hash-Based Digital Signature Standard", FIPS PUB 205, August 2024.
+  doi:10.6028/NIST.FIPS.205.
+  - Used: SLH-DSA-SHAKE-256s (n = 32, h = 64, d = 8, h' = 8, a = 14, k = 22, lg w = 4, m = 47; signature 29,792
+    bytes, public key 64, private key 128); the ADRS layout (4.2); the SHAKE256 instantiation (11.1); algorithms
+    4-20 and pure signing and verifying with M' = 0 || |ctx| || ctx || M (22, 24). Pre-hash SLH-DSA isn't used.
+  - Checked: OpenSSL 3.5.5's public keys and deterministic signatures, byte for byte (3 keys, messages and
+    contexts). Not yet re-read against the document.
+  - Where: src/slhdsa.c (identities, bundle and package signatures).
+- **FIPS 203:** NIST, "Module-Lattice-Based Key-Encapsulation Mechanism Standard", FIPS PUB 203, August 2024.
+  doi:10.6028/NIST.FIPS.203.
+  - Used: ML-KEM-1024 (n = 256, q = 3329, k = 4, eta1 = eta2 = 2, du = 11, dv = 5); zeta = 17 and the NTT
+    (algorithms 9-12, 128^-1 = 3303); encoding, compression and sampling (5-8); K-PKE and the internal key
+    generation, encapsulation and decapsulation (13-18) with G(d || k); the encapsulation and decapsulation key
+    checks (7.2, 7.3).
+  - Checked: liboqs 0.16.0 (keys, ciphertexts, shared secrets, implicit rejection) and OpenSSL 3.5.5 (keys from
+    the same seed; its ciphertexts decapsulate). Not yet re-read against the document.
+  - Where: src/mlkem.c.
+- **FrodoKEM:** E. Alkim, J. W. Bos, L. Ducas, P. Longa, I. Mironov, M. Naehrig, V. Nikolaenko, C. Peikert,
+  A. Raghunathan, D. Stebila, "FrodoKEM: Learning With Errors Key Encapsulation", preliminary standardization
+  proposal, 2023. https://frodokem.org.
+  - Used: FrodoKEM-1344-SHAKE, the salted variant, as implemented in liboqs (below). The specification itself
+    hasn't been read yet.
+  - Where: src/frodo.c.
+- **Classic McEliece:** M. R. Albrecht, D. J. Bernstein, T. Chou, C. Cid, J. Gilcher, T. Lange, V. Maram,
+  I. von Maurich, R. Misoczki, R. Niederhagen, K. G. Paterson, E. Persichetti, C. Peters, P. Schwabe,
+  N. Sendrier, J. Szefer, C. J. Tjhai, M. Tomlinson, W. Wang, "Classic McEliece: conservative code-based
+  cryptography", NIST PQC round 4 submission, 2022. https://classic.mceliece.org.
+  - Used: mceliece8192128 (the non-f variant), as implemented in PQClean's clean reference (below). The
+    specification itself hasn't been read yet.
+  - Where: src/mceliece.c.
+- **liboqs 0.16.0:** Open Quantum Safe, git 3ad27a39 (2026-11-24). https://github.com/open-quantum-safe/liboqs.
+  Read line by line as the reference for two schemes, and the source of tests/oqs_vectors.h (tests/oqs_vectors.c
+  feeds it fixed random bytes).
+  - FrodoKEM (src/kem/frodokem/external: frodo/kem.c, frodo1344shake_params.h, noise.c, util.c,
+    frodo_macrify_*.c): n = 1344, nbar = 8, log q = 16, B = 4; the CDF table {9142, 23462, 30338, 32361, 32725,
+    32765, 32767}; seedA 16, s 32, seedSE 64, salt 64, H(pk) 32 bytes; domain bytes 0x5F and 0x96; row i of A =
+    SHAKE128(LE16(i) || seedA); pack most significant bit first; S^T little-endian in the private key; key
+    generation draws s || seedSE || z (112 bytes), encapsulation mu || salt (96); implicit rejection with s.
+    pnp's changes: 16-bit packing only, no AES variant, no vectorisation.
+  - Classic McEliece (PQClean mceliece8192128_clean: operations.c, gf.c, sk_gen.c, pk_gen.c, encrypt.c,
+    decrypt.c, synd.c, bm.c, root.c, util.c; and the avx2 encrypt.c's gen_e): GF(2^13) modulo z^13 + z^4 + z^3 + z +
+    1; GF(2^13)[y] modulo y^128 + y^7 + y^2 + y + 1; seed expansion SHAKE256(64 || delta) into s, 8,192 32-bit
+    values, 128 16-bit values and the next delta; the minimal polynomial; the field ordering by sorting (value << 31
+    | index), alpha_i = bitrev13(pi(i)); the parity-check matrix's bit layout and systematic form; FixedWeight with
+    redraws; K = SHAKE256(b || e or s || C); decoding by the 2t syndrome over g^2, Berlekamp-Massey, roots, and the
+    weight and syndrome check. pnp's changes: the private key stores the support instead of Benes control bits;
+    at most 100 key generation attempts; a bitonic sorting network; its own Gaussian elimination (the result is
+    unique).
+  - Where: src/frodo.c, src/mceliece.c, tests/oqs_vectors.c, tests/oqs_vectors.h.
+- **OpenSSL 3.5.5** (27 January 2026), the system library on the development machine: the source of the SLH-DSA
+  and ML-KEM vectors in tests/pq_vectors.h (tests/pq_vectors.py).

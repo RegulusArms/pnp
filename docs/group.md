@@ -69,8 +69,9 @@ Each person brings:
   - **No filesystem:** the drives have none, so nothing mounts them, and no kernel ever parses a filesystem someone
     else's laptop wrote. The `pnp` group can use them without root, through a udev rule installed with pnp (join it
     with `sudo usermod -aG pnp $USER`).
-- **Optionally, a third drive for a kill card** (see "Kill notices"). A USB stick is fine for that: it's never
-  reused between people.
+- **Optionally, a third drive for a kill card** (see "Kill notices"), prepared the same way with
+  `pnp-courier-setup`. A USB stick is fine for that: it's never reused between people. It isn't needed at the
+  meeting itself, only at the import at home.
 
 **Nobody brings a code cylinder.** It stays at home and only ever goes into machines its owner fully controls.
 
@@ -194,7 +195,8 @@ Windows are a group policy enforced by honest members' clocks. pnp has no networ
 When supplies run low, windows are ending, or members have left or been killed, the group meets again. The group
 keeps its ID; the new meeting is its next generation.
 
-- **The creator** starts it from their existing group folder, in the interactive mode (`p`, the group, "Re-meet")
+- **The creator** (whoever creates this meeting: any remaining member, not only the group's first creator) starts
+  it from their existing group folder, in the interactive mode (`p`, the group, "Re-meet")
   or directly:
 
   ```

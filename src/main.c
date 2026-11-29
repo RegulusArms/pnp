@@ -22,6 +22,7 @@
 #include "kdf.h"
 #include "mac.h"
 #include "pnp.h"
+#include "rcli.h"
 #include "progress.h"
 #include "protect.h"
 #include "rng.h"
@@ -259,6 +260,11 @@ static void usage(FILE *f)
             "       pnp --seal | --check-seal | --sign | --verify-sig | --send | --receive | --kill |\n"
             "           --kill-sign | --leave | --info | --meet | --import | --move | --courier-check ...\n"
             "                                    pairs and groups: see man pnp (PAIRS AND GROUPS)\n"
+            "       pnp --remote-identity NAME | --trust ID.pub | --fingerprint FILE | --bundle-info FILE\n"
+            "       pnp --remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub [--expires DAYS|--indefinite]\n"
+            "       pnp --to BUNDLE --identity MY.pnp-id [--size N] FILE\n"
+            "                                    PNP Remote, for people who can't meet: COMPUTATIONAL SECURITY\n"
+            "                                    only, never part of the P = NP claim (man pnp: PNP REMOTE)\n"
             "\n"
             "  -d, --decrypt   decrypt instead of encrypting\n"
             "  -k, --key KEY   the key file to decrypt with (default: FILE.pnp.key, or FILE.pnp.key.1, .2...);\n"
@@ -1725,6 +1731,92 @@ static int gen_passphrase(int n, int verbose)
     return 0;
 }
 
+/* ---- for PNP Remote (rcli.c): the same sources, passphrases and messages as encrypting and decrypting ---- */
+
+void pnp_set_quiet(int q) { quiet = q; }
+
+int pnp_rng_start(struct pnp_rng *rng, int verbose, const char *what)
+{
+    return open_sources(rng, verbose, what);
+}
+
+int pnp_protect_make(struct pnp_protect *pp, uint8_t key[32], const struct protect_opts *po, const char *what)
+{
+    char err[512];
+    long plen = get_passphrase(po->passfile, !po->passfile, err, sizeof err);
+    if (plen < 0) {
+        if (!pnp_stop)
+            say("%s", err);
+        return -1;
+    }
+    if (!quiet && plen < 20)
+        say("note: a short passphrase can be guessed however slow each guess is; for a strong one, run: pnp "
+            "--gen-passphrase");
+    long avail;
+    int ret = -1;
+    if (pnp_protect_new(pp, po->mib) < 0) {
+        say("getrandom: %s", strerror(errno));
+        goto out;
+    }
+    if (check_kdf_lockable(pp) < 0)
+        goto out;
+    if (memory_short(pp, &avail) < 0) {
+        say("--protect needs about %u MiB of free memory here (and again wherever %s is unlocked), but only %ld MiB "
+            "is available: choose less with --kdf-memory, or close other programs",
+            pnp_protect_need_mib(pp), what, avail);
+        goto out;
+    }
+    if (!quiet)
+        say("protecting %s with the passphrase (Balloon and Argon2id, %u MiB, %u lanes)...", what, kdf_mib(pp),
+            pp->argon_lanes);
+    kdf_progress_on();
+    int locked = pnp_protect_lock(pp, pass, (size_t)plen, key);
+    kdf_progress_off();
+    if (locked < 0) {
+        say("can't get%s the %u MiB of memory --protect needs (choose less with --kdf-memory)", strict ? " and lock" : "",
+            kdf_mib(pp));
+        goto out;
+    }
+    ret = 0;
+out:
+    explicit_bzero(pass, PNP_PASS_MAX);
+    return ret;
+}
+
+int pnp_protect_open(const struct pnp_protect *pp, uint8_t key[32], const char *passfile, const char *what)
+{
+    char err[512];
+    long avail;
+    if (check_kdf_lockable(pp) < 0)
+        return -1;
+    if (memory_short(pp, &avail) < 0) {
+        say("unlocking %s needs about %u MiB of free memory, but only %ld MiB is available: close other programs, or "
+            "use a computer with more memory", what, pnp_protect_need_mib(pp), avail);
+        return -1;
+    }
+    long plen = get_passphrase(passfile, 0, err, sizeof err);
+    if (plen < 0) {
+        if (!pnp_stop)
+            say("%s", err);
+        return -1;
+    }
+    if (!quiet)
+        say("unlocking %s with the passphrase (Balloon and Argon2id, %u MiB)...", what, kdf_mib(pp));
+    kdf_progress_on();
+    int r = pnp_protect_unlock(pp, pass, (size_t)plen, key);
+    kdf_progress_off();
+    explicit_bzero(pass, PNP_PASS_MAX);
+    if (r == -1) {
+        say("can't get%s the %u MiB of memory unlocking %s needs", strict ? " and lock" : "", kdf_mib(pp), what);
+        return -1;
+    }
+    if (r == -2) {
+        say("wrong passphrase for %s (or it is damaged)", what);
+        return -1;
+    }
+    return 0;
+}
+
 #ifdef PNP_FUZZ
 /* tests/fuzz/fuzz_verify.c: what main() would set up, without options, signals or the sandbox */
 void pnp_fuzz_init(void);
@@ -1790,6 +1882,13 @@ int main(int argc, char **argv)
     if (argc > 1 && pnp_is_group_command(argv[1])) {
         setup_process();
         int ret = pnp_group_cli(argc, argv);
+        exit_for_signal();
+        return ret;
+    }
+    /* PNP Remote (identities, bundles, remote packages): its own command line, rcli.c */
+    if (pnp_is_remote_command(argc, argv)) {
+        setup_process();
+        int ret = pnp_remote_cli(argc, argv);
         exit_for_signal();
         return ret;
     }
@@ -1932,6 +2031,11 @@ int main(int argc, char **argv)
     if (!dec && !po.on && (kdf_set || po.passfile)) {
         say("--kdf-memory and --passphrase-file go with --protect");
         return 2;
+    }
+    if (dec && pnp_is_remote_package(argv[optind])) { /* a PNP Remote package: rcli.c decrypts it */
+        int ret = pnp_remote_decrypt(argv[optind], keys, nkeys, out_opt, force, po.passfile, verify);
+        exit_for_signal();
+        return ret;
     }
     sandbox_cli = 1;
     sandbox_say = verbose;

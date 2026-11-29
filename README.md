@@ -8,7 +8,7 @@
 [![C11, libc only](https://img.shields.io/badge/C11-libc%20only-A8B9CC?logo=c&logoColor=white)](#building-from-source)
 [![License: MIT](https://img.shields.io/github/license/RegulusArms/pnp)](LICENSE)
 
-**Version 0.1.0-alpha.16**: early alpha. See [Installing](#installing).
+**Version 0.1.1-alpha.1**: early alpha. See [Installing](#installing).
 
 **An experimental information-theoretic cryptography and communications suite, designed for a world beyond
 computational security.** For Debian, Ubuntu, Linux Mint and other Debian-based systems.
@@ -31,10 +31,14 @@ from your machine's hardware random number generators, combined with the file by
 **container** of random-looking bytes, sized in powers of two (at least 1 MiB), at a random place inside it. As long
 as the key is truly random, used once and kept secret, the container reveals nothing about the file but which size
 bucket it falls in, however much computing power is used. On top of that, people who meet can seal, sign and message each other
-([Pairs and groups](#pairs-and-groups)).
+([Pairs and groups](#pairs-and-groups)), and people who can't meet get a separate, explicitly weaker,
+computationally secure mode ([PNP Remote](#pnp-remote-for-people-who-cant-meet)).
 
 pnp is experimental: alpha software that hasn't had an independent audit (TODO.md). Its guarantees are only as good
 as their assumptions, which [docs/threat-model.md](docs/threat-model.md) lists one by one.
+
+**New to pnp?** [docs/workflow.md](docs/workflow.md) shows what to use when, and why, through short stories: your
+own files, the meeting, seals and signatures, kill cards, and PNP Remote.
 
 ```
 pnp                        # browse this folder and encrypt or decrypt step by step (see below)
@@ -159,7 +163,7 @@ Type `pnp` on its own in a terminal and it opens a file browser for the folder y
    / __ \/ | / / __ \
   / /_/ /  |/ / /_/ /
  / ____/ /|  / ____/
-/_/   /_/ |_/_/          p = np. now what?   pnp 0.1.0-alpha.13
+/_/   /_/ |_/_/          p = np. now what?   pnp 0.1.1-alpha.1
 Folder:        /home/you/documents
 Code cylinder: /media/you/KEYS
 --------------------------------------------------------------------------------
@@ -185,6 +189,9 @@ and its key to /media/you/KEYS/report.pdf.pnp.key
   drives mounted in `/media/$USER` or `/run/media/$USER`, preferring one labelled `KEYS`. Press `c` to choose
   another drive or type a folder, and `r` to look again after plugging a drive in. pnp looks for keys at the top
   of each drive and beside the `.pnp` file.
+- **PNP Remote** (see [PNP Remote](#pnp-remote-for-people-who-cant-meet)): **`R`** opens the remote screen (send
+  the file under the cursor with a key bundle, make an identity, trust one, make a bundle). Enter on a remote
+  package decrypts it after a flashing warning screen whose default is "No, go back".
 - **Pairs and groups** (see [Pairs and groups](#pairs-and-groups)):
   - **`s` on a file** seals it, signs it, or sends it to a member or everyone.
   - **Enter on a `.pnp.seal`, `.pnp.sig` or group message** checks it or receives it. Enter on a kill notice offers
@@ -206,8 +213,8 @@ pnp's encryption and integrity check are information-theoretically secure, which
 4. **the computer encrypting or decrypting is trustworthy:** malware on it, or the host of a virtual machine, sees
    the file and the key in memory, whatever the mathematics says.
 
-The passphrase lock (`--protect`) and the way pnp is delivered (the signed apt repository, HTTPS) are only
-computationally secure, as their own sections explain. [docs/threat-model.md](docs/threat-model.md) goes through
+The passphrase lock (`--protect`), PNP Remote and the way pnp is delivered (the signed apt repository, HTTPS) are
+only computationally secure, as their own sections explain. [docs/threat-model.md](docs/threat-model.md) goes through
 who pnp defends against, who it can't, and each assumption.
 
 ## Hardening
@@ -264,6 +271,35 @@ pnp --import /dev/sdX1 /media/you/CYLINDER           # at home, alone
   can leave a group on their own.
 - **Who can check:** only the people at the meeting can check a seal or signature. It isn't a public signature.
 
+## PNP Remote: for people who can't meet
+
+> When you can meet, eliminate the mathematical problem. When you cannot meet, make the mathematical problem as
+> expensive as possible.
+
+PNP Remote is a **separate, explicitly weaker security model**: **COMPUTATIONAL SECURITY** only, never part of the
+P = NP claim ([docs/remote.md](docs/remote.md)). Its aim is to make each file expensive to recover, not to make
+recovery impossible: **an adversary may keep a remote package and decrypt it in the future.** Every remote encrypt
+and decrypt says so, and the interactive mode makes you choose "I understand, continue" on a flashing warning
+screen first.
+
+```
+pnp --remote-identity Alice                     # Alice.pnp-id (private) + Alice.pnp-id.pub; prints its fingerprint
+pnp --trust Bob.pnp-id.pub                      # compare the fingerprint with Bob another way, then type yes
+pnp --remote-keygen 10 --identity Alice.pnp-id --for Bob.pnp-id.pub   # Alice-for-Bob-XXXX.pnp-bundle: 10 keys Bob sends to Alice with
+# Bob made Bob-for-Alice-XXXX.pnp-bundle for Alice the same way, and sent her the public file:
+pnp --to Bob-for-Alice-XXXX.pnp-bundle --identity Alice.pnp-id report.pdf   # report.pdf.pnp, signed, for Bob
+pnp -d report.pdf.pnp                           # Bob: signature checked, decrypted, the key destroyed
+```
+
+- **Three key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024): codes and lattices,
+  unrelated hard problems, so one breakthrough isn't enough. The largest instances on offer (a 1.4 MB key each),
+  since in a P = NP world the instance's size is the only thing left that pushes back.
+- **Single-use keys** in bundles made for one correspondent: each opens one package and is then destroyed.
+- **Every package signed** with SLH-DSA (hash-based), checked against the identity the bundle was made for.
+- **Fingerprints compared by people**, never trusted automatically. Carrying the `.pub` file on a pad from a
+  meeting is the strongest way.
+- **Size hidden** like a Native container (powers of two, at least 1 MiB).
+
 ## Options
 
 | Option | Meaning |
@@ -289,11 +325,16 @@ pnp --import /dev/sdX1 /media/you/CYLINDER           # at home, alone
 | `--seal FILE --to M`, `--check-seal FILE [SEAL]` | Seal a file for another member (pairs), or check a seal: see [Pairs and groups](#pairs-and-groups) |
 | `--sign FILE`, `--verify-sig FILE [SIG]` | Sign a file for the group (3 or more), or check a signature. `--level -1` gives your vote in a dispute |
 | `--send FILE --to M[,M…]\|all [--sign]`, `--receive FILE.pnp` | Send an encrypted message to members, or receive one |
-| `--kill SCOPE`, `--kill-sign FILE`, `--leave` | Report keys compromised, confirm someone's report, or leave a group |
+| `--kill SCOPE`, `--kill-sign FILE`, `--leave` | Report keys compromised (`group`, `member:M` or `sets:ID,…`; with `--reason`, `--since`, or `--kill-card DEVICE` when the cylinder is gone), confirm someone's report, or leave a group (`--wipe-verify` also wipes your verify keys) |
+| `--despite-warning`, `--clock-ok`, `--lookahead N` | Send although a kill notice is below the threshold; go on although the clock is earlier than a day already seen; look further ahead for out-of-order messages |
 | `--info [PATH]` | What's left in your groups and who can read what; or what a key, share, ciphertext or pnp drive is |
 | `--meet --self DEV --courier DEV [--from GROUP]`, `--import SELF CYLINDER`, `--move KEYSET --to CYLINDER` | The meeting wizard (with `--from`, the creator's re-meeting of an existing group), the import at home, moving a key set (to the vault) |
 | `--courier-check DEVICE` | Write a whole pnp drive and read it back, once per new drive |
 | `--groups FOLDER`, `--group NAME` | Where pnp looks for your groups (default: mounted drives), and which one to use |
+| `--remote-identity NAME`, `--trust ID.pub`, `--fingerprint FILE` | PNP Remote (computational only): make an identity, trust someone's after comparing its fingerprint, or show a fingerprint |
+| `--remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub` | A bundle of `N` single-use keys for one correspondent (`--expires DAYS` or `--indefinite`; default a year) |
+| `--to BUNDLE --identity MY.pnp-id FILE`, `--bundle-info FILE` | Encrypt and sign a remote package with the next key of a bundle; show a bundle's owner, recipient, expiry and keys left. Decrypt with `-d` as usual |
+| `-V`, `--version` | Print the version |
 
 On a terminal, pnp shows a progress line for each file (and for `--protect`'s passphrase hashing): how far along
 it is, how fast, and how long is left. A slow hardware random source can make a large file take hours.
@@ -440,11 +481,12 @@ building from source is the safest way to get pnp:
 1. Get the source from more than one place, and check the copies match.
 2. **Read it before you build it.** pnp is deliberately small, written in plain C with no libraries beyond the
    standard C library, so the whole program can be reviewed by hand. Check above all how the key is generated
-   (only hardware random sources) and that nothing is sent over the network. The optional passphrase lock
-   (`--protect`: src/protect.c, kdf.c, blake2b.c, chacha20.c) is the only part that relies on problems being hard,
-   and it only ever adds to the pad's protection. The interactive mode (src/tui.c) is the largest file but never
-   touches key bytes: it only reads file headers to match files with keys, then calls the same functions as the
-   command line.
+   (only hardware random sources) and that nothing is sent over the network. Two parts rely on problems being
+   hard, and neither touches a Native one-time pad: the optional passphrase lock (`--protect`: src/protect.c,
+   kdf.c, blake2b.c, chacha20.c), which only ever adds to the pad's protection, and PNP Remote (src/remote.c,
+   rcli.c, keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c), a separate mode with its own file types. The
+   interactive mode (src/tui.c) is the largest file but never touches key bytes: it only reads file headers to
+   match files with keys and bundles, then calls the same functions as the command line.
 3. Build it yourself with your distribution's own compiler (`make`, then `sudo make install`).
 
 The installed apt package is fine for everyday use as long as P ≠ NP, or as long as no practical algorithm exists.
@@ -459,11 +501,13 @@ MIT. See [LICENSE](LICENSE).
 
 | Document | What's in it |
 |---|---|
+| [docs/workflow.md](docs/workflow.md) | What to use when, and why: every feature as a short story, from encrypting a file to the meeting, kill cards and PNP Remote |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 | [docs/group.md](docs/group.md) | Pairs and groups: seals, signatures and messages for people who meet in person, the meeting, kill notices, limits |
+| [docs/remote.md](docs/remote.md) | PNP Remote, for people who can't meet: the computational mode, its three worlds, identities, bundles and packages |
 | [docs/research.md](docs/research.md) | Every paper and standard pnp relies on, and exactly what was taken from each |
 | [docs/code-cylinder.md](docs/code-cylinder.md) | Setting up an encrypted key drive (an external hard disk) to carry with you, and why pnp relies on physical security |
-| [docs/format.md](docs/format.md) | The file formats (containers, ranges and keys, format 002, key shares, keys locked with a passphrase), and how to decrypt without pnp |
+| [docs/format.md](docs/format.md) | The file formats (containers, ranges and keys, format 002, key shares, keys locked with a passphrase, PNP Remote's files), and how to decrypt without pnp |
 | [docs/threat-model.md](docs/threat-model.md) | Who pnp defends against, who it can't, and every assumption the guarantee rests on |
 | [docs/recovery.md](docs/recovery.md) | What an interrupted run can leave behind, and how to recover |
 | [docs/reproducible.md](docs/reproducible.md) | Rebuilding a published package bit for bit, and checking the signed checksums |

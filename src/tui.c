@@ -25,6 +25,8 @@
 #include "keys.h"
 #include "pnp.h"
 #include "protect.h"
+#include "rcli.h"
+#include "remote.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -298,9 +300,13 @@ static int read_key(void) { return pnp_key_decode(stdin_byte, NULL); }
 
 enum { H_NONE, H_CT, H_KEY, H_SHARE };
 
+/* PNP Remote's files (rcli.c), told apart by their magics: none of them is ever a Native ciphertext or key */
+enum { R_NONE, R_PKG, R_ID_PUB, R_ID_PRIV, R_BUNDLE, R_BKEY };
+
 struct hdr {
     int kind, prot, num, count;
     uint8_t id[ID_LEN];
+    int rkind;
 };
 
 /* Reads a file's header without blocking (a FIFO or device is skipped) and says what it is: the same parser
@@ -316,6 +322,16 @@ static void peek(const char *path, struct hdr *h)
     uint8_t b[PNP_HDR_MAX];
     ssize_t n = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? read(fd, b, sizeof b) : -1;
     close(fd);
+    if (n >= RM_MAGIC_LEN) {
+        h->rkind = !memcmp(b, RM_MAGIC_PKG, RM_MAGIC_LEN)        ? R_PKG
+                   : !memcmp(b, RM_MAGIC_ID_PUB, RM_MAGIC_LEN)   ? R_ID_PUB
+                   : !memcmp(b, RM_MAGIC_ID_PRIV, RM_MAGIC_LEN) || !memcmp(b, RM_MAGIC_ID_PRIV_P, RM_MAGIC_LEN) ? R_ID_PRIV
+                   : !memcmp(b, RM_MAGIC_BUNDLE, RM_MAGIC_LEN)   ? R_BUNDLE
+                   : !memcmp(b, RM_MAGIC_BKEY, RM_MAGIC_LEN) || !memcmp(b, RM_MAGIC_BKEY_P, RM_MAGIC_LEN) ? R_BKEY
+                                                                  : R_NONE;
+        if (h->rkind)
+            return;
+    }
     if (n < 0 || pnp_hdr_parse(b, (size_t)n, (uint64_t)st.st_size, &ph) != PNP_HDR_OK)
         return;
     h->kind = ph.kind == PNP_H_CT ? H_CT : ph.kind == PNP_H_KEY ? H_KEY : H_SHARE;
@@ -710,7 +726,8 @@ static void load_dir(void)
         if (stat(name, &st) == 0) {
             en->dir = S_ISDIR(st.st_mode);
             en->size = st.st_size;
-            if (S_ISREG(st.st_mode) && (ends_with(name, ".pnp") || strstr(name, ".key")))
+            if (S_ISREG(st.st_mode) && (ends_with(name, ".pnp") || strstr(name, ".key") || strstr(name, ".pnp-id") ||
+                                       strstr(name, ".pnp-bundle")))
                 peek(name, &en->h);
         }
         nents++;
@@ -906,6 +923,11 @@ static void draw_browser(void)
         } else if (e->h.kind == H_SHARE) {
             style = c_yellow();
             snprintf(info, sizeof info, "key share %d of %d", e->h.num, e->h.count);
+        } else if (e->h.rkind) {
+            static const char *const rk[] = {"", "remote package (computational)", "identity (public)",
+                                             "identity (private)", "key bundle (public)", "key bundle (private)"};
+            style = e->h.rkind == R_PKG ? c_cyan() : c_yellow();
+            snprintf(info, sizeof info, "%s", rk[e->h.rkind]);
         } else {
             snprintf(info, sizeof info, "%s", size);
         }
@@ -924,26 +946,26 @@ static void draw_browser(void)
     else if (nsel)
         cellf(S_BOLD, -1, "%d selected: Enter to continue, Esc to clear", nsel);
     endl();
-    cell(S_DIM, "Space select  Enter go  Bksp up  c code cylinder  s seal/sign/send  p pairs & groups  r rescan  q quit",
+    cell(S_DIM, "Space select  Enter go  Bksp up  c code cylinder  s seal/sign/send  p pairs & groups  R remote  r rescan  q quit",
          -1);
     end_screen();
 }
 
 /* ---- typing a folder name */
 
-static int input_line(const char *prompt, char *buf, size_t len)
+static int input_line_t(const char *title, const char *prompt, const char *hint, char *buf, size_t len)
 {
     size_t n = strlen(buf);
     for (;;) {
         begin_screen();
-        header("Choose a folder for keys");
+        header(title);
         endl();
         cell(NULL, prompt, -1);
         endl();
         cellf(S_BOLD, -1, "> %s_", buf);
         endl();
         endl();
-        cell(S_DIM, "Type a path (~ for your home folder), Enter to use it, Esc to cancel.", -1);
+        cell(S_DIM, hint, -1);
         end_screen();
         int k = read_key();
         if (pnp_stop || k == K_QUIT || k == K_ESC)
@@ -955,6 +977,12 @@ static int input_line(const char *prompt, char *buf, size_t len)
         else if (k >= 32 && k < 127 && n + 1 < len)
             buf[n++] = (char)k, buf[n] = 0;
     }
+}
+
+static int input_line(const char *prompt, char *buf, size_t len)
+{
+    return input_line_t("Choose a folder for keys", prompt,
+                        "Type a path (~ for your home folder), Enter to use it, Esc to cancel.", buf, len);
 }
 
 static void add_folder(void)
@@ -1988,11 +2016,314 @@ static int group_file(const struct entry *e)
     return 0;
 }
 
+/* ---------------------------------------------------------------- PNP Remote (rcli.c) */
+
+#define S_BLINK "\033[5m"
+
+/* The warning before every remote encrypt and decrypt: full screen, flashing (the blink attribute where the
+ * terminal has it, and the colours swapping every half second where it doesn't), with "No, go back" chosen at first,
+ * so Enter alone never continues. 1 to continue, 0 to go back. */
+static int remote_warning_screen(const char *what)
+{
+    int pos = 0, phase = 0;
+    for (;;) {
+        begin_screen();
+        const char *hot = phase ? S_REV S_BOLD : S_BOLD;
+        char bar[512];
+        snprintf(bar, sizeof bar, "%s%s%s", color ? (phase ? "\033[41;97m" : "\033[31m") : "", hot, S_BLINK);
+        cell(bar, "  !!!  WARNING: COMPUTATIONAL SECURITY MODE  !!!  ", -1);
+        endl();
+        int compact = rows < 28; /* a short terminal: without the blank lines it all fits in 22 rows */
+        if (!compact)
+            endl();
+        for (int i = 1; RM_WARNING_LINES[i]; i++) {
+            if (compact && !RM_WARNING_LINES[i][0])
+                continue;
+            cell(c_red(), "    ", 4);
+            cell(i == 19 ? S_BOLD : NULL, RM_WARNING_LINES[i], -1);
+            endl();
+        }
+        if (!compact)
+            endl();
+        cellf(S_BOLD, -1, "About to: %s", what);
+        endl();
+        rule();
+        const char *items[] = {"No, go back", "I understand, continue"};
+        for (int i = 0; i < 2; i++) {
+            cell(i == pos ? S_REV : NULL, items[i], -1);
+            endl();
+        }
+        rule();
+        cell(S_DIM, "Up/Down choose  Enter go  Esc back", -1);
+        end_screen();
+        struct pollfd pf = {STDIN_FILENO, POLLIN, 0};
+        int r = poll(&pf, 1, 500);
+        if (pnp_stop)
+            return 0;
+        if (r == 0) { /* no key for half a second: flash */
+            phase = !phase;
+            continue;
+        }
+        int k = read_key();
+        if (k == K_QUIT || k == K_ESC || k == 'q' || k == K_BKSP || k == K_LEFT)
+            return 0;
+        if (k == K_UP || k == 'k' || k == K_DOWN || k == 'j')
+            pos = !pos;
+        else if (k == K_ENTER || k == K_RIGHT)
+            return pos == 1;
+    }
+}
+
+/* runs one remote command off the full screen, then waits for Enter: its exit status */
+static int run_remote(const char *what, int argc, char **argv)
+{
+    term_leave();
+    printf("pnp: %s\n\n", what);
+    fflush(stdout);
+    int r = pnp_remote_cli(argc, argv);
+    fflush(stdout);
+    if (!pnp_stop)
+        wait_enter("\nPress Enter to go back.");
+    term_enter();
+    refresh_all();
+    return r;
+}
+
+/* the files in the current folder whose header is of kind rkind: one chosen (malloc'd), or NULL */
+static char *pick_remote_file(const char *title, const char *intro, int rkind)
+{
+    const char *items[64];
+    int n = 0;
+    for (int i = 0; i < nents && n < 64; i++)
+        if (!ents[i].dir && ents[i].h.rkind == rkind)
+            items[n++] = ents[i].name;
+    if (!n) {
+        static const char *const what[] = {"", "remote packages", "public identities (.pnp-id.pub)",
+                                           "private identities (.pnp-id)", "key bundles (.pnp-bundle)",
+                                           "private key bundles"};
+        set_status(c_yellow(), "No %s in this folder", what[rkind]);
+        return NULL;
+    }
+    int c = menu(title, intro, items, n);
+    return c < 0 ? NULL : strdup(items[c]);
+}
+
+/* the private bundle for a package: beside it, or at the top of the current folder or a drive (the cylinder) */
+static int find_bundle_key(const char *pkg, char *out, size_t len)
+{
+    char err[512];
+    struct rm_pkg p;
+    struct rm_bkey k;
+    if (rm_pkg_peek(pkg, &p, err, sizeof err) < 0)
+        return -1;
+    for (int d = -1; d < ndest; d++) {
+        const char *dir = d < 0 ? "." : dest[d].path;
+        DIR *dp = opendir(dir);
+        struct dirent *e;
+        while (dp && (e = readdir(dp))) {
+            if (!ends_with(e->d_name, ".pnp-bundle.key"))
+                continue;
+            snprintf(out, len, "%s/%s", dir, e->d_name);
+            if (rm_bkey_read(out, &k, NULL, 0, err, sizeof err) == 0 && !memcmp(k.id, p.bundle_id, RM_ID_LEN)) {
+                closedir(dp);
+                return 0;
+            }
+        }
+        if (dp)
+            closedir(dp);
+    }
+    return -1;
+}
+
+static void remote_decrypt(const char *name)
+{
+    char what[PATH_MAX + 32], bkey[PATH_MAX];
+    snprintf(what, sizeof what, "decrypt the remote package %s", name);
+    pnp_clean(what);
+    if (!remote_warning_screen(what))
+        return;
+    int have = find_bundle_key(name, bkey, sizeof bkey) == 0;
+    char *bk[1] = {bkey};
+    term_leave();
+    printf("pnp: decrypting %s\n\n", name);
+    fflush(stdout);
+    pnp_remote_decrypt(name, bk, have, NULL, 0, NULL, 0);
+    fflush(stdout);
+    if (!pnp_stop)
+        wait_enter("\nPress Enter to go back.");
+    term_enter();
+    refresh_all();
+}
+
+static void remote_send(const struct entry *e)
+{
+    char *bundle = pick_remote_file("Send with which key bundle?", "A bundle your correspondent made for you", R_BUNDLE);
+    if (!bundle)
+        return;
+    char *id = pick_remote_file("Sign it as which identity?", "Your private identity (every package is signed)",
+                                R_ID_PRIV);
+    if (!id) {
+        free(bundle);
+        return;
+    }
+    const char *sizes[] = {"Container size: automatic (the next power of two, at least 1 MiB)",
+                           "Container size: type one (the same for every file hides even the size bucket)"};
+    int sc = menu("How large a package?", NULL, sizes, 2);
+    char size[32] = "";
+    if (sc == 1 && !input_line_t("Container size", "A size like 4M or 1G (at least 1M):",
+                                 "Type a size, Enter to use it, Esc to cancel.", size, sizeof size))
+        sc = -1;
+    char what[PATH_MAX + 64], name[256];
+    snprintf(name, sizeof name, "%s", e->name);
+    snprintf(what, sizeof what, "send %s with %s", name, bundle);
+    pnp_clean(what);
+    if (sc >= 0 && remote_warning_screen(what)) {
+        char *argv[] = {"pnp", "--to", bundle, "--identity", id, name, NULL, NULL, NULL};
+        if (sc == 1) {
+            argv[5] = "--size", argv[6] = size, argv[7] = name;
+            run_remote("sending (PNP Remote)", 8, argv);
+        } else {
+            run_remote("sending (PNP Remote)", 6, argv);
+        }
+    }
+    free(bundle);
+    free(id);
+}
+
+static int ask_lock(const char *what)
+{
+    char title[128];
+    snprintf(title, sizeof title, "Lock %s with a passphrase?", what);
+    const char *items[] = {"No passphrase (keep the file itself safe)",
+                           "Lock it with a passphrase (asked for whenever it's used)"};
+    return menu(title, "Computationally secure only: a second lock, on top of keeping the file safe", items, 2);
+}
+
+static void remote_identity(void)
+{
+    char name[RM_LABEL_MAX + 1] = "";
+    if (!input_line_t("Make your identity", "Your name, as your correspondents will see it:",
+                      "Type a name, Enter to use it, Esc to cancel.", name, sizeof name))
+        return;
+    int lock = ask_lock("your private identity");
+    if (lock < 0)
+        return;
+    char *argv[] = {"pnp", "--remote-identity", name, lock ? "--protect" : NULL, NULL};
+    run_remote("making your identity", lock ? 4 : 3, argv);
+}
+
+static void remote_trust(void)
+{
+    char *pub = pick_remote_file("Trust whose identity?", "A public identity (.pnp-id.pub) someone gave you", R_ID_PUB);
+    if (!pub)
+        return;
+    char *argv[] = {"pnp", "--trust", pub, NULL};
+    run_remote("trusting an identity: compare the fingerprint, then type yes", 3, argv);
+    free(pub);
+}
+
+static void remote_bundle(void)
+{
+    char *mine = pick_remote_file("Your identity (the bundle's owner)?", "Your private identity: it signs the bundle",
+                                  R_ID_PRIV);
+    if (!mine)
+        return;
+    char *theirs = pick_remote_file("For whom?", "Their public identity (trusted already): one bundle per person",
+                                    R_ID_PUB);
+    char count[8] = "10", days[8] = "";
+    int exp = -1, lock = -1;
+    if (theirs && input_line_t("How many keys?", "Keys in the bundle (each opens one package; about 1.4 MB each):",
+                               "Type a number from 1 to 1000, Enter to use it, Esc to cancel.", count, sizeof count)) {
+        const char *items[] = {"Expires in one year", "Expires after a number of days you choose",
+                               "Never expires (unused keys stay around indefinitely)"};
+        exp = menu("When does the bundle expire?", "The sender refuses an expired bundle", items, 3);
+        if (exp == 1 && !input_line_t("Expiry", "Days until it expires:", "Type a number, Enter, or Esc.", days,
+                                      sizeof days))
+            exp = -1;
+        if (exp >= 0)
+            lock = ask_lock("the private bundle");
+    }
+    if (lock >= 0) {
+        char *argv[12];
+        int n = 0;
+        argv[n++] = "pnp", argv[n++] = "--remote-keygen", argv[n++] = count, argv[n++] = "--identity";
+        argv[n++] = mine, argv[n++] = "--for", argv[n++] = theirs;
+        if (exp == 1)
+            argv[n++] = "--expires", argv[n++] = days;
+        if (exp == 2)
+            argv[n++] = "--indefinite";
+        if (lock)
+            argv[n++] = "--protect";
+        argv[n] = NULL;
+        run_remote("making a key bundle", n, argv);
+    }
+    free(mine);
+    free(theirs);
+}
+
+/* R: PNP Remote, for people who can't meet */
+static void remote_screen(const struct entry *e)
+{
+    char send[300];
+    int can_send = e && !e->dir && is_plain(e);
+    snprintf(send, sizeof send, can_send ? "Send %s with a key bundle" : "Send a file with a key bundle (choose the file "
+                                                                         "in the list first)",
+             can_send ? e->name : "");
+    pnp_clean(send);
+    const char *items[] = {send, "Make my identity", "Trust someone's identity (.pnp-id.pub)",
+                           "Make a key bundle for someone", "Back"};
+    int pos = 0;
+    for (;;) {
+        int c = menu_at("PNP Remote: for people who can't meet",
+                        "COMPUTATIONAL SECURITY only, never part of the P = NP claim. Meet first when you can.", items, 5,
+                        &pos);
+        if (c < 0 || c == 4)
+            return;
+        if (c == 0 && !can_send)
+            set_status(c_yellow(), "Go back, move to the file to send, then press R again");
+        else if (c == 0) {
+            remote_send(e);
+            return;
+        } else if (c == 1)
+            remote_identity();
+        else if (c == 2)
+            remote_trust();
+        else if (c == 3)
+            remote_bundle();
+    }
+}
+
+/* Enter on a PNP Remote file: 1 if handled */
+static int remote_file(const struct entry *e)
+{
+    if (!e || e->dir || !e->h.rkind)
+        return 0;
+    char *name = (char *)e->name;
+    if (e->h.rkind == R_PKG) {
+        remote_decrypt(name);
+    } else if (e->h.rkind == R_ID_PUB) {
+        const char *items[] = {"Show its fingerprint", "Trust it (after comparing the fingerprint)", "Back"};
+        int c = menu(name, "A public identity", items, 3);
+        char *argv[] = {"pnp", c == 1 ? "--trust" : "--fingerprint", name, NULL};
+        if (c == 0 || c == 1)
+            run_remote(c ? "trusting an identity: compare the fingerprint, then type yes" : "fingerprint", 3, argv);
+    } else if (e->h.rkind == R_ID_PRIV) {
+        char *argv[] = {"pnp", "--fingerprint", name, NULL};
+        run_remote("your identity's fingerprint", 3, argv);
+    } else {
+        char *argv[] = {"pnp", "--bundle-info", name, NULL};
+        run_remote("key bundle", 3, argv);
+    }
+    return 1;
+}
+
 static void go(void)
 {
     int nsel = 0, plain = 0, ct = 0, other = 0;
     for (int i = 0; i < nents; i++)
         nsel += ents[i].sel;
+    if (!nsel && nents && remote_file(&ents[cur]))
+        return;
     if (!nsel && nents && group_file(&ents[cur]))
         return;
     if (!nsel && nents && ents[cur].dir) {
@@ -2058,6 +2389,7 @@ int pnp_tui(void)
     color = no_color == NULL || !no_color[0];
     refresh_all();
     pnp_group_interactive();
+    pnp_remote_interactive();
     term_enter();
     for (int quit = 0; !quit && !pnp_stop;) {
         draw_browser();
@@ -2085,6 +2417,7 @@ int pnp_tui(void)
         case K_BKSP: case K_LEFT: up_folder(); break;
         case 'c': choose_cylinder(); break;
         case 'p': groups_screen(); break;
+        case 'R': remote_screen(nents ? &ents[cur] : NULL); break;
         case 's': file_actions(nents ? &ents[cur] : NULL); break;
         case 'r': refresh_all(); set_status(NULL, "Looked again for drives and keys"); break;
         case '.': show_hidden = !show_hidden; load_dir(); break;

@@ -36,6 +36,8 @@ fresh() { rm -rf "$T/w" && mkdir "$T/w"; }
 "$B/test_kdf" || fails=$((fails + $?))
 # --- the group signature's hash family and parameters (unit tests of src/uss.c)
 "$B/test_uss" || fails=$((fails + $?))
+# --- PNP Remote's primitives (unit tests of src/keccak.c, ...)
+"$B/test_pq" || fails=$((fails + $?))
 
 # --- encrypt and decrypt: format 3 (containers, the default) and format 2
 bucket() { local n=$((1 << 20)); while ((n < $1 + 16)); do n=$((n * 2)); done; echo $n; } # docs/format.md
@@ -427,7 +429,9 @@ check '! PNP_TEST_HWRNG="$T/none" "$PNP" -q --gen-passphrase >/dev/null 2>"$T/er
 # --- the interactive mode ("pnp" alone in a terminal), driven through script(1) with the keys piped in.
 # PNP_TEST_MEDIA stands in for /media/$USER: KEYS (the code cylinder) and OTHER are two "drives".
 tui() { # $1: the keys to press (printf format); the screen output goes to $T/tui.out
-    (cd "$T/tw" && printf "$1" | TERM=xterm PNP_TEST_MEDIA="$T/media" script -qec "$PNP" "$T/tui.out" >/dev/null 2>&1)
+    # timeout: a guard, not a timing assumption (script(1) passes the end of input on only once, so keys out of step
+    # with the screens would leave pnp waiting forever instead of failing the check)
+    (cd "$T/tw" && printf "$1" | TERM=xterm PNP_TEST_MEDIA="$T/media" timeout 120 script -qec "$PNP" "$T/tui.out" >/dev/null 2>&1)
 }
 rm -rf "$T/tw" "$T/media" && mkdir -p "$T/tw" "$T/media/KEYS" "$T/media/OTHER"
 echo "made in the interactive mode" >"$T/tw/a.txt" && cp "$T/tw/a.txt" "$T/a.orig"
@@ -819,9 +823,13 @@ R="$PWD"
 cd "$T" && source "$R/tests/group.sh"
 cd "$R"
 
+# --- PNP Remote: identities, trust, bundles, remote packages (tests/remote.sh)
+source "$R/tests/remote.sh"
+cd "$R"
+
 # --- the fuzz harnesses (tests/fuzz/), run once on their seeds: they build and pass here (make fuzz-run fuzzes)
 tests/fuzz/seeds.sh "$PNP" "$T/seeds" >/dev/null
-for f in header keys passfile verify group kill courier; do
+for f in header keys passfile verify group kill courier remote; do
     check '"$B/fuzz/replay_$f" "$T/seeds/$f"/* >/dev/null' "fuzz harness $f passes on its seeds"
 done
 

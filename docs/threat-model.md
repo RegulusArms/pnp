@@ -7,8 +7,9 @@ guarantee rests on" is the short version; this is the long one.
 
 For a file encrypted with an honest copy of pnp on a trustworthy computer:
 
-1. **Secrecy.** Without the key, the ciphertext tells an attacker nothing about the file except its length, however
-   much computing power they have, even if P = NP, as long as the pad is truly random, used once and kept secret.
+1. **Secrecy.** Without the key, the ciphertext tells an attacker nothing about the file except its size bucket (a
+   power of two, at least 1 MiB, or the `--size` chosen; with `--format 2`, its exact length), however much
+   computing power they have, even if P = NP, as long as the pad is truly random, used once and kept secret.
    (One-time pad: [format.md](format.md).)
 2. **Integrity.** Any change to the ciphertext or the key, even one bit, is detected when decrypting (or with
    `--verify`), and nothing is written, except with probability at most (L + 1) / (2^127 − 1) per forgery attempt
@@ -127,6 +128,22 @@ signatures add three assumptions of their own:
 Validity windows rely on honest members' clocks (each checks messages against its own clock), not on cryptography.
 Who talks to whom is hidden from outsiders, but file sizes and timing aren't.
 
+### 8. PNP Remote (docs/remote.md): computational only
+
+PNP Remote is outside the information-theoretic promise altogether. Its packages can be kept by anyone who sees
+them and decrypted whenever all three key encapsulations (Classic McEliece, FrodoKEM, ML-KEM) or the combiner fall:
+harvest now, decrypt later. On top of that it assumes:
+
+- **Fingerprints compared out of band:** trusting a `.pub` file without comparing its fingerprint lets whoever
+  swapped it read and forge everything. pnp never trusts on its own.
+- **SHAKE256 and SHA3-512 behave like good hashes:** signatures (SLH-DSA), the combiner and the fingerprints all
+  rest on them.
+- **Single use is kept:** the sender's record (`~/.local/state/pnp/remote/`) and the recipient's slot destruction.
+  A private bundle copied (or backed up) before a slot is destroyed keeps that key alive in the copy, and overwriting
+  in place isn't guaranteed on flash or copy-on-write filesystems.
+- **One bundle per correspondent:** pnp refuses a bundle made for someone else, since two senders sharing one would
+  collide on keys (the second package couldn't be decrypted).
+
 ## Where each defence lives
 
 | Defence | Code | Checked by |
@@ -146,3 +163,5 @@ Who talks to whom is hidden from outsiders, but file sizes and timing aren't.
 | Meetings, courier drives | src/meeting.c, courier.c, gmeet.c | tests/group.sh, tests/fuzz/fuzz_courier.c |
 | Kill notices, leaving | src/kill.c | tests/group.sh, tests/fuzz/fuzz_kill.c |
 | Group file parsing | src/group.c | tests/fuzz/fuzz_group.c |
+| PNP Remote primitives (computational) | src/keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c | tests/test_pq.c (OpenSSL, liboqs and hashlib vectors) |
+| PNP Remote files, trust, single use | src/remote.c, rcli.c | tests/remote.sh, tests/fuzz/fuzz_remote.c |
