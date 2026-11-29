@@ -109,4 +109,6 @@ don't matter.
 - It predates pairs and groups (0.1.0-alpha.9). Seals and messages use the MAC and the tag comparison reviewed
   here (mac.c, called from gmsg.c), but the signature code (uss.c's hash family and tag checks) and the rest of
   the group code haven't had this review yet.
+- It predates PNP Remote (0.1.1-alpha.0) too: Keccak, SLH-DSA, FrodoKEM, ML-KEM and Classic McEliece (keccak.c,
+  slhdsa.c, frodo.c, mlkem.c, mceliece.c) haven't had this review or the compiler check yet (TODO.md).
 - An independent review is still planned (TODO.md).

@@ -38,7 +38,7 @@ pnp doesn't have to predict which mathematical future arrives:
 
 \* Under the conditions above.
 
-Why the last row says "none" for every public-key scheme, lattice- and code-based ones included: a scheme's private
+Why the last row offers no dependable guarantee for any public-key scheme, lattice- and code-based ones included: a scheme's private
 key is a witness for its public key that can be checked quickly, which puts finding it in NP. A practical P = NP
 algorithm finds it. The worst-case reductions behind lattice cryptography don't help, because the worst-case
 problems they reduce to are themselves in NP. If solving costs about c·n^k, the only thing left that pushes back is

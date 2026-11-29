@@ -7,8 +7,9 @@ guarantee rests on" is the short version; this is the long one.
 
 For a file encrypted with an honest copy of pnp on a trustworthy computer:
 
-1. **Secrecy.** Without the key, the ciphertext tells an attacker nothing about the file except its length, however
-   much computing power they have, even if P = NP, as long as the pad is truly random, used once and kept secret.
+1. **Secrecy.** Without the key, the ciphertext tells an attacker nothing about the file except its size bucket (a
+   power of two, at least 1 MiB, or the `--size` chosen; with `--format 2`, its exact length), however much
+   computing power they have, even if P = NP, as long as the pad is truly random, used once and kept secret.
    (One-time pad: [format.md](format.md).)
 2. **Integrity.** Any change to the ciphertext or the key, even one bit, is detected when decrypting (or with
    `--verify`), and nothing is written, except with probability at most (L + 1) / (2^127 − 1) per forgery attempt

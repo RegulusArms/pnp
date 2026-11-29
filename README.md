@@ -37,6 +37,9 @@ computationally secure mode ([PNP Remote](#pnp-remote-for-people-who-cant-meet))
 pnp is experimental: alpha software that hasn't had an independent audit (TODO.md). Its guarantees are only as good
 as their assumptions, which [docs/threat-model.md](docs/threat-model.md) lists one by one.
 
+**New to pnp?** [docs/workflow.md](docs/workflow.md) shows what to use when, and why, through short stories: your
+own files, the meeting, seals and signatures, kill cards, and PNP Remote.
+
 ```
 pnp                        # browse this folder and encrypt or decrypt step by step (see below)
 pnp photo.jpg              # writes photo.jpg.pnp (encrypted) and photo.jpg.pnp.key (the key)
@@ -160,7 +163,7 @@ Type `pnp` on its own in a terminal and it opens a file browser for the folder y
    / __ \/ | / / __ \
   / /_/ /  |/ / /_/ /
  / ____/ /|  / ____/
-/_/   /_/ |_/_/          p = np. now what?   pnp 0.1.0-alpha.13
+/_/   /_/ |_/_/          p = np. now what?   pnp 0.1.1-alpha.1
 Folder:        /home/you/documents
 Code cylinder: /media/you/KEYS
 --------------------------------------------------------------------------------
@@ -282,9 +285,10 @@ screen first.
 ```
 pnp --remote-identity Alice                     # Alice.pnp-id (private) + Alice.pnp-id.pub; prints its fingerprint
 pnp --trust Bob.pnp-id.pub                      # compare the fingerprint with Bob another way, then type yes
-pnp --remote-keygen 10 --identity Alice.pnp-id --for Bob.pnp-id.pub   # 10 single-use keys for Bob to send with
-pnp --to Bob-for-Alice-XXXX.pnp-bundle --identity Alice.pnp-id report.pdf   # report.pdf.pnp, signed
-pnp -d report.pdf.pnp                           # signature checked, decrypted, the key destroyed
+pnp --remote-keygen 10 --identity Alice.pnp-id --for Bob.pnp-id.pub   # Alice-for-Bob-XXXX.pnp-bundle: 10 keys Bob sends to Alice with
+# Bob made Bob-for-Alice-XXXX.pnp-bundle for Alice the same way, and sent her the public file:
+pnp --to Bob-for-Alice-XXXX.pnp-bundle --identity Alice.pnp-id report.pdf   # report.pdf.pnp, signed, for Bob
+pnp -d report.pdf.pnp                           # Bob: signature checked, decrypted, the key destroyed
 ```
 
 - **Three key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024): codes and lattices,
@@ -321,11 +325,16 @@ pnp -d report.pdf.pnp                           # signature checked, decrypted, 
 | `--seal FILE --to M`, `--check-seal FILE [SEAL]` | Seal a file for another member (pairs), or check a seal: see [Pairs and groups](#pairs-and-groups) |
 | `--sign FILE`, `--verify-sig FILE [SIG]` | Sign a file for the group (3 or more), or check a signature. `--level -1` gives your vote in a dispute |
 | `--send FILE --to M[,M…]\|all [--sign]`, `--receive FILE.pnp` | Send an encrypted message to members, or receive one |
-| `--kill SCOPE`, `--kill-sign FILE`, `--leave` | Report keys compromised, confirm someone's report, or leave a group |
+| `--kill SCOPE`, `--kill-sign FILE`, `--leave` | Report keys compromised (`group`, `member:M` or `sets:ID,…`; with `--reason`, `--since`, or `--kill-card DEVICE` when the cylinder is gone), confirm someone's report, or leave a group (`--wipe-verify` also wipes your verify keys) |
+| `--despite-warning`, `--clock-ok`, `--lookahead N` | Send although a kill notice is below the threshold; go on although the clock is earlier than a day already seen; look further ahead for out-of-order messages |
 | `--info [PATH]` | What's left in your groups and who can read what; or what a key, share, ciphertext or pnp drive is |
 | `--meet --self DEV --courier DEV [--from GROUP]`, `--import SELF CYLINDER`, `--move KEYSET --to CYLINDER` | The meeting wizard (with `--from`, the creator's re-meeting of an existing group), the import at home, moving a key set (to the vault) |
 | `--courier-check DEVICE` | Write a whole pnp drive and read it back, once per new drive |
 | `--groups FOLDER`, `--group NAME` | Where pnp looks for your groups (default: mounted drives), and which one to use |
+| `--remote-identity NAME`, `--trust ID.pub`, `--fingerprint FILE` | PNP Remote (computational only): make an identity, trust someone's after comparing its fingerprint, or show a fingerprint |
+| `--remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub` | A bundle of `N` single-use keys for one correspondent (`--expires DAYS` or `--indefinite`; default a year) |
+| `--to BUNDLE --identity MY.pnp-id FILE`, `--bundle-info FILE` | Encrypt and sign a remote package with the next key of a bundle; show a bundle's owner, recipient, expiry and keys left. Decrypt with `-d` as usual |
+| `-V`, `--version` | Print the version |
 
 On a terminal, pnp shows a progress line for each file (and for `--protect`'s passphrase hashing): how far along
 it is, how fast, and how long is left. A slow hardware random source can make a large file take hours.
@@ -472,11 +481,12 @@ building from source is the safest way to get pnp:
 1. Get the source from more than one place, and check the copies match.
 2. **Read it before you build it.** pnp is deliberately small, written in plain C with no libraries beyond the
    standard C library, so the whole program can be reviewed by hand. Check above all how the key is generated
-   (only hardware random sources) and that nothing is sent over the network. The optional passphrase lock
-   (`--protect`: src/protect.c, kdf.c, blake2b.c, chacha20.c) is the only part that relies on problems being hard,
-   and it only ever adds to the pad's protection. The interactive mode (src/tui.c) is the largest file but never
-   touches key bytes: it only reads file headers to match files with keys, then calls the same functions as the
-   command line.
+   (only hardware random sources) and that nothing is sent over the network. Two parts rely on problems being
+   hard, and neither touches a Native one-time pad: the optional passphrase lock (`--protect`: src/protect.c,
+   kdf.c, blake2b.c, chacha20.c), which only ever adds to the pad's protection, and PNP Remote (src/remote.c,
+   rcli.c, keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c), a separate mode with its own file types. The
+   interactive mode (src/tui.c) is the largest file but never touches key bytes: it only reads file headers to
+   match files with keys and bundles, then calls the same functions as the command line.
 3. Build it yourself with your distribution's own compiler (`make`, then `sudo make install`).
 
 The installed apt package is fine for everyday use as long as P ≠ NP, or as long as no practical algorithm exists.
@@ -491,6 +501,7 @@ MIT. See [LICENSE](LICENSE).
 
 | Document | What's in it |
 |---|---|
+| [docs/workflow.md](docs/workflow.md) | What to use when, and why: every feature as a short story, from encrypting a file to the meeting, kill cards and PNP Remote |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 | [docs/group.md](docs/group.md) | Pairs and groups: seals, signatures and messages for people who meet in person, the meeting, kill notices, limits |
 | [docs/remote.md](docs/remote.md) | PNP Remote, for people who can't meet: the computational mode, its three worlds, identities, bundles and packages |
