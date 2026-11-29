@@ -28,6 +28,7 @@ static const char RM_MAGIC_BUNDLE[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'B', '0',
 static const char RM_MAGIC_BKEY[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'S', '0', '0', '1'};
 static const char RM_MAGIC_BKEY_P[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'P', '0', '0', '1'};
 static const char RM_MAGIC_PKG[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'C', '0', '0', '1'};
+static const char RM_MAGIC_PKG2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'C', '0', '0', '2'}; /* several files */
 
 /* identity files: magic, created (LE32 days since 1970), label length (1), label (64, zero-padded), key */
 #define RM_ID_META (RM_MAGIC_LEN + 4 + 1 + RM_LABEL_MAX)
@@ -51,8 +52,8 @@ static const char RM_MAGIC_PKG[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'C', '0', '0
 #define RM_BKEY_HDR 64
 
 /* remote package: magic, bundle ID, key index (LE32), McEliece, FrodoKEM and ML-KEM ciphertexts, the container
- * size n (LE64); then n bytes (ChaCha20 of LE64 length || file || zeros, then the 16-byte tag, padded); then the
- * sender's SLH-DSA signature */
+ * size n (LE64); then n bytes (ChaCha20 of LE64 length || contents || zeros, then the 16-byte tag); then the
+ * sender's SLH-DSA signature. The contents: the file (PNPRC001), or the list of files then the files (PNPRC002). */
 #define RM_PKG_HDR (RM_MAGIC_LEN + RM_ID_LEN + 4 + PNP_MCE_CT + PNP_FRODO_CT + PNP_MLKEM_CT + 8)
 #define RM_PKG_MIN_N ((uint64_t)1 << 20)
 #define RM_PKG_MAX_N ((uint64_t)1 << 38) /* ChaCha20's 32-bit block counter: 256 GiB */
@@ -88,6 +89,10 @@ int rm_id_write_priv(const struct rm_id *id, const char *path, const struct pnp_
  * with the protection settings to fill a 32-byte key (0, or -1 after setting err). 0, or -1 with err. */
 typedef int (*rm_unlock_fn)(const struct pnp_protect *pp, uint8_t key[32], char *err, size_t errlen);
 int rm_id_read(struct rm_id *id, const char *path, rm_unlock_fn unlock, char *err, size_t errlen);
+/* A public identity's bytes (as its .pnp-id.pub file holds them), and reading them back (what: a name for messages;
+ * PNP Remote's text form, rsign.c, carries them). 0, or -1 with err. */
+void rm_id_pub_bytes(const struct rm_id *id, uint8_t buf[RM_ID_PUB_LEN]);
+int rm_id_parse_pub(const uint8_t *buf, size_t n, struct rm_id *id, const char *what, char *err, size_t errlen);
 
 /* Makes a bundle of count key sets owned by owner (private identity) for the identity whose fingerprint is
  * for_fp, valid until expires (days, 0: never). Writes pub_path and priv_path (protected when pp is set). progress
@@ -110,26 +115,51 @@ struct rm_bkey {
 };
 int rm_bkey_read(const char *path, struct rm_bkey *k, uint8_t *states, size_t states_len, char *err, size_t errlen);
 
-/* Encrypts in_path to out_path for key index idx of the bundle at bundle_path (already checked with
- * rm_bundle_read), signed by sender. size: the container's size n (0: automatic, the next power of two holding
- * 8 + the file + 16, at least 1 MiB). 0, or -1 with err. */
-int rm_pkg_encrypt(const char *in_path, const char *out_path, const char *bundle_path, const struct rm_bundle *b,
-                   uint32_t idx, const struct rm_id *sender, uint64_t size, int force, struct pnp_rng *rng,
-                   char *err, size_t errlen);
+/* Encrypts the nin files in_paths to out_path for key index idx of the bundle at bundle_path (already checked with
+ * rm_bundle_read), signed by sender. One file makes a PNPRC001 package (the file alone); several make a PNPRC002
+ * package, which holds their names (each file's last path component) and contents. size: the container's size n
+ * (0: automatic, the next power of two holding 8 + the contents + 16, at least 1 MiB). 0, or -1 with err. */
+int rm_pkg_encrypt(const char *const *in_paths, int nin, const char *out_path, const char *bundle_path,
+                   const struct rm_bundle *b, uint32_t idx, const struct rm_id *sender, uint64_t size, int force,
+                   struct pnp_rng *rng, char *err, size_t errlen);
 
-/* A package's header: which bundle and key. */
+/* A PNPRC002 package's list of files, inside the container: count (LE32, 2 to RM_FILES_MAX), then for each file
+ * its name's length (1 byte), the name, its size (LE64). Names are 1-255 bytes without "/" or NUL, never "." or
+ * "..", all different. */
+#define RM_FILES_MAX 1000
+#define RM_LIST_MAX (4 + RM_FILES_MAX * (1 + 255 + 8))
+struct rm_list {
+    uint32_t count;
+    char (*names)[256]; /* malloc'd, count entries */
+    uint64_t *sizes;    /* malloc'd */
+    size_t len;         /* the list's length in bytes */
+};
+/* Reads a list from the first have bytes of b: 1 when whole (l filled; free with rm_list_free), 0 if more bytes are
+ * needed, -1 if damaged (err set). */
+int rm_list_parse(const uint8_t *b, size_t have, struct rm_list *l, char *err, size_t errlen);
+void rm_list_free(struct rm_list *l);
+/* 1 if name is acceptable as a file name in a package (see above) */
+int rm_name_ok(const char *name, size_t len);
+
+/* A package's header: which bundle and key; multi: a PNPRC002 package (several files). */
 struct rm_pkg {
     uint8_t bundle_id[RM_ID_LEN];
     uint32_t idx;
     uint64_t n;
+    int multi;
 };
 int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen);
 
 /* Decrypts the package at pkg_path with its private bundle: checks the signature with sender_pk (the identity
- * the bundle was made for), decapsulates, checks the tag, then writes out_path (or with verify, nothing). On
- * success, and unless verify, the key's slot is then destroyed in place. key: the protected bundle's key (NULL
- * when it isn't protected). 0, or -1 with err (nothing written, slot untouched). */
+ * the bundle was made for), decapsulates, checks the tag, then writes out_path (or with verify, nothing). For a
+ * PNPRC002 package out_path is a new folder holding the files, built under a hidden name beside it and renamed into
+ * place only after every check passes; an existing folder is refused, or with force moved aside to
+ * out_path.old-N (never deleted). files: the package's file names (several files only; malloc'd, one per line,
+ * or NULL). On success, and unless verify, the key's slot is then destroyed in place. key: the protected bundle's
+ * key (NULL when it isn't protected). 0 (err may hold a warning), or -1 with err (nothing written, slot
+ * untouched). */
 int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t sender_pk[PNP_SLH_PK],
-                   const uint8_t *key, const char *out_path, int force, int verify, char *err, size_t errlen);
+                   const uint8_t *key, const char *out_path, int force, int verify, char **files, char *err,
+                   size_t errlen);
 
 #endif

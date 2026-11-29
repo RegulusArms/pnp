@@ -174,7 +174,27 @@ re-reading each against the code is listed in TODO.md.
     4-20 and pure signing and verifying with M' = 0 || |ctx| || ctx || M (22, 24). Pre-hash SLH-DSA isn't used.
   - Checked: OpenSSL 3.5.5's public keys and deterministic signatures, byte for byte (3 keys, messages and
     contexts). Not yet re-read against the document.
-  - Where: src/slhdsa.c (identities, bundle and package signatures).
+  - Where: src/slhdsa.c (identities, bundle and package signatures), src/rsign.c (file and message signatures:
+    pure signing with the context "PNP Remote signature v1" over a 150-byte header and SHA3-512 of the content; the
+    context string separates them from bundle and package signatures, as the M' construction above makes it part
+    of what is signed).
+- **RFC 4880:** J. Callas, L. Donnerhacke, H. Finney, D. Shaw, R. Thayer, "OpenPGP Message Format", RFC 4880,
+  November 2007. https://www.rfc-editor.org/rfc/rfc4880.
+  - Used: the shape of the cleartext signature framework (section 7): the message as readable text between marker
+    lines, lines starting with "-" dash-escaped as "- ", then the signature in an armored block; trailing
+    whitespace not signed. From knowledge of the RFC, not re-read for this.
+  - pnp's changes: its own marker lines, no "Hash:" header, no CRLF conversion (lines are joined with LF), trailing
+    empty lines dropped too, base64 without OpenPGP's CRC-24 checksum (the signature itself catches any change),
+    and readable lines (signer, fingerprint, date) that must match the signature block exactly.
+  - Where: src/rsign.c (signed messages, public identities as text).
+- **RFC 4648:** S. Josefsson, "The Base16, Base32, and Base64 Data Encodings", RFC 4648, October 2006.
+  https://www.rfc-editor.org/rfc/rfc4648.
+  - Used: base64 (section 4: the alphabet A-Z a-z 0-9 + /, "=" padding); pnp's decoder refuses non-canonical
+    padding bits (section 3.5) so each text form has one spelling.
+  - Where: src/rsign.c, and tui.c's clipboard copy.
+- **xterm control sequences:** E. Moy, S. Gildea, T. Dickey, "XTerm Control Sequences", ctlseqs, OSC 52
+  ("Manipulate Selection Data": ESC ] 52 ; c ; base64 BEL sets the clipboard). https://invisible-island.net/xterm/ctlseqs/ctlseqs.html.
+  From knowledge of the document, not re-read for this. Where: src/tui.c (`c` on a signed message or identity).
 - **FIPS 203:** NIST, "Module-Lattice-Based Key-Encapsulation Mechanism Standard", FIPS PUB 203, August 2024.
   doi:10.6028/NIST.FIPS.203.
   - Used: ML-KEM-1024 (n = 256, q = 3329, k = 4, eta1 = eta2 = 2, du = 11, dv = 5); zeta = 17 and the NTT

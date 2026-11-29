@@ -1,9 +1,11 @@
-/* Fuzzing PNP Remote's file readers (src/remote.c): identities, bundles, private bundles and packages all arrive from
- * someone else (a correspondent, or whoever is in between). The first byte picks the reader; the rest is the file.
+/* Fuzzing PNP Remote's file readers (src/remote.c, src/rsign.c): identities, bundles, private bundles, packages,
+ * signatures, signed messages, identities as text and lists of files all arrive from someone else (a correspondent, or whoever is in
+ * between). The first byte picks the reader; the rest is the file.
  * Inputs are small (fuzz-run's -max_len), so bundles and packages, which are at least a megabyte, exercise their
  * header and size checks; identities are parsed whole. */
 #define _GNU_SOURCE
 #include "remote.h"
+#include "rsign.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -25,7 +27,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     char path[64], err[1024];
     snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
-    switch (data[0] % 4) {
+    switch (data[0] % 8) {
     case 0: {
         struct rm_id id;
         if (rm_id_read(&id, path, NULL, err, sizeof err) == 0) {
@@ -59,6 +61,61 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         struct rm_pkg p;
         if (rm_pkg_peek(path, &p, err, sizeof err) == 0 && (p.n < RM_PKG_MIN_N || p.n > RM_PKG_MAX_N))
             abort();
+        break;
+    }
+    case 4: { /* a signature block (a .pnp-rsig) */
+        struct rs_info in;
+        if (rs_parse(data + 1, size - 1, &in, err, sizeof err) == 0) {
+            size_t l = strlen(in.label);
+            if (l < 1 || l > RM_LABEL_MAX || (in.kind != RS_KIND_FILE && in.kind != RS_KIND_TEXT) || size - 1 != RS_LEN)
+                abort();
+            uint8_t d[64] = {0};
+            (void)rs_check(data + 1, d);
+        }
+        break;
+    }
+    case 5: { /* a signed message as text: what comes out must be canonical, and armoring it again reads back */
+        char *msg = NULL, *c = NULL;
+        size_t ml, cl;
+        uint8_t *sig = malloc(RS_LEN);
+        if (sig && rs_dearmor_message((const char *)data + 1, size - 1, &msg, &ml, sig, err, sizeof err) == 0) {
+            if (strlen(msg) != ml || rs_canon(msg, ml, &c, &cl, err, sizeof err) < 0 || cl != ml || memcmp(c, msg, ml))
+                abort();
+            char *again = rs_armor_message(msg, ml, sig), *m2 = NULL;
+            uint8_t *s2 = malloc(RS_LEN);
+            size_t l2;
+            if (!again || !s2 || rs_dearmor_message(again, strlen(again), &m2, &l2, s2, err, sizeof err) < 0 ||
+                l2 != ml || memcmp(m2, msg, ml) || memcmp(s2, sig, RS_LEN))
+                abort();
+            free(again), free(m2), free(s2);
+        }
+        free(msg), free(c), free(sig);
+        break;
+    }
+    case 7: { /* a multi-file package's list of files (PNPRC002, inside the container) */
+        struct rm_list l;
+        int r = rm_list_parse(data + 1, size - 1, &l, err, sizeof err);
+        if (r == 1) {
+            if (l.count < 2 || l.count > RM_FILES_MAX || l.len > size - 1)
+                abort();
+            for (uint32_t i = 0; i < l.count; i++)
+                if (!rm_name_ok(l.names[i], strlen(l.names[i])) || strchr(l.names[i], '/'))
+                    abort();
+            rm_list_free(&l);
+        }
+        break;
+    }
+    case 6: { /* a public identity as text */
+        struct rm_id id;
+        if (rs_dearmor_id((const char *)data + 1, size - 1, &id, err, sizeof err) == 0) {
+            size_t l = strlen(id.label);
+            char *again = rs_armor_id(&id);
+            struct rm_id id2;
+            if (l < 1 || l > RM_LABEL_MAX || id.has_sk || !again ||
+                rs_dearmor_id(again, strlen(again), &id2, err, sizeof err) < 0 || memcmp(id.pk, id2.pk, PNP_SLH_PK))
+                abort();
+            free(again);
+        }
         break;
     }
     }

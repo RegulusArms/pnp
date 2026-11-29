@@ -8,7 +8,7 @@
 [![C11, libc only](https://img.shields.io/badge/C11-libc%20only-A8B9CC?logo=c&logoColor=white)](#building-from-source)
 [![License: MIT](https://img.shields.io/github/license/RegulusArms/pnp)](LICENSE)
 
-**Version 0.1.1-alpha.1**: early alpha. See [Installing](#installing).
+**Version 0.1.1-alpha.2**: early alpha. See [Installing](#installing).
 
 **An experimental information-theoretic cryptography and communications suite, designed for a world beyond
 computational security.** For Debian, Ubuntu, Linux Mint and other Debian-based systems.
@@ -190,8 +190,11 @@ and its key to /media/you/KEYS/report.pdf.pnp.key
   another drive or type a folder, and `r` to look again after plugging a drive in. pnp looks for keys at the top
   of each drive and beside the `.pnp` file.
 - **PNP Remote** (see [PNP Remote](#pnp-remote-for-people-who-cant-meet)): **`R`** opens the remote screen (send
-  the file under the cursor with a key bundle, make an identity, trust one, make a bundle). Enter on a remote
-  package decrypts it after a flashing warning screen whose default is "No, go back".
+  the file under the cursor, or the files selected with Space in one package, with a key bundle; make an identity,
+  trust one, make a bundle, sign the file, write a message and sign it, check a pasted signed message, share your
+  identity as text). A signed message or identity can be copied to the terminal's clipboard (`c`), saved (`w`) or
+  shown to select (`p`). Enter on a remote package decrypts it after a flashing warning screen whose default is
+  "No, go back"; Enter on a signature checks it.
 - **Pairs and groups** (see [Pairs and groups](#pairs-and-groups)):
   - **`s` on a file** seals it, signs it, or sends it to a member or everyone.
   - **Enter on a `.pnp.seal`, `.pnp.sig` or group message** checks it or receives it. Enter on a kill notice offers
@@ -289,6 +292,12 @@ pnp --remote-keygen 10 --identity Alice.pnp-id --for Bob.pnp-id.pub   # Alice-fo
 # Bob made Bob-for-Alice-XXXX.pnp-bundle for Alice the same way, and sent her the public file:
 pnp --to Bob-for-Alice-XXXX.pnp-bundle --identity Alice.pnp-id report.pdf   # report.pdf.pnp, signed, for Bob
 pnp -d report.pdf.pnp                           # Bob: signature checked, decrypted, the key destroyed
+pnp --to Bob-for-Alice-XXXX.pnp-bundle --identity Alice.pnp-id a.pdf b.jpg c.txt   # a.pdf+2.pnp: three files, one key
+pnp -d a.pdf+2.pnp                              # Bob: a new folder a.pdf+2/ with the three files
+pnp --export-identity Alice.pnp-id.pub          # Alice's public identity as text, to paste anywhere
+pnp --trust -                                   # Bob pastes it, compares the fingerprint, types yes
+pnp --remote-sign note.txt --text --identity Alice.pnp-id   # note.txt.pnp-rsig.txt: a signed message to paste
+pnp --remote-verify note.txt.pnp-rsig.txt       # Bob: checked against Alice's identity, the message printed
 ```
 
 - **Three key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024): codes and lattices,
@@ -296,6 +305,8 @@ pnp -d report.pdf.pnp                           # Bob: signature checked, decryp
   since in a P = NP world the instance's size is the only thing left that pushes back.
 - **Single-use keys** in bundles made for one correspondent: each opens one package and is then destroyed.
 - **Every package signed** with SLH-DSA (hash-based), checked against the identity the bundle was made for.
+- **Signed files and messages:** a remote identity signs a file (`--remote-sign`, a `.pnp-rsig` beside it) or a
+  message as text to paste into mail or chat (`--text`; about 41 KB, since hash-based signatures are large).
 - **Fingerprints compared by people**, never trusted automatically. Carrying the `.pub` file on a pad from a
   meeting is the strongest way.
 - **Size hidden** like a Native container (powers of two, at least 1 MiB).
@@ -333,7 +344,9 @@ pnp -d report.pdf.pnp                           # Bob: signature checked, decryp
 | `--groups FOLDER`, `--group NAME` | Where pnp looks for your groups (default: mounted drives), and which one to use |
 | `--remote-identity NAME`, `--trust ID.pub`, `--fingerprint FILE` | PNP Remote (computational only): make an identity, trust someone's after comparing its fingerprint, or show a fingerprint |
 | `--remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub` | A bundle of `N` single-use keys for one correspondent (`--expires DAYS` or `--indefinite`; default a year) |
-| `--to BUNDLE --identity MY.pnp-id FILE`, `--bundle-info FILE` | Encrypt and sign a remote package with the next key of a bundle; show a bundle's owner, recipient, expiry and keys left. Decrypt with `-d` as usual |
+| `--to BUNDLE --identity MY.pnp-id FILE...`, `--bundle-info FILE` | Encrypt and sign a remote package with the next key of a bundle (several files go in one package, decrypted into a new folder); show a bundle's owner, recipient, expiry and keys left. Decrypt with `-d` as usual |
+| `--remote-sign FILE --identity MY.pnp-id [--text]`, `--remote-verify SIG [FILE]` | Sign a file (a detached `.pnp-rsig`) or a message (a signed message as text); check either against your trusted identities |
+| `--export-identity ID`, `--trust -` | A public identity as text to share; trust one from pasted text (after comparing its fingerprint) |
 | `-V`, `--version` | Print the version |
 
 On a terminal, pnp shows a progress line for each file (and for `--protect`'s passphrase hashing): how far along

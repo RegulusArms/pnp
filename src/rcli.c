@@ -12,6 +12,7 @@
 #include "pnp.h"
 #include "remote.h"
 #include "rng.h"
+#include "rsign.h"
 #include "sandbox.h"
 
 #include <dirent.h>
@@ -86,7 +87,7 @@ void pnp_remote_warning(void)
 }
 
 static const char *const COMMANDS[] = {"--remote-identity", "--fingerprint", "--trust", "--remote-keygen", "--to",
-                                       "--bundle-info", NULL};
+                                       "--bundle-info", "--remote-sign", "--remote-verify", "--export-identity", NULL};
 
 int pnp_is_remote_command(int argc, char **argv)
 {
@@ -214,7 +215,7 @@ static void fence(const char *const *paths, int n)
 
 struct ropts {
     const char *identity, *forwho, *out, *passfile;
-    int force, verbose, indefinite, expires_set;
+    int force, verbose, indefinite, expires_set, text;
     long expires_days;
     uint64_t size;
     struct protect_opts po;
@@ -304,34 +305,118 @@ static void print_fp(const char *what, const uint8_t pk[PNP_SLH_PK], const char 
     printf("%s %s: %s\n", what, label, fps);
 }
 
+/* ---- reading text: a file, or standard input ("-") up to the line that ends the text form ---- */
+
+/* the whole of path (at most max bytes), or with "-" standard input read a byte at a time up to the line end_line
+ * (so whatever follows, such as the "yes" --trust asks for, stays unread); malloc'd and NUL-terminated, or NULL
+ * after saying why */
+static char *read_text(const char *path, const char *end_line, size_t max, size_t *len)
+{
+    int fd = strcmp(path, "-") ? open(path, O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
+    if (fd < 0) {
+        say("can't open %s: %s", path, strerror(errno));
+        return NULL;
+    }
+    size_t n = 0, cap = 4096, line = 0; /* line: where the current line starts */
+    char *b = malloc(cap);
+    int ok = b != NULL, by_byte = fd == STDIN_FILENO;
+    while (ok) {
+        if (n + 65536 + 1 > cap) {
+            char *q = realloc(b, cap * 2 + 65536);
+            if (!q) {
+                ok = 0;
+                break;
+            }
+            b = q, cap = cap * 2 + 65536;
+        }
+        ssize_t r = read(fd, b + n, by_byte ? 1 : 65536);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r < 0) {
+            say("can't read %s: %s", path, strerror(errno));
+            ok = 0;
+            break;
+        }
+        if (r == 0)
+            break;
+        n += (size_t)r;
+        if (n > max) {
+            say("%s is too long (more than %zu bytes)", strcmp(path, "-") ? path : "the input", max);
+            ok = 0;
+            break;
+        }
+        if (by_byte && b[n - 1] == '\n') {
+            size_t e = n - 1;
+            while (e > line && (b[e - 1] == ' ' || b[e - 1] == '\t' || b[e - 1] == '\r'))
+                e--;
+            if (end_line && e - line == strlen(end_line) && !memcmp(b + line, end_line, e - line))
+                break;
+            line = n;
+        }
+    }
+    if (fd != STDIN_FILENO)
+        close(fd);
+    if (!ok) {
+        free(b);
+        return NULL;
+    }
+    b[n] = 0;
+    *len = n;
+    return b;
+}
+
+/* a public identity from a .pnp-id(.pub) file, from its text form in a file, or pasted ("-"): 0, or -1 after
+ * saying why. A private identity file is read too (the caller decides); its text form doesn't exist. */
+static int load_identity(const char *path, struct rm_id *id)
+{
+    char err[1024], err2[1024];
+    if (strcmp(path, "-") && rm_id_read(id, path, NULL, err, sizeof err) == 0)
+        return 0;
+    size_t n;
+    char *t = read_text(path, RS_END_ID, 1 << 16, &n);
+    if (!t)
+        return -1;
+    int r = rs_text_kind(t, n) == RS_T_ID || !strcmp(path, "-") ? rs_dearmor_id(t, n, id, err2, sizeof err2) : -1;
+    if (r < 0)
+        say("%s", rs_text_kind(t, n) == RS_T_ID || !strcmp(path, "-") ? err2 : err);
+    free(t);
+    return r;
+}
+
 static int cmd_fingerprint(const char *path)
 {
     char err[1024];
     struct rm_id id;
-    if (rm_id_read(&id, path, NULL, err, sizeof err) == 0) {
-        print_fp("identity", id.pk, id.label);
-        explicit_bzero(&id, sizeof id);
-        return 0;
-    }
     struct rm_bundle b;
-    if (rm_bundle_read(path, &b, err, sizeof err) == 0) {
+    if (strcmp(path, "-") && rm_bundle_read(path, &b, err, sizeof err) == 0) {
         print_fp("bundle owned by", b.owner_pk, b.owner_label);
         return 0;
     }
-    say("%s", err);
-    return 1;
+    if (load_identity(path, &id) < 0)
+        return 1;
+    print_fp("identity", id.pk, id.label);
+    explicit_bzero(&id, sizeof id);
+    return 0;
 }
+
+static int trust_id(struct rm_id *idp);
 
 static int cmd_trust(const char *path)
 {
-    char err[1024], fps[80], h[2 * RM_FP_LEN + 1], line[64];
     struct rm_id id;
-    if (rm_id_read(&id, path, NULL, err, sizeof err) < 0) {
-        say("%s", err);
+    if (load_identity(path, &id) < 0)
         return 1;
-    }
+    return trust_id(&id);
+}
+
+/* shows the identity's fingerprint, and keeps it as trusted after a typed yes. Exit status. */
+static int trust_id(struct rm_id *idp)
+{
+    char err[1024], fps[80], h[2 * RM_FP_LEN + 1], line[64];
+    struct rm_id id = *idp;
+    explicit_bzero(idp, sizeof *idp);
     if (id.has_sk) {
-        say("%s is a private identity: trust the public one (.pnp-id.pub)", path);
+        say("that's a private identity: trust the public one (.pnp-id.pub, or its text from pnp --export-identity)");
         explicit_bzero(&id, sizeof id);
         return 1;
     }
@@ -402,7 +487,7 @@ static int cmd_keygen(long count, const struct ropts *o)
             "correspondent)");
         return 2;
     }
-    if (read_id(&forid, o->forwho, 0) < 0)
+    if (load_identity(o->forwho, &forid) < 0) /* a .pnp-id.pub file or its text form */
         return 1;
     rm_fingerprint(forid.pk, for_fp);
     if (trusted(for_fp, &check) < 0) {
@@ -499,8 +584,9 @@ out:
     return ret;
 }
 
-static int cmd_to(const char *bundle, const char *in, const struct ropts *o)
+static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ropts *o)
 {
+    const char *in = ins[0];
     char err[1024];
     struct rm_bundle b;
     struct rm_id me, owner;
@@ -539,27 +625,70 @@ static int cmd_to(const char *bundle, const char *in, const struct ropts *o)
         say("this bundle expired on %s: ask %s for a new one", day, b.owner_label);
         goto out;
     }
+    /* one file: FILE.pnp; several: FIRST+N.pnp (N: how many more), unless -o */
     if (o->out)
         out = strdup(o->out);
-    else if (asprintf(&out, "%s.pnp", in) < 0)
+    else if (nin > 1 ? asprintf(&out, "%s+%d.pnp", in, nin - 1) < 0 : asprintf(&out, "%s.pnp", in) < 0)
         out = NULL;
     if (!out)
         goto out;
-    const char *paths[] = {bundle, in, out, o->identity};
+    const char *paths[16] = {bundle, out, o->identity};
+    int np = 3;
+    for (int i = 0; i < nin && np < 16; i++) { /* the files' folders (each different one, up to the fence's room) */
+        char *d = pnp_dir_of(ins[i]);
+        int seen = 0;
+        for (int j = 3; j < np && d; j++) {
+            char *e = pnp_dir_of(paths[j]);
+            seen |= e && !strcmp(d, e);
+            free(e);
+        }
+        free(d);
+        if (!seen)
+            paths[np++] = ins[i];
+    }
+    /* the files checked before a key is taken: each a regular file, names all different (several files) */
+    for (int i = 0; i < nin; i++) {
+        struct stat st;
+        const char *slash = strrchr(ins[i], '/'), *name = slash ? slash + 1 : ins[i];
+        if (stat(ins[i], &st) < 0 || !S_ISREG(st.st_mode)) {
+            say("%s isn't a regular file pnp can read", ins[i]);
+            goto out;
+        }
+        if (nin > 1 && !rm_name_ok(name, strlen(name))) {
+            say("%s: its name can't go in a package (1-255 bytes, a file's own name)", ins[i]);
+            goto out;
+        }
+        for (int j = 0; nin > 1 && j < i; j++) {
+            const char *sj = strrchr(ins[j], '/');
+            if (!strcmp(name, sj ? sj + 1 : ins[j])) {
+                say("two files are named %s: a package needs every name different", name);
+                goto out;
+            }
+        }
+    }
     if (pnp_rng_start(&rng, o->verbose, "package") < 0)
         goto out;
     rng_open = 1;
-    fence(paths, 4);
+    if (np < 16) /* more different folders than the fence takes: run without it rather than fail */
+        fence(paths, np);
     uint32_t idx;
     if (take_key(&b, &idx) < 0)
         goto out;
-    note("encrypting %s for %s with key %u of %u (signing takes a few seconds)...", in, b.owner_label, idx + 1,
-         b.count);
-    if (rm_pkg_encrypt(in, out, bundle, &b, idx, &me, o->size, o->force, &rng, err, sizeof err) < 0) {
+    if (nin > 1)
+        note("encrypting %d files for %s with key %u of %u (signing takes a few seconds)...", nin, b.owner_label,
+             idx + 1, b.count);
+    else
+        note("encrypting %s for %s with key %u of %u (signing takes a few seconds)...", in, b.owner_label, idx + 1,
+             b.count);
+    if (rm_pkg_encrypt((const char *const *)ins, nin, out, bundle, &b, idx, &me, o->size, o->force, &rng, err,
+                       sizeof err) < 0) {
         say("%s (key %u is recorded as used all the same: a key is never risked twice)", err, idx + 1);
         goto out;
     }
-    note("wrote %s: PNP Remote, COMPUTATIONAL SECURITY", out);
+    if (nin > 1)
+        note("wrote %s: %d files (their names inside, encrypted), PNP Remote, COMPUTATIONAL SECURITY", out, nin);
+    else
+        note("wrote %s: PNP Remote, COMPUTATIONAL SECURITY", out);
     ret = 0;
 out:
     if (rng_open)
@@ -623,6 +752,382 @@ static int cmd_info(const char *path)
     }
     say("%s isn't a key bundle", path);
     return 1;
+}
+
+/* ---- signatures: a file (detached, .pnp-rsig) or a message in text; public identities as text ---- */
+
+static const char SIGN_NOTE[] = "PNP Remote signature: COMPUTATIONAL SECURITY only (it holds while SHAKE256 does), "
+                                "never part of the P = NP claim";
+
+/* writes n bytes to path (failure-atomic, mode 0644), or to standard output for "-": 0, or -1 after saying why */
+static int write_out(const char *path, const void *buf, size_t n, int force)
+{
+    char err[1024];
+    if (!strcmp(path, "-")) {
+        if (fwrite(buf, 1, n, stdout) != n || fflush(stdout)) {
+            say("can't write to standard output");
+            return -1;
+        }
+        return 0;
+    }
+    struct pnp_out o;
+    if (pnp_out_open(&o, path, 0644, err, sizeof err) < 0) {
+        say("%s", err);
+        return -1;
+    }
+    int r = -1;
+    if (pnp_write_all(o.fd, buf, n) < 0)
+        say("can't write %s: %s", path, strerror(errno));
+    else if (pnp_out_commit(&o, force, err, sizeof err) < 0)
+        say("%s", err);
+    else
+        r = 0;
+    pnp_out_discard(&o);
+    return r;
+}
+
+/* signs text as the private identity at id_path: the signed message as text in *armored (malloc'd). Exit status. */
+static int sign_text(const char *id_path, const char *text, size_t len, char **armored, int verbose,
+                     const char *const *fence_paths, int nfence)
+{
+    char err[1024], *canon = NULL;
+    size_t clen;
+    struct rm_id me;
+    struct pnp_rng rng;
+    uint8_t digest[64], *sig = malloc(RS_LEN);
+    int ret = 1;
+    *armored = NULL;
+    memset(&me, 0, sizeof me);
+    if (!sig)
+        return 1;
+    if (rs_canon(text, len, &canon, &clen, err, sizeof err) < 0) {
+        say("%s", err);
+        free(sig);
+        return 1;
+    }
+    if (read_id(&me, id_path, 1) < 0)
+        goto out0;
+    if (pnp_rng_start(&rng, verbose, "signature") < 0)
+        goto out0;
+    if (fence_paths)
+        fence(fence_paths, nfence);
+    note("signing the message as %s (a few seconds)...", me.label);
+    rs_hash_buf(canon, clen, digest);
+    if (rs_sign(sig, RS_KIND_TEXT, digest, clen, &me, &rng, err, sizeof err) < 0) {
+        say("%s", err);
+        goto out;
+    }
+    *armored = rs_armor_message(canon, clen, sig);
+    ret = *armored ? 0 : 1;
+out:
+    pnp_rng_close(&rng);
+out0:
+    explicit_bzero(&me, sizeof me);
+    free(canon);
+    free(sig);
+    return ret;
+}
+
+int pnp_remote_sign_text(const char *id_path, const char *text, size_t len, char **armored)
+{
+    say("%s", SIGN_NOTE);
+    return sign_text(id_path, text, len, armored, 0, NULL, 0);
+}
+
+static int cmd_sign(const char *in, const struct ropts *o)
+{
+    char err[1024];
+    if (!o->identity) {
+        say("--remote-sign needs --identity YOUR.pnp-id (the private identity that signs)");
+        return 2;
+    }
+    say("%s", SIGN_NOTE);
+    if (o->text) {
+        char *out = NULL, *armored = NULL;
+        size_t n;
+        if (o->out)
+            out = strdup(o->out);
+        else if (!strcmp(in, "-"))
+            out = strdup("-");
+        else if (asprintf(&out, "%s.pnp-rsig.txt", in) < 0)
+            out = NULL;
+        char *text = out ? read_text(in, NULL, RS_TEXT_MAX + 1, &n) : NULL;
+        int ret = 1;
+        const char *paths[] = {strcmp(in, "-") ? in : NULL, strcmp(out ? out : "-", "-") ? out : NULL, o->identity};
+        if (text && sign_text(o->identity, text, n, &armored, o->verbose, paths, 3) == 0 &&
+            write_out(out, armored, strlen(armored), o->force) == 0) {
+            if (strcmp(out, "-"))
+                note("wrote %s: the message and its signature, as text to paste anywhere (%zu bytes)", out,
+                     strlen(armored));
+            ret = 0;
+        }
+        free(text);
+        free(armored);
+        free(out);
+        return ret;
+    }
+    if (!strcmp(in, "-")) {
+        say("a file signature needs a file; for a typed message use --text");
+        return 2;
+    }
+    struct rm_id me;
+    struct pnp_rng rng;
+    uint8_t digest[64], *sig = malloc(RS_LEN);
+    uint64_t len;
+    char *out = NULL;
+    int ret = 1, fd = -1, rng_open = 0;
+    memset(&me, 0, sizeof me);
+    if (!sig)
+        return 1;
+    if (o->out)
+        out = strdup(o->out);
+    else if (asprintf(&out, "%s.pnp-rsig", in) < 0)
+        out = NULL;
+    if (!out || read_id(&me, o->identity, 1) < 0)
+        goto out;
+    fd = open(in, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        say("can't open %s: %s", in, strerror(errno));
+        goto out;
+    }
+    if (pnp_rng_start(&rng, o->verbose, "signature") < 0)
+        goto out;
+    rng_open = 1;
+    const char *paths[] = {in, out, o->identity};
+    fence(paths, 3);
+    if (rs_hash_fd(fd, digest, &len) < 0) {
+        say("can't read %s: %s", in, strerror(errno));
+        goto out;
+    }
+    note("signing %s as %s (a few seconds)...", in, me.label);
+    if (rs_sign(sig, RS_KIND_FILE, digest, len, &me, &rng, err, sizeof err) < 0) {
+        say("%s", err);
+        goto out;
+    }
+    if (write_out(out, sig, RS_LEN, o->force) < 0)
+        goto out;
+    note("wrote %s: a detached signature of %s (give both; check with pnp --remote-verify %s)", out, in, out);
+    ret = 0;
+out:
+    if (rng_open)
+        pnp_rng_close(&rng);
+    if (fd >= 0)
+        close(fd);
+    explicit_bzero(&me, sizeof me);
+    free(sig);
+    free(out);
+    return ret;
+}
+
+/* after a signature checks out mathematically: is its key trusted? Says which; 0 if trusted */
+static int report_signer(const struct rs_info *in, const char *what)
+{
+    uint8_t fp[RM_FP_LEN];
+    char fps[80], day[16];
+    struct rm_id t;
+    rm_fingerprint(in->pk, fp);
+    rm_fp_str(fp, fps);
+    if (in->created >= 0 && in->created <= 2932896)
+        grp_day_str(in->created, day);
+    else
+        snprintf(day, sizeof day, "?");
+    if (trusted(fp, &t) < 0) {
+        say("the signature on %s is valid for the identity named \"%s\" with fingerprint %s, but that identity "
+            "isn't one you trust: anyone can make an identity with any name. Check the fingerprint with its owner "
+            "over another channel, then pnp --trust THEIR.pnp-id.pub, and check again",
+            what, in->label, fps);
+        return -1;
+    }
+    char label[RM_LABEL_MAX + 1];
+    snprintf(label, sizeof label, "%s", t.label);
+    note("good signature on %s from %s (a trusted identity, fingerprint %s), made %s: PNP Remote, COMPUTATIONAL "
+         "SECURITY", what, label, fps, day);
+    if (strcmp(in->label, t.label))
+        note("note: the signature names itself \"%s\"; you trusted this identity as \"%s\"", in->label, label);
+    return 0;
+}
+
+/* the verified message to standard output: as it is, or on a terminal with control characters shown as "?" (a
+ * message can't move the cursor or change the terminal) */
+static void print_message(const char *m, size_t n)
+{
+    int tty = isatty(STDOUT_FILENO);
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)m[i];
+        if (tty && ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7f ||
+                    (c == 0xc2 && i + 1 < n && (unsigned char)m[i + 1] >= 0x80 && (unsigned char)m[i + 1] < 0xa0)))
+            putchar('?');
+        else
+            putchar(c);
+    }
+    putchar('\n');
+    fflush(stdout);
+}
+
+static int verify_text(const char *text, size_t n)
+{
+    char err[1024], *msg = NULL;
+    size_t mlen;
+    uint8_t digest[64], *sig = malloc(RS_LEN);
+    struct rs_info in;
+    int ret = 1;
+    if (!sig)
+        return 1;
+    if (rs_dearmor_message(text, n, &msg, &mlen, sig, err, sizeof err) < 0) {
+        say("%s", err);
+        goto out;
+    }
+    rs_parse(sig, RS_LEN, &in, err, sizeof err);
+    note("checking the signature (PNP Remote: COMPUTATIONAL SECURITY)...");
+    rs_hash_buf(msg, mlen, digest);
+    if (!rs_check(sig, digest)) {
+        say("the signature doesn't match the message: it was changed after signing (or the signature is damaged)");
+        goto out;
+    }
+    if (report_signer(&in, "the message") < 0)
+        goto out;
+    if (!quiet) {
+        fprintf(stderr, "pnp: the signed message:\n");
+        fflush(stderr);
+    }
+    print_message(msg, mlen);
+    ret = 0;
+out:
+    free(msg);
+    free(sig);
+    return ret;
+}
+
+int pnp_remote_verify_text(const char *text, size_t len) { return verify_text(text, len); }
+
+static int cmd_verify(const char *sigpath, const char *file)
+{
+    char err[1024];
+    uint8_t m[RM_MAGIC_LEN] = {0};
+    int fd = -1;
+    if (strcmp(sigpath, "-")) {
+        fd = open(sigpath, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            say("can't open %s: %s", sigpath, strerror(errno));
+            return 1;
+        }
+        if (read(fd, m, sizeof m) < 0)
+            memset(m, 0, sizeof m);
+    }
+    if (memcmp(m, RS_MAGIC, RM_MAGIC_LEN)) { /* a signed message in text */
+        if (fd >= 0)
+            close(fd);
+        if (file) {
+            say("%s is a signed message (text): it holds its message, so give no file", sigpath);
+            return 2;
+        }
+        size_t n;
+        char *t = read_text(sigpath, RS_END_MESSAGE, 4 * RS_TEXT_MAX, &n);
+        if (!t)
+            return 1;
+        const char *paths[] = {sigpath};
+        fence(paths, strcmp(sigpath, "-") ? 1 : 0);
+        int r = verify_text(t, n);
+        free(t);
+        return r;
+    }
+    /* a detached signature, and its file (by default the signature's name without .pnp-rsig) */
+    uint8_t *sig = malloc(RS_LEN + 1), digest[64];
+    char *fname = NULL;
+    struct rs_info in;
+    uint64_t len;
+    int ret = 1, ffd = -1;
+    ssize_t n = sig ? pread(fd, sig, RS_LEN + 1, 0) : -1;
+    close(fd);
+    if (n < 0 || rs_parse(sig, (size_t)n, &in, err, sizeof err) < 0) {
+        say("%s: %s", sigpath, n < 0 ? "can't read it" : err);
+        goto out;
+    }
+    if (in.kind != RS_KIND_FILE) {
+        say("%s is a message's signature, not a file's", sigpath);
+        goto out;
+    }
+    if (file)
+        fname = strdup(file);
+    else {
+        size_t l = strlen(sigpath);
+        if (l > 9 && !strcmp(sigpath + l - 9, ".pnp-rsig"))
+            fname = strndup(sigpath, l - 9);
+        else {
+            say("%s doesn't end in .pnp-rsig: name the signed file after it", sigpath);
+            goto out;
+        }
+    }
+    if (!fname)
+        goto out;
+    ffd = open(fname, O_RDONLY | O_CLOEXEC);
+    if (ffd < 0) {
+        say("can't open %s: %s", fname, strerror(errno));
+        goto out;
+    }
+    const char *paths[] = {sigpath, fname};
+    fence(paths, 2);
+    note("checking %s's signature (PNP Remote: COMPUTATIONAL SECURITY)...", fname);
+    if (rs_hash_fd(ffd, digest, &len) < 0) {
+        say("can't read %s: %s", fname, strerror(errno));
+        goto out;
+    }
+    if (len != in.len) {
+        say("%s isn't the file that was signed (%llu bytes, the signed file had %llu)", fname,
+            (unsigned long long)len, (unsigned long long)in.len);
+        goto out;
+    }
+    if (!rs_check(sig, digest)) {
+        say("the signature doesn't match %s: the file was changed after signing (or the signature is damaged)",
+            fname);
+        goto out;
+    }
+    if (report_signer(&in, fname) < 0)
+        goto out;
+    ret = 0;
+out:
+    if (ffd >= 0)
+        close(ffd);
+    free(sig);
+    free(fname);
+    return ret;
+}
+
+/* a public identity as text: *armored malloc'd. From a public or a private identity file. Exit status. */
+int pnp_remote_export_text(const char *id_path, char **armored)
+{
+    struct rm_id id;
+    *armored = NULL;
+    if (read_id(&id, id_path, 0) < 0)
+        return 1;
+    *armored = rs_armor_id(&id);
+    explicit_bzero(&id, sizeof id);
+    return *armored ? 0 : 1;
+}
+
+static int cmd_export(const char *id_path, const struct ropts *o)
+{
+    char *t;
+    if (pnp_remote_export_text(id_path, &t))
+        return 1;
+    int r = write_out(o->out ? o->out : "-", t, strlen(t), o->force);
+    if (!r)
+        note("%s%sshare this text with your correspondents; they paste it into pnp --trust - and compare its "
+             "fingerprint with you over another channel before typing yes", o->out ? o->out : "",
+             o->out ? ": " : "");
+    free(t);
+    return r ? 1 : 0;
+}
+
+int pnp_remote_trust_text(const char *text, size_t len)
+{
+    char err[1024];
+    struct rm_id id;
+    if (rs_dearmor_id(text, len, &id, err, sizeof err) < 0) {
+        say("%s", err);
+        return 1;
+    }
+    return trust_id(&id);
 }
 
 /* ---- decrypting (called by pnp_decrypt for a PNPRC001 file) ---- */
@@ -713,17 +1218,29 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
     const char *paths[] = {pkg, bkey, out};
     fence(paths, 3);
     note("checking %s's signature, then decrypting (PNP Remote: COMPUTATIONAL SECURITY)...", sender.label);
-    if (rm_pkg_decrypt(pkg, bkey, sender.pk, k.prot ? key : NULL, out, force, verify, err, sizeof err) < 0) {
+    char *files = NULL;
+    if (rm_pkg_decrypt(pkg, bkey, sender.pk, k.prot ? key : NULL, out, force, verify, &files, err, sizeof err) < 0) {
         say("%s", err);
         goto out;
     }
     if (err[0])
         say("warning: %s", err);
+    int nf = 0;
+    for (const char *f = files; f && *f; f++)
+        nf += *f == '\n';
     if (verify)
         note("%s checks out: signed by %s, intact (nothing written; the key was kept)", pkg, sender.label);
+    else if (files)
+        note("wrote the folder %s with %d files: from %s (signature checked), PNP Remote, COMPUTATIONAL SECURITY; "
+             "key %u destroyed", out, nf, sender.label, (unsigned)p.idx + 1);
     else
         note("wrote %s: from %s (signature checked), PNP Remote, COMPUTATIONAL SECURITY; key %u destroyed", out,
              sender.label, (unsigned)p.idx + 1);
+    for (char *f = files, *nl; f && (nl = strchr(f, '\n')); f = nl + 1) {
+        *nl = 0;
+        note("  %s", f);
+    }
+    free(files);
     ret = 0;
 out:
     explicit_bzero(key, sizeof key);
@@ -738,7 +1255,8 @@ int pnp_is_remote_package(const char *path)
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return 0;
-    int r = read(fd, m, sizeof m) == (ssize_t)sizeof m && !memcmp(m, RM_MAGIC_PKG, RM_MAGIC_LEN);
+    int r = read(fd, m, sizeof m) == (ssize_t)sizeof m &&
+            (!memcmp(m, RM_MAGIC_PKG, RM_MAGIC_LEN) || !memcmp(m, RM_MAGIC_PKG2, RM_MAGIC_LEN));
     close(fd);
     return r;
 }
@@ -748,7 +1266,7 @@ int pnp_is_remote_package(const char *path)
 int pnp_remote_cli(int argc, char **argv)
 {
     enum { O_IDENTITY = 400, O_FP, O_TRUST, O_KEYGEN, O_TO, O_INFO, O_ID, O_FOR, O_EXPIRES, O_INDEF, O_PROTECT, O_KDF,
-           O_PASSFILE, O_SIZE };
+           O_PASSFILE, O_SIZE, O_SIGN, O_VERIFY, O_EXPORT, O_TEXT };
     static const struct option lo[] = {
         {"remote-identity", required_argument, NULL, O_IDENTITY}, {"fingerprint", no_argument, NULL, O_FP},
         {"trust", no_argument, NULL, O_TRUST},       {"remote-keygen", required_argument, NULL, O_KEYGEN},
@@ -757,6 +1275,8 @@ int pnp_remote_cli(int argc, char **argv)
         {"expires", required_argument, NULL, O_EXPIRES}, {"indefinite", no_argument, NULL, O_INDEF},
         {"protect", no_argument, NULL, O_PROTECT},   {"kdf-memory", required_argument, NULL, O_KDF},
         {"passphrase-file", required_argument, NULL, O_PASSFILE}, {"size", required_argument, NULL, O_SIZE},
+        {"remote-sign", required_argument, NULL, O_SIGN}, {"remote-verify", required_argument, NULL, O_VERIFY},
+        {"export-identity", required_argument, NULL, O_EXPORT}, {"text", no_argument, NULL, O_TEXT},
         {"output", required_argument, NULL, 'o'},    {"force", no_argument, NULL, 'f'},
         {"quiet", no_argument, NULL, 'q'},           {"verbose", no_argument, NULL, 'v'},
         {NULL, 0, NULL, 0},
@@ -771,7 +1291,8 @@ int pnp_remote_cli(int argc, char **argv)
     while ((c = getopt_long(argc, argv, "o:fqv", lo, NULL)) != -1) {
         char *end;
         switch (c) {
-        case O_IDENTITY: case O_FP: case O_TRUST: case O_KEYGEN: case O_TO: case O_INFO:
+        case O_IDENTITY: case O_FP: case O_TRUST: case O_KEYGEN: case O_TO: case O_INFO: case O_SIGN: case O_VERIFY:
+        case O_EXPORT:
             if (cmd) {
                 say("one command at a time");
                 return 2;
@@ -790,6 +1311,7 @@ int pnp_remote_cli(int argc, char **argv)
             o.expires_set = 1;
             break;
         case O_INDEF: o.indefinite = 1; break;
+        case O_TEXT: o.text = 1; break;
         case O_PROTECT: o.po.on = 1; break;
         case O_KDF:
             errno = 0;
@@ -835,6 +1357,10 @@ int pnp_remote_cli(int argc, char **argv)
         say("--size goes with --to");
         return 2;
     }
+    if (o.text && cmd != O_SIGN) {
+        say("--text goes with --remote-sign");
+        return 2;
+    }
     int nargs = argc - optind;
     switch (cmd) {
     case O_IDENTITY:
@@ -861,11 +1387,29 @@ int pnp_remote_cli(int argc, char **argv)
         }
         return cmd_keygen(count, &o);
     case O_TO:
-        if (nargs != 1) {
-            say("--to BUNDLE --identity YOUR.pnp-id FILE: one file at a time");
+        if (nargs < 1 || nargs > RM_FILES_MAX) {
+            say("--to BUNDLE --identity YOUR.pnp-id FILE...: 1 to %d files", RM_FILES_MAX);
             return 2;
         }
-        return cmd_to(cmdarg, argv[optind], &o);
+        return cmd_to(cmdarg, argv + optind, nargs, &o);
+    case O_SIGN:
+        if (nargs) {
+            say("--remote-sign FILE --identity YOUR.pnp-id [--text]: one file at a time");
+            return 2;
+        }
+        return cmd_sign(cmdarg, &o);
+    case O_VERIFY:
+        if (nargs > 1) {
+            say("--remote-verify SIGNATURE [FILE]");
+            return 2;
+        }
+        return cmd_verify(cmdarg, nargs ? argv[optind] : NULL);
+    case O_EXPORT:
+        if (nargs) {
+            say("--export-identity ID takes no other file (-o to write it to one)");
+            return 2;
+        }
+        return cmd_export(cmdarg, &o);
     }
     return 2;
 }

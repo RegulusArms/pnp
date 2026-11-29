@@ -149,12 +149,17 @@ static int write_file(const char *path, const uint8_t *buf, size_t n, mode_t mod
     return 0;
 }
 
-int rm_id_write_pub(const struct rm_id *id, const char *path, int force, char *err, size_t errlen)
+void rm_id_pub_bytes(const struct rm_id *id, uint8_t buf[RM_ID_PUB_LEN])
 {
-    uint8_t buf[RM_ID_PUB_LEN];
     memcpy(buf, RM_MAGIC_ID_PUB, RM_MAGIC_LEN);
     id_meta(buf + RM_MAGIC_LEN, id);
     memcpy(buf + RM_ID_META, id->pk, PNP_SLH_PK);
+}
+
+int rm_id_write_pub(const struct rm_id *id, const char *path, int force, char *err, size_t errlen)
+{
+    uint8_t buf[RM_ID_PUB_LEN];
+    rm_id_pub_bytes(id, buf);
     return write_file(path, buf, sizeof buf, 0644, force, err, errlen);
 }
 
@@ -180,6 +185,27 @@ int rm_id_write_priv(const struct rm_id *id, const char *path, const struct pnp_
     int r = write_file(path, buf, n, 0600, force, err, errlen);
     explicit_bzero(buf, sizeof buf);
     return r;
+}
+
+/* the part of an identity after its magic (and protection block), already decrypted: created, name, key (klen) */
+static int id_fill(struct rm_id *id, const uint8_t *m, size_t klen, const char *path, char *err, size_t errlen)
+{
+    id->created = (int32_t)get32(m);
+    /* a NUL inside the name would make the name shown (and matched) shorter than the one stored, even empty */
+    if (m[4] == 0 || m[4] > RM_LABEL_MAX || memchr(m + 5, 0, m[4])) {
+        snprintf(err, errlen, "%s: damaged identity (name length)", path);
+        return -1;
+    }
+    memcpy(id->label, m + 5, m[4]);
+    const uint8_t *k = m + 5 + RM_LABEL_MAX;
+    if (klen == PNP_SLH_SK) {
+        memcpy(id->sk, k, PNP_SLH_SK);
+        memcpy(id->pk, k + 2 * PNP_SLH_N, PNP_SLH_PK); /* SK.seed || SK.prf || PK.seed || PK.root */
+        id->has_sk = 1;
+    } else {
+        memcpy(id->pk, k, PNP_SLH_PK);
+    }
+    return 0;
 }
 
 int rm_id_read(struct rm_id *id, const char *path, rm_unlock_fn unlock, char *err, size_t errlen)
@@ -224,25 +250,19 @@ int rm_id_read(struct rm_id *id, const char *path, rm_unlock_fn unlock, char *er
         snprintf(err, errlen, "%s isn't a pnp identity (or is from a newer pnp)", path);
         return -1;
     }
-    const uint8_t *m = buf + off;
-    id->created = (int32_t)get32(m);
-    /* a NUL inside the name would make the name shown (and matched) shorter than the one stored, even empty */
-    if (m[4] == 0 || m[4] > RM_LABEL_MAX || memchr(m + 5, 0, m[4])) {
-        snprintf(err, errlen, "%s: damaged identity (name length)", path);
-        explicit_bzero(buf, sizeof buf);
+    int r = id_fill(id, buf + off, klen, path, err, errlen);
+    explicit_bzero(buf, sizeof buf);
+    return r;
+}
+
+int rm_id_parse_pub(const uint8_t *buf, size_t n, struct rm_id *id, const char *what, char *err, size_t errlen)
+{
+    memset(id, 0, sizeof *id);
+    if (n != RM_ID_PUB_LEN || memcmp(buf, RM_MAGIC_ID_PUB, RM_MAGIC_LEN)) {
+        snprintf(err, errlen, "%s isn't a pnp public identity (or is from a newer pnp)", what);
         return -1;
     }
-    memcpy(id->label, m + 5, m[4]);
-    const uint8_t *k = m + 5 + RM_LABEL_MAX;
-    if (klen == PNP_SLH_SK) {
-        memcpy(id->sk, k, PNP_SLH_SK);
-        memcpy(id->pk, k + 2 * PNP_SLH_N, PNP_SLH_PK); /* SK.seed || SK.prf || PK.seed || PK.root */
-        id->has_sk = 1;
-    } else {
-        memcpy(id->pk, k, PNP_SLH_PK);
-    }
-    explicit_bzero(buf, sizeof buf);
-    return 0;
+    return id_fill(id, buf + RM_MAGIC_LEN, PNP_SLH_PK, what, err, errlen);
 }
 
 /* ---- bundles ---- */
@@ -523,11 +543,131 @@ static uint64_t auto_size(uint64_t len)
     return n;
 }
 
-int rm_pkg_encrypt(const char *in_path, const char *out_path, const char *bundle_path, const struct rm_bundle *b,
-                   uint32_t idx, const struct rm_id *sender, uint64_t size, int force, struct pnp_rng *rng,
-                   char *err, size_t errlen)
+/* ---- several files in one package (PNPRC002): the list of names and sizes, inside the container */
+
+int rm_name_ok(const char *name, size_t len)
 {
-    int in = -1, bfd = -1, out_open = 0, ret = -1;
+    if (len < 1 || len > 255 || memchr(name, '/', len) || memchr(name, 0, len))
+        return 0;
+    return !(len == 1 && name[0] == '.') && !(len == 2 && name[0] == '.' && name[1] == '.');
+}
+
+void rm_list_free(struct rm_list *l)
+{
+    free(l->names);
+    free(l->sizes);
+    memset(l, 0, sizeof *l);
+}
+
+int rm_list_parse(const uint8_t *b, size_t have, struct rm_list *l, char *err, size_t errlen)
+{
+    memset(l, 0, sizeof *l);
+    if (have < 4)
+        return 0;
+    uint32_t count = get32(b);
+    if (count < 2 || count > RM_FILES_MAX) {
+        snprintf(err, errlen, "damaged list of files (%u files)", count);
+        return -1;
+    }
+    size_t pos = 4;
+    for (uint32_t i = 0; i < count; i++) { /* first pass: is it all here, and well formed? */
+        if (pos + 1 > have)
+            return 0;
+        size_t nl = b[pos];
+        if (pos + 1 + nl + 8 > have)
+            return 0;
+        if (!rm_name_ok((const char *)b + pos + 1, nl)) {
+            snprintf(err, errlen, "damaged list of files (a name that can't be a file name)");
+            return -1;
+        }
+        pos += 1 + nl + 8;
+    }
+    l->names = calloc(count, sizeof *l->names);
+    l->sizes = calloc(count, sizeof *l->sizes);
+    if (!l->names || !l->sizes) {
+        rm_list_free(l);
+        snprintf(err, errlen, "out of memory");
+        return -1;
+    }
+    pos = 4;
+    for (uint32_t i = 0; i < count; i++) {
+        size_t nl = b[pos];
+        memcpy(l->names[i], b + pos + 1, nl);
+        l->sizes[i] = get64(b + pos + 1 + nl);
+        pos += 1 + nl + 8;
+        for (uint32_t j = 0; j < i; j++)
+            if (!strcmp(l->names[i], l->names[j])) {
+                rm_list_free(l);
+                snprintf(err, errlen, "damaged list of files (a name twice)");
+                return -1;
+            }
+        if (l->sizes[i] > RM_PKG_MAX_N) {
+            rm_list_free(l);
+            snprintf(err, errlen, "damaged list of files (a size too large)");
+            return -1;
+        }
+    }
+    l->count = count;
+    l->len = pos;
+    return 1;
+}
+
+/* the bytes that follow the container's length field: the list (several files only), then each file in turn */
+struct src {
+    int nin, cur;
+    const int *fds;
+    const uint64_t *sizes;
+    const char *const *paths;
+    uint64_t left; /* still to read from file cur */
+    const uint8_t *list;
+    size_t llen, lpos;
+};
+
+/* fills want bytes: 0, or -1 with err (a file shorter than when it was measured) */
+static int src_read(struct src *s, uint8_t *buf, size_t want, char *err, size_t errlen)
+{
+    size_t got = 0;
+    while (got < want) {
+        if (s->lpos < s->llen) {
+            size_t k = want - got < s->llen - s->lpos ? want - got : s->llen - s->lpos;
+            memcpy(buf + got, s->list + s->lpos, k);
+            s->lpos += k, got += k;
+            continue;
+        }
+        if (s->left == 0) {
+            if (++s->cur >= s->nin)
+                break;
+            s->left = s->sizes[s->cur];
+            continue;
+        }
+        size_t k = want - got < s->left ? want - got : (size_t)s->left;
+        ssize_t r = read(s->fds[s->cur], buf + got, k);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r <= 0) {
+            snprintf(err, errlen, "can't read %s (or it got shorter while it was being encrypted)", s->paths[s->cur]);
+            return -1;
+        }
+        got += (size_t)r, s->left -= (uint64_t)r;
+    }
+    if (got < want) {
+        snprintf(err, errlen, "the files got shorter while they were being encrypted");
+        return -1;
+    }
+    return 0;
+}
+
+int rm_pkg_encrypt(const char *const *in_paths, int nin, const char *out_path, const char *bundle_path,
+                   const struct rm_bundle *b, uint32_t idx, const struct rm_id *sender, uint64_t size, int force,
+                   struct pnp_rng *rng, char *err, size_t errlen)
+{
+    int bfd = -1, out_open = 0, ret = -1;
+    int fds[RM_FILES_MAX];
+    uint64_t sizes[RM_FILES_MAX];
+    uint8_t *list = NULL;
+    size_t llen = 0;
+    for (int i = 0; i < RM_FILES_MAX; i++)
+        fds[i] = -1;
     struct pnp_out o;
     uint8_t *pk = malloc(RM_SET_PUB), *buf = malloc(CHUNK), *sig = malloc(PNP_SLH_SIG);
     uint8_t hdr[RM_PKG_HDR], ss[3][32], pkh[96], keys[80], rnd[96], digest[64], tag[16];
@@ -543,22 +683,64 @@ int rm_pkg_encrypt(const char *in_path, const char *out_path, const char *bundle
         snprintf(err, errlen, "no such key in the bundle, or no private identity to sign with");
         goto out;
     }
-    in = open(in_path, O_RDONLY | O_CLOEXEC);
-    struct stat st;
-    if (in < 0 || fstat(in, &st) < 0) {
-        fail(err, errlen, "can't open", in_path);
+    if (nin < 1 || nin > RM_FILES_MAX) {
+        snprintf(err, errlen, "a remote package holds 1 to %d files", RM_FILES_MAX);
         goto out;
     }
-    if (!S_ISREG(st.st_mode)) {
-        snprintf(err, errlen, "%s isn't a regular file", in_path);
-        goto out;
+    /* every file opened and measured first; several also need names, all different */
+    uint64_t len = 0;
+    for (int i = 0; i < nin; i++) {
+        struct stat st;
+        fds[i] = open(in_paths[i], O_RDONLY | O_CLOEXEC);
+        if (fds[i] < 0 || fstat(fds[i], &st) < 0) {
+            fail(err, errlen, "can't open", in_paths[i]);
+            goto out;
+        }
+        if (!S_ISREG(st.st_mode)) {
+            snprintf(err, errlen, "%s isn't a regular file", in_paths[i]);
+            goto out;
+        }
+        sizes[i] = (uint64_t)st.st_size;
+        len += sizes[i];
+        if (len > RM_PKG_MAX_N) {
+            snprintf(err, errlen, "the files don't fit: a remote package holds at most 256 GiB");
+            goto out;
+        }
     }
-    uint64_t len = (uint64_t)st.st_size, n = size ? size : auto_size(len);
+    if (nin > 1) {
+        list = malloc(RM_LIST_MAX);
+        if (!list) {
+            snprintf(err, errlen, "out of memory");
+            goto out;
+        }
+        put32(list, (uint32_t)nin);
+        llen = 4;
+        for (int i = 0; i < nin; i++) {
+            const char *slash = strrchr(in_paths[i], '/'), *name = slash ? slash + 1 : in_paths[i];
+            size_t nl = strlen(name);
+            if (!rm_name_ok(name, nl)) {
+                snprintf(err, errlen, "%s: its name can't go in a package (1-255 bytes, a file's own name)", in_paths[i]);
+                goto out;
+            }
+            for (size_t at = 4; at < llen; at += 1 + list[at] + 8)
+                if (list[at] == nl && !memcmp(list + at + 1, name, nl)) {
+                    snprintf(err, errlen, "two files are named %s: a package needs every name different", name);
+                    goto out;
+                }
+            list[llen] = (uint8_t)nl;
+            memcpy(list + llen + 1, name, nl);
+            put64(list + llen + 1 + nl, sizes[i]);
+            llen += 1 + nl + 8;
+        }
+        len += llen;
+    }
+    uint64_t n = size ? size : auto_size(len);
     if (n < len + 24 || n > RM_PKG_MAX_N) {
         snprintf(err, errlen, "%s doesn't fit: a remote package holds at most n - 24 bytes, n at most 256 GiB",
-                 in_path);
+                 nin > 1 ? "the files" : in_paths[0]);
         goto out;
     }
+    struct src src = {nin, 0, fds, sizes, in_paths, sizes[0], list, llen, 0};
     /* the key set */
     bfd = open(bundle_path, O_RDONLY | O_CLOEXEC);
     if (bfd < 0 || pread_full(bfd, pk, RM_SET_PUB, RM_BUNDLE_HDR + (uint64_t)idx * RM_SET_PUB) < 0) {
@@ -570,7 +752,7 @@ int rm_pkg_encrypt(const char *in_path, const char *out_path, const char *bundle
     pnp_sha3_256(pkh + 32, fr_pk, PNP_FRODO_PK);
     pnp_sha3_256(pkh + 64, ml_pk, PNP_MLKEM_PK);
     /* the header, with the three encapsulations */
-    memcpy(hdr, RM_MAGIC_PKG, RM_MAGIC_LEN);
+    memcpy(hdr, nin > 1 ? RM_MAGIC_PKG2 : RM_MAGIC_PKG, RM_MAGIC_LEN);
     memcpy(hdr + 8, b->id, RM_ID_LEN);
     put32(hdr + 24, idx);
     uint8_t *ct_mce = hdr + 28, *ct_fr = ct_mce + PNP_MCE_CT, *ct_ml = ct_fr + PNP_FRODO_CT;
@@ -611,16 +793,11 @@ int rm_pkg_encrypt(const char *in_path, const char *out_path, const char *bundle
             put64(buf, len);
             p = 8;
         }
-        while (p < m && copied < len) {
+        if (p < m && copied < len) {
             size_t want = m - p < len - copied ? m - p : (size_t)(len - copied);
-            ssize_t r = read(in, buf + p, want);
-            if (r < 0 && errno == EINTR)
-                continue;
-            if (r <= 0) {
-                fail(err, errlen, "can't read", in_path);
+            if (src_read(&src, buf + p, want, err, errlen) < 0)
                 goto out;
-            }
-            p += (size_t)r, copied += (uint64_t)r;
+            p += want, copied += want;
         }
         memset(buf + p, 0, m - p); /* padding */
         pnp_chacha20_xor(&cc, buf, m);
@@ -651,12 +828,14 @@ werr:
 out:
     if (out_open)
         pnp_out_discard(&o);
-    if (in >= 0)
-        close(in);
+    for (int i = 0; i < RM_FILES_MAX && i < (nin > 0 ? nin : 0); i++)
+        if (fds[i] >= 0)
+            close(fds[i]);
     if (bfd >= 0)
         close(bfd);
     if (buf)
         explicit_bzero(buf, CHUNK);
+    free(list);
     free(pk);
     free(buf);
     free(sig);
@@ -675,7 +854,8 @@ int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen)
     if (fd < 0)
         return fail(err, errlen, "can't open", path);
     struct stat st;
-    int ok = fstat(fd, &st) == 0 && pread_full(fd, h, sizeof h, 0) == 0 && !memcmp(h, RM_MAGIC_PKG, RM_MAGIC_LEN) &&
+    int ok = fstat(fd, &st) == 0 && pread_full(fd, h, sizeof h, 0) == 0 &&
+             (!memcmp(h, RM_MAGIC_PKG, RM_MAGIC_LEN) || !memcmp(h, RM_MAGIC_PKG2, RM_MAGIC_LEN)) &&
              pread_full(fd, nb, 8, RM_PKG_HDR - 8) == 0;
     close(fd);
     if (!ok) {
@@ -683,6 +863,7 @@ int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen)
         return -1;
     }
     memcpy(p->bundle_id, h + 8, RM_ID_LEN);
+    p->multi = !memcmp(h, RM_MAGIC_PKG2, RM_MAGIC_LEN);
     p->idx = get32(h + 24);
     p->n = get64(nb);
     if (p->n < RM_PKG_MIN_N || p->n > RM_PKG_MAX_N || (uint64_t)st.st_size != RM_PKG_HDR + p->n + PNP_SLH_SIG) {
@@ -709,9 +890,169 @@ static int destroy_slot(const char *path, const struct rm_bkey *k, uint32_t idx,
     return 0;
 }
 
-int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t sender_pk[PNP_SLH_PK],
-                   const uint8_t *key, const char *out_path, int force, int verify, char *err, size_t errlen)
+/* Where a PNPRC002 package's contents go: the list is gathered first, then each file is written in turn into a
+ * hidden folder beside the output (nothing under the real name until every check has passed). */
+struct msink {
+    int verify, dirfd, fd;
+    char *tmp;             /* the hidden folder */
+    uint8_t *list;         /* the list as it arrives */
+    size_t lhave;
+    struct rm_list l;      /* once whole */
+    uint32_t cur, made;    /* the file being written; how many have been created */
+    uint64_t left;         /* bytes still to come for file cur */
+};
+
+static int ms_fail(char *err, size_t errlen, const char *what, const char *name)
 {
+    snprintf(err, errlen, "%s %s: %s", what, name, strerror(errno));
+    return -1;
+}
+
+/* opens file cur (and creates any empty files up to the next one with bytes); 0, or -1 with err */
+static int ms_next(struct msink *m, char *err, size_t errlen)
+{
+    while (m->cur < m->l.count && m->fd < 0) {
+        if (!m->verify) {
+            m->fd = openat(m->dirfd, m->l.names[m->cur], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+            if (m->fd < 0)
+                return ms_fail(err, errlen, "can't make", m->l.names[m->cur]);
+            m->made++;
+        } else {
+            m->fd = INT32_MAX; /* checking only: a stand-in that's never written to */
+        }
+        m->left = m->l.sizes[m->cur];
+        if (m->left == 0) { /* an empty file: done at once */
+            if (!m->verify && (fsync(m->fd) < 0 || close(m->fd) < 0))
+                return ms_fail(err, errlen, "can't write", m->l.names[m->cur]);
+            m->fd = -1;
+            m->cur++;
+        }
+    }
+    return 0;
+}
+
+static int ms_files(struct msink *m, const uint8_t *d, size_t k, char *err, size_t errlen)
+{
+    while (k) {
+        if (ms_next(m, err, errlen) < 0)
+            return -1;
+        if (m->cur >= m->l.count) {
+            snprintf(err, errlen, "damaged package: more bytes than its list of files holds");
+            return -1;
+        }
+        size_t w = k < m->left ? k : (size_t)m->left;
+        if (!m->verify && pnp_write_all(m->fd, d, w) < 0)
+            return ms_fail(err, errlen, "can't write", m->l.names[m->cur]);
+        d += w, k -= w, m->left -= w;
+        if (m->left == 0) {
+            if (!m->verify && (fsync(m->fd) < 0 || close(m->fd) < 0))
+                return ms_fail(err, errlen, "can't write", m->l.names[m->cur]);
+            m->fd = -1;
+            m->cur++;
+        }
+    }
+    return 0;
+}
+
+/* the contents (after the length field): the list until it's whole, then the files. total: the contents' length */
+static int ms_feed(struct msink *m, const uint8_t *d, size_t k, uint64_t total, char *err, size_t errlen)
+{
+    if (!m->l.count) {
+        size_t take = k < RM_LIST_MAX - m->lhave ? k : RM_LIST_MAX - m->lhave;
+        memcpy(m->list + m->lhave, d, take);
+        m->lhave += take, d += take, k -= take;
+        int r = rm_list_parse(m->list, m->lhave, &m->l, err, errlen);
+        if (r < 0)
+            return -1;
+        if (r == 0) {
+            if (m->lhave == RM_LIST_MAX || m->lhave >= total) {
+                snprintf(err, errlen, "damaged package: its list of files is cut short");
+                return -1;
+            }
+            return 0;
+        }
+        uint64_t sum = m->l.len;
+        for (uint32_t i = 0; i < m->l.count; i++)
+            sum += m->l.sizes[i];
+        if (sum != total) {
+            snprintf(err, errlen, "damaged package: its list of files doesn't add up to its contents");
+            return -1;
+        }
+        if (ms_files(m, m->list + m->l.len, m->lhave - m->l.len, err, errlen) < 0)
+            return -1;
+    }
+    return ms_files(m, d, k, err, errlen);
+}
+
+/* removes what was made (on failure) */
+static void ms_discard(struct msink *m)
+{
+    if (m->fd >= 0 && m->fd != INT32_MAX)
+        close(m->fd);
+    m->fd = -1;
+    for (uint32_t i = 0; m->dirfd >= 0 && i < m->made && i < m->l.count; i++)
+        unlinkat(m->dirfd, m->l.names[i], 0);
+    if (m->dirfd >= 0)
+        close(m->dirfd);
+    m->dirfd = -1;
+    if (m->tmp)
+        rmdir(m->tmp);
+    free(m->tmp);
+    m->tmp = NULL;
+}
+
+/* after every check: the hidden folder becomes out_path (an existing one refused, or with force moved aside) */
+static int ms_commit(struct msink *m, const char *out_path, int force, char *err, size_t errlen)
+{
+    if (ms_next(m, err, errlen) < 0) /* empty files at the end */
+        return -1;
+    if (m->cur != m->l.count) {
+        snprintf(err, errlen, "damaged package: fewer bytes than its list of files holds");
+        return -1;
+    }
+    if (fsync(m->dirfd) < 0)
+        return ms_fail(err, errlen, "can't write", m->tmp);
+    struct stat st;
+    char aside[4096 + 32] = "";
+    if (lstat(out_path, &st) == 0) {
+        if (!force) {
+            snprintf(err, errlen, "%s already exists (use -f to move it aside)", out_path);
+            return -1;
+        }
+        for (int i = 1; i < 1000 && !aside[0]; i++) {
+            snprintf(aside, sizeof aside, "%s.old-%d", out_path, i);
+            if (lstat(aside, &st) == 0)
+                aside[0] = 0;
+        }
+        if (!aside[0] || rename(out_path, aside) < 0)
+            return ms_fail(err, errlen, "can't move aside", out_path);
+    }
+    if (rename(m->tmp, out_path) < 0) {
+        int e = errno;
+        if (aside[0])
+            rename(aside, out_path);
+        errno = e;
+        return ms_fail(err, errlen, "can't make", out_path);
+    }
+    free(m->tmp);
+    m->tmp = NULL;
+    close(m->dirfd);
+    m->dirfd = -1;
+    m->made = 0;
+    pnp_sync_dir(out_path);
+    err[0] = 0;
+    if (aside[0])
+        snprintf(err, errlen, "the folder that was already called %s is now %s", out_path, aside);
+    return 0;
+}
+
+int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t sender_pk[PNP_SLH_PK],
+                   const uint8_t *key, const char *out_path, int force, int verify, char **files, char *err,
+                   size_t errlen)
+{
+    struct msink ms = {verify, -1, -1, NULL, NULL, 0, {0, NULL, NULL, 0}, 0, 0, 0};
+    if (files)
+        *files = NULL;
     int fd = -1, kfd = -1, out_open = 0, ret = -1;
     struct pnp_out o;
     struct rm_pkg p;
@@ -783,7 +1124,33 @@ int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t se
     }
     /* the body: decrypt into the output's part file, MACing the ciphertext; nothing is placed unless the tag
      * matches */
-    if (!verify) {
+    if (p.multi) {
+        ms.list = malloc(RM_LIST_MAX);
+        if (!ms.list) {
+            snprintf(err, errlen, "out of memory");
+            goto out;
+        }
+        if (!verify) { /* the hidden folder, beside where the output goes */
+            char *dir = strdup(out_path), *slash = dir ? strrchr(dir, '/') : NULL;
+            const char *bn = slash ? slash + 1 : out_path;
+            if (dir && slash)
+                *slash = 0;
+            if (!dir || asprintf(&ms.tmp, "%s/.%s.pnp-part.XXXXXX", slash ? (*dir ? dir : "/") : ".", bn) < 0 ||
+                !mkdtemp(ms.tmp)) {
+                free(dir);
+                free(ms.tmp);
+                ms.tmp = NULL;
+                fail(err, errlen, "can't make a folder beside", out_path);
+                goto out;
+            }
+            free(dir);
+            ms.dirfd = open(ms.tmp, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (ms.dirfd < 0) {
+                fail(err, errlen, "can't open", ms.tmp);
+                goto out;
+            }
+        }
+    } else if (!verify) {
         if (pnp_out_open(&o, out_path, 0600, err, errlen) < 0)
             goto out;
         out_open = 1;
@@ -805,10 +1172,18 @@ int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t se
             len = get64(buf);
             if (len > p.n - 24)
                 len = 0; /* forged: the tag check below fails; nothing is written meanwhile */
+            if (p.multi && len == 0) {
+                snprintf(err, errlen, "%s: damaged package (no contents); nothing was written and the key was kept",
+                         pkg_path);
+                goto out;
+            }
             start = 8;
         }
         size_t w = written < len ? (size_t)(len - written < m - start ? len - written : m - start) : 0;
-        if (w && !verify && pnp_write_all(o.fd, buf + start, w) < 0) {
+        if (w && p.multi) {
+            if (ms_feed(&ms, buf + start, w, len, err, errlen) < 0)
+                goto out; /* the signature passed, so the sender made it so; nothing is placed */
+        } else if (w && !verify && pnp_write_all(o.fd, buf + start, w) < 0) {
             fail(err, errlen, "can't write", out_path);
             goto out;
         }
@@ -827,18 +1202,49 @@ int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t se
                  "written and the key was kept", pkg_path);
         goto out;
     }
-    if (!verify) {
+    char warn[512] = "";
+    if (p.multi) {
+        if (!ms.l.count) {
+            snprintf(err, errlen, "%s: damaged package (its list of files is missing)", pkg_path);
+            goto out;
+        }
+        if (verify) {
+            if (ms_next(&ms, err, errlen) < 0)
+                goto out;
+            if (ms.cur != ms.l.count) {
+                snprintf(err, errlen, "damaged package: fewer bytes than its list of files holds");
+                goto out;
+            }
+        } else {
+            if (ms_commit(&ms, out_path, force, err, errlen) < 0)
+                goto out;
+            snprintf(warn, sizeof warn, "%s", err);
+        }
+        if (files) { /* the names, one per line, for the caller to show */
+            size_t tot = 1;
+            for (uint32_t i = 0; i < ms.l.count; i++)
+                tot += strlen(ms.l.names[i]) + 1;
+            if ((*files = malloc(tot)) != NULL) {
+                char *q = *files;
+                for (uint32_t i = 0; i < ms.l.count; i++)
+                    q += sprintf(q, "%s\n", ms.l.names[i]);
+            }
+        }
+    } else if (!verify) {
         if (pnp_out_commit(&o, force, err, errlen) < 0)
             goto out;
         pnp_sync_dir(out_path);
     }
     ret = 0;
-    err[0] = 0;
+    snprintf(err, errlen, "%s", warn);
     if (!verify && destroy_slot(bkey_path, &k, p.idx, err, errlen) < 0)
         ret = 0; /* decrypted; err says the key couldn't be destroyed */
 out:
     if (out_open)
         pnp_out_discard(&o);
+    ms_discard(&ms);
+    rm_list_free(&ms.l);
+    free(ms.list);
     if (fd >= 0)
         close(fd);
     if (kfd >= 0)

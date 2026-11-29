@@ -260,9 +260,13 @@ static void usage(FILE *f)
             "       pnp --seal | --check-seal | --sign | --verify-sig | --send | --receive | --kill |\n"
             "           --kill-sign | --leave | --info | --meet | --import | --move | --courier-check ...\n"
             "                                    pairs and groups: see man pnp (PAIRS AND GROUPS)\n"
+            );
+    fprintf(f, /* in two parts: one string literal is kept under the 4095 bytes C requires compilers to take */
             "       pnp --remote-identity NAME | --trust ID.pub | --fingerprint FILE | --bundle-info FILE\n"
             "       pnp --remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub [--expires DAYS|--indefinite]\n"
-            "       pnp --to BUNDLE --identity MY.pnp-id [--size N] FILE\n"
+            "       pnp --to BUNDLE --identity MY.pnp-id [--size N] FILE...\n"
+            "       pnp --remote-sign FILE --identity MY.pnp-id [--text] | --remote-verify SIG [FILE]\n"
+            "       pnp --export-identity ID [-o FILE] | --trust - (paste an identity's text)\n"
             "                                    PNP Remote, for people who can't meet: COMPUTATIONAL SECURITY\n"
             "                                    only, never part of the P = NP claim (man pnp: PNP REMOTE)\n"
             "\n"

@@ -433,6 +433,13 @@ time.
    ```
    pnp -d memo.pdf.pnp                   # finds Sam-for-Rae-XXXX.pnp-bundle.key here, or give it with -k
    ```
+6. **A public statement.** Sam signs a short note for his readers, who already trust his identity (he published
+   its text with `pnp --export-identity Sam.pnp-id.pub`, and read the fingerprint out on air). The signed message
+   goes into the newsroom's post as text; anyone can check it with `pnp --remote-verify -` and a paste:
+   ```
+   pnp --remote-sign note.txt --text --identity Sam.pnp-id      # note.txt.pnp-rsig.txt
+   ```
+   In the interactive mode, `R`, **Write a message and sign it**, then `c` copies the signed message.
 
 **Why it's built this way:** each key combines three key encapsulations from unrelated kinds of hard problem
 (Classic McEliece, FrodoKEM, ML-KEM), so one mathematical breakthrough isn't enough. Each key opens one file and is

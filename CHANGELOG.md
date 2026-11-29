@@ -2,6 +2,26 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.2
+
+- **Several files in one remote package:** `pnp --to BUNDLE --identity MY.pnp-id A B C` puts them all in one
+  package (`A+2.pnp`, or `-o`), using one key; their names and sizes are inside, encrypted (format PNPRC002).
+  `pnp -d` makes a new folder named after the package, placed only after every check passes (an existing folder is
+  refused, or with `-f` moved aside, never deleted). One file makes the same package as before. In the interactive
+  mode, select files with Space, then `R`, Send.
+- **PNP Remote signatures** (computationally secure only, like all of PNP Remote; docs/remote.md):
+  - `--remote-sign FILE --identity MY.pnp-id`: a detached signature, `FILE.pnp-rsig`.
+  - `--remote-sign FILE --text`: a **signed message** as text, to paste into mail, chat or a document (about
+    41 KB: hash-based signatures are large). Line endings and trailing blanks changed on the way don't break it.
+  - `--remote-verify`: checks a `.pnp-rsig` against its file, or a signed message (from a file or pasted with `-`)
+    and prints the message. Only signatures from identities you trust check out.
+  - `--export-identity ID`: your public identity as a few lines of text to share. `--trust -` takes it pasted;
+    `--trust`, `--fingerprint` and `--remote-keygen --for` take the saved text too.
+  - In the interactive mode (`R`): sign the file under the cursor, **write a message and sign it**, check a pasted
+    signed message, trust a pasted identity, share your identity as text. Signed messages and identities can be
+    copied to the terminal's clipboard (`c`, where the terminal allows it), saved (`w`) or shown to select (`p`).
+    Enter on a signature or signed message checks it.
+
 ## 0.1.1-alpha.1
 
 - PNP Remote: an identity or key bundle whose name contains a zero byte is now refused as damaged. Before, such a

@@ -91,7 +91,8 @@ end=$(od -An -t u8 -j 40 -N 8 "$W/p/self.1" | tr -d ' ')
 if (( end < 65536 )); then head -c "$end" "$W/p/self.1" >"$OUT/courier/self"; fi
 head -c 64 "$W/p/courier.1" >"$OUT/courier/empty"
 
-# remote: the first byte picks the reader (0 identity, 1 bundle, 2 private bundle, 3 package), the rest is the file.
+# remote: the first byte picks the reader (0 identity, 1 bundle, 2 private bundle, 3 package, 4 signature block,
+# 5 signed message as text, 6 identity as text, 7 a multi-file package's list of files), the rest is the file.
 # Real identities (plain and locked); bundle, private bundle and package headers made by hand (the real files are a
 # megabyte or more, past fuzz-run's -max_len)
 mkdir -p "$W/r" && (cd "$W/r" && XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-identity Seed >/dev/null &&
@@ -104,6 +105,14 @@ done
 { printf '\x02PNPRS001'; head -c 16 /dev/urandom; printf '\x01\x00\x00\x00'; head -c 36 /dev/zero; printf '\x00'; } \
     >"$OUT/remote/bkey-header"
 { printf '\x03PNPRC001'; head -c 23500 /dev/zero | head -c 4000; } >"$OUT/remote/package-start"
+(cd "$W/r" && printf 'a seed message\n-dash\n' >msg && XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-sign msg --text \
+    --identity Seed.pnp-id 2>/dev/null && XDG_STATE_HOME="$W/r/st" "$PNP" -q --export-identity Seed.pnp-id.pub >id.txt)
+{ printf '\x04'; sed -n "/^\$/,/^-----END/p" "$W/r/msg.pnp-rsig.txt" | grep -v -- "-----END" | base64 -d; } >"$OUT/remote/rsig"
+{ printf '\x05'; cat "$W/r/msg.pnp-rsig.txt"; } >"$OUT/remote/signed-message"
+{ printf '\x05'; head -c 4000 "$W/r/msg.pnp-rsig.txt"; } >"$OUT/remote/signed-message-start"
+{ printf '\x06'; cat "$W/r/id.txt"; } >"$OUT/remote/id-text"
+{ printf '\x07\x02\x00\x00\x00\x05a.txt'; printf '\x03\x00\x00\x00\x00\x00\x00\x00'; printf '\x01b';
+  head -c 8 /dev/zero; } >"$OUT/remote/file-list"
 
 # inputs the fuzzers once crashed on, kept so they're replayed on every run (tests/fuzz/regress/<harness>-<what>)
 for f in "$HERE"/regress/*; do
