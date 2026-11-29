@@ -99,7 +99,7 @@ build/xorcheck: tests/xorcheck.c | build
 # tests/fuzz/replay.c with the normal compiler; `make fuzz` builds them for libFuzzer (clang), and
 # `make fuzz-run FUZZ_SECONDS=60` fuzzes each for that long from its seeds (tests/fuzz/seeds.sh), keeping what it
 # finds in build/fuzz/corpus. A crash leaves a crash-* file: replay it with build/fuzz/replay_NAME FILE.
-FUZZ := header keys passfile verify group kill courier
+FUZZ := header keys passfile verify group kill courier remote
 FUZZ_SRC_header := src/format.c src/protect.c src/rng.c $(KDF_SRC)
 FUZZ_SRC_keys := src/keys.c
 FUZZ_SRC_passfile := src/protect.c $(KDF_SRC)
@@ -107,6 +107,8 @@ FUZZ_SRC_verify := $(SRC)
 FUZZ_SRC_group := src/group.c src/uss.c src/mac.c src/blake2b.c src/fileio.c
 FUZZ_SRC_kill := src/kill.c src/gmsg.c src/uss.c src/group.c src/mac.c src/blake2b.c src/fileio.c
 FUZZ_SRC_courier := src/courier.c src/blake2b.c src/fileio.c
+FUZZ_SRC_remote := src/remote.c src/keccak.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c src/fileio.c src/group.c \
+	src/uss.c src/mac.c src/blake2b.c src/chacha20.c src/protect.c src/kdf.c src/rng.c
 FUZZ_FLAGS := -DPNP_FUZZ -DPNP_TEST -Dmain=pnp_cli_main -Isrc -Ibuild
 FUZZ_SECONDS ?= 60
 CLANG ?= clang

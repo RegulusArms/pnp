@@ -92,6 +92,15 @@ check '[[ $(od -An -v -tx1 -j $slot0 -N $SLOT "$BA.key" | tr -d " \n" | tr -d 0)
 check '! as b -q -d -o again msg2.pnp 2>"$T/err" && grep -q "already used and destroyed" "$T/err" && [[ ! -e "$RD/b/again" ]]' \
     "a second package for the same key (a copy) is refused: each key opens one package"
 
+# ---- the sandbox: once the files are open, a remote command can't touch anything outside their folders
+PNP_TEST_PROBE=/etc/hostname as b -q --verify msg2.pnp 2>"$T/probe"
+if [[ -z "${PNP_SANITIZE:-}" ]] && grep -q "Permission denied" "$T/probe"; then
+    check 'grep -q "probe read /etc/hostname: Permission denied" "$T/probe" && grep -q "probe create: Permission denied" "$T/probe"' \
+        "a remote decrypt is fenced in (Landlock): nothing outside its folders can be read or made"
+else
+    echo "SKIP remote fence check (no Landlock in this kernel, or a sanitizer build)"
+fi
+
 # ---- running out, expiry, size
 check 'as a -q --to "$BAN" --identity Alice.pnp-id -o m2.pnp --size 2M msg 2>/dev/null &&
        [[ $(size_of "$RD/a/m2.pnp") == $((PKG_HDR + (2 << 20) + SIG)) ]]' \
@@ -147,3 +156,40 @@ check '! as b -q -d --passphrase-file "$RD/wrong" p.pnp 2>"$T/err" && grep -q "w
        as b -q -d --passphrase-file "$RD/pass" p.pnp 2>/dev/null && cmp -s "$RD/b/p" "$RD/a/msg" &&
        [[ $(od -An -tx1 -j $((64 + 52)) -N 1 "$BP.key" | tr -d " ") == 01 ]]' \
     "a locked private bundle decrypts only with its passphrase, and its slot is destroyed after"
+
+# ---- the interactive mode (parity with the command line): R for the remote screen, Enter on remote files
+rtui() { # $1: folder, $2: whose state, $3: keys (printf format); the screen goes to $T/tui.out
+    # timeout: a guard, not a timing assumption. script(1) passes the end of input on only once (a Ctrl-D), so keys
+    # out of step with the screens would otherwise leave pnp waiting forever instead of failing the check
+    (cd "$1" && printf "$3" | TERM=xterm XDG_STATE_HOME="$2" PNP_TEST_MEDIA="$RD/media" timeout 120 script -qec "$PNP" \
+        "$T/tui.out" >/dev/null 2>&1)
+}
+mkdir -p "$RD/d" "$RD/media" "$RD/bt"
+DS="$RD/dstate"
+rtui "$RD/d" "$DS" 'Rj\rDana\r\r\nqq' # R, Make my identity, name, no passphrase, Enter after, back, quit
+check '[[ $(head -c 8 "$RD/d/Dana.pnp-id") == PNPIS001 && -f "$RD/d/Dana.pnp-id.pub" ]] && grep -q "PNP Remote" "$T/tui.out"' \
+    "interactive: R, Make my identity makes the private and public identity"
+cp "$RD/b/Bob.pnp-id.pub" "$RD/d/"
+rtui "$RD/d" "$DS" 'Rjj\r\ryes\n\nqq' # Trust..., the first .pnp-id.pub (Bob's), type yes
+check '[[ -f "$DS/pnp/identities/$(tr -d " " <"$RD/b/fp").pnp-id.pub" ]] && grep -q "Fingerprint: $(cat "$RD/b/fp")" "$T/tui.out"' \
+    "interactive: Trust shows the fingerprint and trusts the identity after yes"
+cp "$RD/d/Dana.pnp-id.pub" "$RD/b/" && echo yes | as b -q --trust Dana.pnp-id.pub 2>/dev/null
+as b -q --remote-keygen 1 --identity Bob.pnp-id --for Dana.pnp-id.pub 2>/dev/null
+BD=$(ls "$RD/b"/Bob-for-Dana-*.pnp-bundle)
+cp "$BD" "$RD/d/" && echo "sent from the interactive mode" >"$RD/d/note.txt"
+rtui "$RD/d" "$DS" 'GR\r\r\r\r\rqq' # note.txt, R, Send, the bundle, the identity, automatic size, Enter on the warning
+check 'grep -q "WARNING: COMPUTATIONAL SECURITY MODE" "$T/tui.out" && grep -q "meet first" "$T/tui.out" &&
+       grep -q "No, go back" "$T/tui.out" && [[ ! -e "$RD/d/note.txt.pnp" ]]' \
+    "interactive: sending shows the flashing warning screen, and Enter on its default (No, go back) sends nothing"
+rtui "$RD/d" "$DS" 'GR\r\r\r\rj\r\nqq' # the same, then down to "I understand, continue"
+check '[[ $(head -c 8 "$RD/d/note.txt.pnp") == PNPRC001 ]]' \
+    "interactive: choosing I understand, continue sends the file as a remote package"
+cp "$RD/d/note.txt.pnp" "$RD/bt/" && cp "$BD.key" "$RD/bt/"
+rtui "$RD/bt" "$RD/b/state" 'G\r\r\nq' # note.txt.pnp, Enter, Enter on the warning's default: nothing
+check '[[ ! -e "$RD/bt/note.txt" ]] && grep -q "WARNING: COMPUTATIONAL SECURITY MODE" "$T/tui.out"' \
+    "interactive: Enter on a remote package shows the warning first; going back decrypts nothing"
+rtui "$RD/bt" "$RD/b/state" 'G\rj\r\nq'
+check 'cmp -s "$RD/bt/note.txt" "$RD/d/note.txt" && grep -q "key 1 destroyed" "$T/tui.out"' \
+    "interactive: continuing decrypts it with the private bundle found in the folder, and destroys the key"
+rtui "$RD/bt" "$RD/b/state" 'j\r\nq' # the private bundle: Enter shows its details
+check 'grep -q "used and destroyed: 1" "$T/tui.out"' "interactive: Enter on a key bundle shows its details"

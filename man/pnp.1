@@ -388,6 +388,84 @@ and which one to use.
 .TP
 .BR \-\-clock\-ok ", " \-\-lookahead " N"
 Go on although the clock is earlier than a day already seen; look further ahead for out-of-order items.
+.SH PNP REMOTE
+For people who cannot meet. A separate, explicitly weaker security model:
+.B COMPUTATIONAL SECURITY
+only, never part of the P = NP claim (see docs/remote.md).
+When you can meet, a pad removes the mathematical problem; when you cannot, PNP Remote tries to make it as
+expensive as possible.
+Every remote encrypt and decrypt prints this warning (\-q does not hide it); the interactive mode shows it as a
+flashing screen whose default choice is
+.BR "No, go back" .
+An adversary may keep a remote package indefinitely and decrypt it in the future.
+.PP
+Each key is three key encapsulations combined (Classic McEliece 8192128, FrodoKEM\-1344\-SHAKE and ML\-KEM\-1024: two
+independent kinds of hard problem, so one mathematical breakthrough is not enough); each key opens one package and
+is destroyed afterwards. Every package is signed with SLH\-DSA\-SHAKE\-256s, a hash\-based signature.
+Packages hide the file's size like format 003 (a power of two, at least 1 MiB, or
+.BR \-\-size ).
+.TP
+.BI \-\-remote\-identity " NAME"
+Makes
+.IR NAME .pnp\-id
+(your private identity, mode 600) and
+.IR NAME .pnp\-id.pub
+(give it to your correspondents), and prints the identity's fingerprint: 16 groups of 4 hex digits.
+With
+.BR \-\-protect ,
+the private identity is locked with a passphrase (computationally secure).
+.TP
+.BI \-\-trust " FILE.pnp\-id.pub"
+Shows the identity's fingerprint and trusts it only if you type
+.BR yes .
+Compare the fingerprint with its owner over another channel first: in person, by phone, or carry the .pub file on
+a pad from a meeting. Nothing is ever trusted automatically.
+.TP
+.BI \-\-fingerprint " FILE"
+An identity's (or a bundle owner's) fingerprint.
+.TP
+.BI \-\-remote\-keygen " N " \-\-identity " MY.pnp\-id " \-\-for " THEIR.pnp\-id.pub"
+Makes a key bundle of
+.I N
+keys (1\-1000, about 1.4 MB and a second or two each) for one correspondent, who must be trusted:
+.IR OWNER \-for\- THEM \- TAG .pnp\-bundle
+(send it to them; it is signed by you) and the same name with
+.I .key
+(keep it: it opens what they send). One bundle per correspondent: two senders sharing one would pick the same
+keys. It expires after a year, or after
+.BI \-\-expires " DAYS"
+(1\-36500), or never with
+.BR \-\-indefinite .
+.B \-\-protect
+locks the private bundle with a passphrase.
+.TP
+.BI \-\-to " BUNDLE " \-\-identity " MY.pnp\-id " \fR[\fB\-\-size " N" \fR] " FILE"
+Encrypts
+.I FILE
+to
+.IR FILE .pnp
+with the next unused key of a bundle made for you by someone you trust, and signs it. The key is recorded as used
+before anything is written, and never used again. A bundle made for someone else, expired, damaged or used up is
+refused.
+.TP
+.BI "\-d " FILE.pnp
+For a remote package: checks the sender's signature first (the identity the bundle was made for), then decrypts
+with the private bundle (given with
+.BR \-k ,
+or found beside the package or in the current folder) and checks the integrity tag; only then is the output
+written, and the key's slot in the private bundle is overwritten with zeros in place. In-place overwriting is
+reliable on spinning disks, not guaranteed on flash or copy\-on\-write filesystems.
+.B \-\-verify
+checks without writing and keeps the key.
+.TP
+.BI \-\-bundle\-info " FILE"
+A bundle's owner, recipient, expiry and keys left (the sender's or the owner's view).
+.PP
+In the interactive mode,
+.B R
+opens the remote screen (send the file under the cursor with a bundle, make an identity, trust one, make a
+bundle), and Enter on a remote package decrypts it after the warning screen; Enter on an identity or bundle shows
+its fingerprint or details.
 .SH FILES
 .TP
 .I /dev/hwrng
@@ -402,6 +480,14 @@ That rule.
 .TP
 .IR /media/$USER/* ", " /run/media/$USER/*
 Mounted drives: the interactive mode's candidates for the code cylinder.
+.TP
+.I $XDG_STATE_HOME/pnp/identities/
+(default
+.IR ~/.local/state/pnp/identities/ )
+PNP Remote's trusted identities, one file per fingerprint (folder 700).
+.TP
+.I $XDG_STATE_HOME/pnp/remote/
+The keys of each bundle you have used to send (one byte per key), so no key is used twice.
 .SH NOTES
 Outputs are written under hidden names
 .RI ( .NAME.XXXXXX.pnp-part )

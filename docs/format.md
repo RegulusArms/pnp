@@ -334,6 +334,85 @@ functions, 4 a signer's block for one recipient, 5 a recipient's set for another
 seal, 8 a file of a kill card (name length (2), name, the bytes). A kill card holds the group file and the emergency
 signing file (groups) or emergency pool (pairs), with only its own half of the emergency slots.
 
+## PNP Remote
+
+The files of [remote.md](remote.md): computationally secure only, each with its own magic so that none is ever
+taken for a Native file. Numbers are little-endian; days are counted from 1970-01-01 (UTC). Labels are UTF-8, 1-64
+bytes, zero-padded.
+
+**Identity, public** (`NAME.pnp-id.pub`, 141 bytes):
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 8 | `PNPIK001` |
+| 8 | 4 | created (days) |
+| 12 | 1 | label length |
+| 13 | 64 | label |
+| 77 | 64 | SLH-DSA-SHAKE-256s public key (PK.seed, PK.root) |
+
+**Identity, private** (`NAME.pnp-id`, 0600): `PNPIS001` and the same fields with the 128-byte private key (SK.seed,
+SK.prf, PK.seed, PK.root) in place of the public one: 205 bytes. Locked with a passphrase: `PNPIP001`, the 52-byte
+protection block of [Protected keys](#protected-keys), then everything after the magic under ChaCha20 (the
+protection key, nonce 0): 257 bytes.
+
+**Fingerprint:** SHAKE256("PNP identity v1" || public key), 32 bytes.
+
+**Key bundle, public** (`*.pnp-bundle`): a 200-byte header, then N key sets of 1,380,912 bytes, then the owner's
+signature.
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 8 | `PNPRB001` |
+| 8 | 16 | bundle ID (random) |
+| 24 | 4 | created (days) |
+| 28 | 4 | expires (days; 0: never) |
+| 32 | 4 | N, the number of keys (1-1000) |
+| 36 | 64 | the owner's public key |
+| 100 | 1 + 64 | the owner's label (length, then label) |
+| 165 | 32 | the fingerprint of the identity it's for |
+| 197 | 3 | reserved (0) |
+| 200 | N x 1,380,912 | key sets: Classic McEliece 8192128 public key (1,357,824), FrodoKEM-1344-SHAKE (21,520), ML-KEM-1024 (1,568) |
+| end - 29,792 | 29,792 | SLH-DSA signature, context "PNP Remote bundle v1", of SHA3-512 of everything before it |
+
+**Key bundle, private** (`*.pnp-bundle.key`, 0600):
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 8 | `PNPRS001` (`PNPRP001`: locked) |
+| 8 | 16 | bundle ID |
+| 24 | 4 | N |
+| 28 | 4 | expires (days; 0: never) |
+| 32 | 32 | the fingerprint of the identity it's for (whose signatures packages must carry) |
+| 64 | 52 | locked only: the protection block |
+| then | N | state bytes: 0 unused, 1 used (its slot is zeros) |
+| then | N x 64,056 | slots |
+
+A slot is SHA3-256 of each of the key set's three public keys (96 bytes), then the Classic McEliece private key
+(17,704), the FrodoKEM private key (43,088) and the ML-KEM decapsulation key (3,168). Locked, slot i (from 0) is
+under ChaCha20 with the protection key and nonce LE32(i + 1). The Classic McEliece private key is pnp's own layout:
+delta (32), c (8, 0xFFFFFFFF), the Goppa polynomial's 128 coefficients (2 bytes each), the support alpha_1..alpha_n
+(8,192 x 2 bytes), s (1,024). The specification stores Benes control bits where pnp stores the support.
+
+**Remote package** (`FILE.pnp`):
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 8 | `PNPRC001` |
+| 8 | 16 | bundle ID |
+| 24 | 4 | key number (from 0) |
+| 28 | 208 | Classic McEliece ciphertext |
+| 236 | 21,696 | FrodoKEM ciphertext |
+| 21,932 | 1,568 | ML-KEM ciphertext |
+| 23,500 | 8 | n, the container size (a power of two from 1 MiB unless chosen with `--size`; at most 256 GiB) |
+| 23,508 | n - 16 | ChaCha20 of: the file's length (8), the file, zeros |
+| 23,492 + n | 16 | the tag, XORed with the tag pad |
+| 23,508 + n | 29,792 | SLH-DSA signature, context "PNP Remote package v1", of SHA3-512 of everything before it |
+
+Keys: (ChaCha20 key 32 || MAC key 32 || tag pad 16) = SHAKE256("PNP Remote v1" || ss_McEliece || ss_FrodoKEM ||
+ss_ML-KEM || header (bytes 0 to 23,507) || SHA3-256 of the three public keys). The MAC key's two halves have their top
+bits cleared, as for a Native MAC key. ChaCha20 runs with nonce 0 from block 0 (each key encrypts one package). The
+tag is pnp's MAC over the header and the encrypted bytes (23,508 + n - 16 bytes from the start).
+
 ## Version 001
 
 pnp 0.1.0-alpha.2 and older wrote version 001: the same 24-byte headers with magics `PNPCT001` and `PNPKY001`,

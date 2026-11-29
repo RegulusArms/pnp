@@ -42,6 +42,20 @@ The first version is in 0.1.0-alpha.9 ([docs/group.md](docs/group.md)). Still to
   overwritten-courier assumption.
 - [ ] **Telling a member who missed a re-meeting** that a newer generation exists, when something from it arrives.
 
+## PNP Remote
+
+The computational mode for people who can't meet is in 0.1.1-alpha.0 ([docs/remote.md](docs/remote.md)). Still to
+come:
+
+- [ ] **An experimental profile:** oversized, non-standard parameters (larger FrodoKEM and Classic McEliece
+  instances), clearly labelled as having no validated security estimate.
+- [ ] **Re-reading the standards against the code:** FIPS 202, 203 and 205 and the FrodoKEM and Classic McEliece
+  specifications, line by line (today the code agrees byte for byte with OpenSSL and liboqs on test vectors).
+- [ ] **Constant-time checks for the new code:** the compiler check that guards the MAC (docs/constant-time.md),
+  extended to FrodoKEM's sampler and rejection mask, ML-KEM's reduction and selection, and Classic McEliece's
+  decoder.
+- [ ] **The independent audit** to cover src/keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c, remote.c and rcli.c.
+
 ## Interactive mode
 
 - [ ] **Prepare drives from the interactive mode:** set up each kind of drive pnp uses without leaving it: a

@@ -174,9 +174,15 @@ static char *join(const char *dir, const char *name)
     return asprintf(&p, "%s/%s", dir, name) < 0 ? NULL : p;
 }
 
+static int interactive; /* called by the interactive mode: no fence (it keeps browsing afterwards) */
+
+void pnp_remote_interactive(void) { interactive = 1; }
+
 /* the Landlock fence: file access only beneath the folders given, the state folder and the current one */
 static void fence(const char *const *paths, int n)
 {
+    if (interactive)
+        return;
     char *dirs[16], *state = state_dir("");
     int nd = 0;
     for (int i = 0; i < n && nd < 13; i++)
@@ -188,6 +194,22 @@ static void fence(const char *const *paths, int n)
     pnp_sandbox_dirs(dirs, nd);
     for (int i = 0; i < nd - 1; i++)
         free(dirs[i]);
+#ifdef PNP_TEST
+    /* test hook: what the fence lets through (as gcli.c's) */
+    const char *probe = getenv("PNP_TEST_PROBE");
+    if (probe) {
+        int fd = open(probe, O_RDONLY | O_CLOEXEC);
+        fprintf(stderr, "probe read %s: %s\n", probe, fd >= 0 ? "allowed" : strerror(errno));
+        if (fd >= 0)
+            close(fd);
+        char made[4096];
+        snprintf(made, sizeof made, "%s.made", probe);
+        fd = open(made, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        fprintf(stderr, "probe create: %s\n", fd >= 0 ? "allowed" : strerror(errno));
+        if (fd >= 0)
+            close(fd);
+    }
+#endif
 }
 
 struct ropts {
@@ -323,7 +345,18 @@ static int cmd_trust(const char *path)
     fprintf(stderr, "Compare this fingerprint with the one %s gave you over another channel (in person, by phone, or\n"
                     "on a pad from a meeting). Type yes only if every group matches: ", label);
     fflush(stderr);
-    if (!fgets(line, sizeof line, stdin) || strcmp(line, "yes\n") != 0) {
+    /* one line, a byte at a time: stdio would read ahead and swallow keys meant for the interactive mode */
+    size_t ln = 0;
+    for (char ch; ln + 1 < sizeof line;) {
+        ssize_t r = read(STDIN_FILENO, &ch, 1);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r <= 0 || ch == '\n' || ch == '\r')
+            break;
+        line[ln++] = ch;
+    }
+    line[ln] = 0;
+    if (strcmp(line, "yes") != 0) {
         say("not trusted (nothing changed)");
         return 1;
     }

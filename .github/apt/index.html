@@ -75,6 +75,13 @@ sudo apt install pnp</pre>
   (<code>--shares</code>). <a href="p-np.html">How long would a top GPU rack take to break a locked key if
   P = NP?</a></p>
 
+  <h2>For people who can't meet</h2>
+  <p>PNP Remote (<code>pnp --remote-identity</code>, <code>--remote-keygen</code>, <code>--to</code>) sends files to
+  people you can't meet, with single-use keys that combine Classic McEliece, FrodoKEM and ML-KEM, and packages
+  signed with SLH-DSA. It is a separate, explicitly weaker mode: <strong>computationally secure only</strong>, never
+  part of the P = NP guarantee, and an adversary may keep a package and decrypt it in the future. When you can
+  meet, a pad removes the mathematical problem; when you can't, PNP Remote makes it as expensive as it can.</p>
+
   <h2>If P = NP, build from source</h2>
   <div class="note">
     <p>pnp's encryption doesn't depend on P &ne; NP. <strong>The way you get pnp does.</strong> This repository is

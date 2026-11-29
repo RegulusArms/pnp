@@ -31,7 +31,8 @@ from your machine's hardware random number generators, combined with the file by
 **container** of random-looking bytes, sized in powers of two (at least 1 MiB), at a random place inside it. As long
 as the key is truly random, used once and kept secret, the container reveals nothing about the file but which size
 bucket it falls in, however much computing power is used. On top of that, people who meet can seal, sign and message each other
-([Pairs and groups](#pairs-and-groups)).
+([Pairs and groups](#pairs-and-groups)), and people who can't meet get a separate, explicitly weaker,
+computationally secure mode ([PNP Remote](#pnp-remote-for-people-who-cant-meet)).
 
 pnp is experimental: alpha software that hasn't had an independent audit (TODO.md). Its guarantees are only as good
 as their assumptions, which [docs/threat-model.md](docs/threat-model.md) lists one by one.
@@ -185,6 +186,9 @@ and its key to /media/you/KEYS/report.pdf.pnp.key
   drives mounted in `/media/$USER` or `/run/media/$USER`, preferring one labelled `KEYS`. Press `c` to choose
   another drive or type a folder, and `r` to look again after plugging a drive in. pnp looks for keys at the top
   of each drive and beside the `.pnp` file.
+- **PNP Remote** (see [PNP Remote](#pnp-remote-for-people-who-cant-meet)): **`R`** opens the remote screen (send
+  the file under the cursor with a key bundle, make an identity, trust one, make a bundle). Enter on a remote
+  package decrypts it after a flashing warning screen whose default is "No, go back".
 - **Pairs and groups** (see [Pairs and groups](#pairs-and-groups)):
   - **`s` on a file** seals it, signs it, or sends it to a member or everyone.
   - **Enter on a `.pnp.seal`, `.pnp.sig` or group message** checks it or receives it. Enter on a kill notice offers
@@ -206,8 +210,8 @@ pnp's encryption and integrity check are information-theoretically secure, which
 4. **the computer encrypting or decrypting is trustworthy:** malware on it, or the host of a virtual machine, sees
    the file and the key in memory, whatever the mathematics says.
 
-The passphrase lock (`--protect`) and the way pnp is delivered (the signed apt repository, HTTPS) are only
-computationally secure, as their own sections explain. [docs/threat-model.md](docs/threat-model.md) goes through
+The passphrase lock (`--protect`), PNP Remote and the way pnp is delivered (the signed apt repository, HTTPS) are
+only computationally secure, as their own sections explain. [docs/threat-model.md](docs/threat-model.md) goes through
 who pnp defends against, who it can't, and each assumption.
 
 ## Hardening
@@ -263,6 +267,34 @@ pnp --import /dev/sdX1 /media/you/CYLINDER           # at home, alone
 - **Kill notices:** a stolen cylinder can be reported with a kill notice (two members kill, one only warns). Anyone
   can leave a group on their own.
 - **Who can check:** only the people at the meeting can check a seal or signature. It isn't a public signature.
+
+## PNP Remote: for people who can't meet
+
+> When you can meet, eliminate the mathematical problem. When you cannot meet, make the mathematical problem as
+> expensive as possible.
+
+PNP Remote is a **separate, explicitly weaker security model**: **COMPUTATIONAL SECURITY** only, never part of the
+P = NP claim ([docs/remote.md](docs/remote.md)). Its aim is to make each file expensive to recover, not to make
+recovery impossible: **an adversary may keep a remote package and decrypt it in the future.** Every remote encrypt
+and decrypt says so, and the interactive mode makes you choose "I understand, continue" on a flashing warning
+screen first.
+
+```
+pnp --remote-identity Alice                     # Alice.pnp-id (private) + Alice.pnp-id.pub; prints its fingerprint
+pnp --trust Bob.pnp-id.pub                      # compare the fingerprint with Bob another way, then type yes
+pnp --remote-keygen 10 --identity Alice.pnp-id --for Bob.pnp-id.pub   # 10 single-use keys for Bob to send with
+pnp --to Bob-for-Alice-XXXX.pnp-bundle --identity Alice.pnp-id report.pdf   # report.pdf.pnp, signed
+pnp -d report.pdf.pnp                           # signature checked, decrypted, the key destroyed
+```
+
+- **Three key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024): codes and lattices,
+  unrelated hard problems, so one breakthrough isn't enough. The largest instances on offer (a 1.4 MB key each),
+  since in a P = NP world the instance's size is the only thing left that pushes back.
+- **Single-use keys** in bundles made for one correspondent: each opens one package and is then destroyed.
+- **Every package signed** with SLH-DSA (hash-based), checked against the identity the bundle was made for.
+- **Fingerprints compared by people**, never trusted automatically. Carrying the `.pub` file on a pad from a
+  meeting is the strongest way.
+- **Size hidden** like a Native container (powers of two, at least 1 MiB).
 
 ## Options
 
@@ -461,9 +493,10 @@ MIT. See [LICENSE](LICENSE).
 |---|---|
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 | [docs/group.md](docs/group.md) | Pairs and groups: seals, signatures and messages for people who meet in person, the meeting, kill notices, limits |
+| [docs/remote.md](docs/remote.md) | PNP Remote, for people who can't meet: the computational mode, its three worlds, identities, bundles and packages |
 | [docs/research.md](docs/research.md) | Every paper and standard pnp relies on, and exactly what was taken from each |
 | [docs/code-cylinder.md](docs/code-cylinder.md) | Setting up an encrypted key drive (an external hard disk) to carry with you, and why pnp relies on physical security |
-| [docs/format.md](docs/format.md) | The file formats (containers, ranges and keys, format 002, key shares, keys locked with a passphrase), and how to decrypt without pnp |
+| [docs/format.md](docs/format.md) | The file formats (containers, ranges and keys, format 002, key shares, keys locked with a passphrase, PNP Remote's files), and how to decrypt without pnp |
 | [docs/threat-model.md](docs/threat-model.md) | Who pnp defends against, who it can't, and every assumption the guarantee rests on |
 | [docs/recovery.md](docs/recovery.md) | What an interrupted run can leave behind, and how to recover |
 | [docs/reproducible.md](docs/reproducible.md) | Rebuilding a published package bit for bit, and checking the signed checksums |

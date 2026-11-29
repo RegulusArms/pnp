@@ -8,7 +8,7 @@ PNP="$(realpath "$1")"
 OUT="$(realpath -m "$2")"
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
-mkdir -p "$OUT"/{header,keys,passfile,verify,group,kill,courier}
+mkdir -p "$OUT"/{header,keys,passfile,verify,group,kill,courier,remote}
 head -c $((4 << 20)) /dev/urandom >"$W/rng"
 export PNP_TEST_HWRNG="$W/rng" PNP_TEST_NO_RDSEED=1 PNP_TEST_VM=
 printf 'pw\n' >"$W/pass"
@@ -90,6 +90,20 @@ printf 'PNPKL001' >"$OUT/kill/short"
 end=$(od -An -t u8 -j 40 -N 8 "$W/p/self.1" | tr -d ' ')
 if (( end < 65536 )); then head -c "$end" "$W/p/self.1" >"$OUT/courier/self"; fi
 head -c 64 "$W/p/courier.1" >"$OUT/courier/empty"
+
+# remote: the first byte picks the reader (0 identity, 1 bundle, 2 private bundle, 3 package), the rest is the file.
+# Real identities (plain and locked); bundle, private bundle and package headers made by hand (the real files are a
+# megabyte or more, past fuzz-run's -max_len)
+mkdir -p "$W/r" && (cd "$W/r" && XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-identity Seed >/dev/null &&
+    XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-identity Locked "${P8[@]}" >/dev/null)
+for f in Seed.pnp-id Seed.pnp-id.pub Locked.pnp-id; do
+    { printf '\x00'; cat "$W/r/$f"; } >"$OUT/remote/id-$f"
+done
+{ printf '\x00'; head -c 100 "$W/r/Seed.pnp-id.pub"; } >"$OUT/remote/id-short"
+{ printf '\x01PNPRB001'; head -c 192 /dev/zero; } >"$OUT/remote/bundle-header"
+{ printf '\x02PNPRS001'; head -c 16 /dev/urandom; printf '\x01\x00\x00\x00'; head -c 36 /dev/zero; printf '\x00'; } \
+    >"$OUT/remote/bkey-header"
+{ printf '\x03PNPRC001'; head -c 23500 /dev/zero | head -c 4000; } >"$OUT/remote/package-start"
 
 # inputs the fuzzers once crashed on, kept so they're replayed on every run (tests/fuzz/regress/<harness>-<what>)
 for f in "$HERE"/regress/*; do
