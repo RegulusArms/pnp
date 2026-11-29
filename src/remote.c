@@ -226,7 +226,8 @@ int rm_id_read(struct rm_id *id, const char *path, rm_unlock_fn unlock, char *er
     }
     const uint8_t *m = buf + off;
     id->created = (int32_t)get32(m);
-    if (m[4] == 0 || m[4] > RM_LABEL_MAX) {
+    /* a NUL inside the name would make the name shown (and matched) shorter than the one stored, even empty */
+    if (m[4] == 0 || m[4] > RM_LABEL_MAX || memchr(m + 5, 0, m[4])) {
         snprintf(err, errlen, "%s: damaged identity (name length)", path);
         explicit_bzero(buf, sizeof buf);
         return -1;
@@ -429,7 +430,7 @@ int rm_bundle_read(const char *path, struct rm_bundle *b, char *err, size_t errl
     b->count = get32(hdr + 32);
     memcpy(b->owner_pk, hdr + 36, PNP_SLH_PK);
     if (b->count < 1 || b->count > RM_MAX_KEYS || hdr[100] == 0 || hdr[100] > RM_LABEL_MAX ||
-        (uint64_t)st.st_size != bundle_size(b->count)) {
+        memchr(hdr + 101, 0, hdr[100]) || (uint64_t)st.st_size != bundle_size(b->count)) {
         snprintf(err, errlen, "%s: a damaged or incomplete bundle", path);
         goto out;
     }

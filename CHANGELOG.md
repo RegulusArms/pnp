@@ -2,6 +2,11 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.1
+
+- PNP Remote: an identity or key bundle whose name contains a zero byte is now refused as damaged. Before, such a
+  file could show up with an empty or shortened name (found by fuzzing).
+
 ## 0.1.1-alpha.0
 
 - **PNP Remote, for people who can't meet** (docs/remote.md): a separate, explicitly weaker mode, **computationally

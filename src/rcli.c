@@ -667,7 +667,7 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
     struct rm_pkg p;
     struct rm_bkey k;
     struct rm_id sender;
-    uint8_t key[32];
+    uint8_t key[32] = {0}; /* filled by pnp_protect_open when the bundle is locked */
     int ret = 1;
     char *bkey = NULL, *out = NULL;
     pnp_remote_warning();
