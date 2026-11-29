@@ -5,7 +5,11 @@ guarantee rests on" is the short version; this is the long one.
 
 ## What pnp promises
 
-For a file encrypted with an honest copy of pnp on a trustworthy computer:
+pnp holds two suites. The promises below are PNP Native's, the suite for a world where P = NP. PNP Remote, the suite
+for a world where computational security is degrading over time, promises less and only computationally: see
+[8. PNP Remote](#8-pnp-remote-docsremotemd-computational-only).
+
+For a file encrypted with an honest copy of pnp (PNP Native) on a trustworthy computer:
 
 1. **Secrecy.** Without the key, the ciphertext tells an attacker nothing about the file except its size bucket (a
    power of two, at least 1 MiB, or the `--size` chosen; with `--format 2`, its exact length), however much
@@ -21,7 +25,7 @@ For a file encrypted with an honest copy of pnp on a trustworthy computer:
    objective until real power-loss testing is done (TODO.md). ([recovery.md](recovery.md).)
 
 Secrecy and integrity are *information-theoretic*: they don't depend on any problem being hard to compute. That's
-the point of pnp. Everything below is about what they rest on.
+the point of PNP Native. Everything below is about what they rest on.
 
 ## Who pnp defends against
 
@@ -32,6 +36,7 @@ the point of pnp. Everything below is about what they rest on.
 | Someone with a stolen key file, under `--protect` | The key file, no passphrase | Each passphrase guess costs about 1 GiB of memory and seconds (Balloon and Argon2id). **Computationally secure only**: this slows them, it doesn't stop a state-level attacker, and it isn't part of the P = NP claim. |
 | A state, with a practical P = NP algorithm, holding a stolen locked key and its ciphertext | Both files, no passphrase | **Nothing in `--protect` or LUKS stops them for long.** They search the 256-bit ChaCha20 (or AES) key directly; a guess is checked with one cipher block against known bytes of the file, with no memory-hard hashing in it. The time depends only on how good the algorithm is ([chart](https://pnp.regulusarms.com/p-np.html)). Physical custody and shares are what keep them out. |
 | Someone who finds or steals your key drive, locked | The drive, encrypted with LUKS as [code-cylinder.md](code-cylinder.md) sets it up, no passphrase | They must copy the whole drive and guess the passphrase at about 1 GiB and seconds per guess (Argon2id). **Computationally secure only**, like `--protect`: it makes stolen keys expensive, not safe, and isn't part of the P = NP claim. Unlocked, it protects nothing. |
+| Someone who can make you hand over "the key" | The container, and you | Hidden files and decoy keys ([hidden.md](hidden.md)): every key opens one range of the container and says nothing about the rest, and a decoy key is distributed exactly like a real one. They can't prove there's another key; they can still disbelieve you. Deniability, not immunity. Revealed keys that overlap, or a decoy kept beside the real key of its bytes, give it away. |
 | Someone with some but not all shares (`--shares N`) | Up to N-1 shares | Any N-1 shares are uniformly random whatever the pad is: they reveal nothing, information-theoretically. |
 | A future attacker with a P = NP algorithm | Old ciphertexts, recorded today | Same as the first row: a one-time pad isn't a computational problem to solve. |
 | A bug in pnp, exploited through a crafted file | A ciphertext, key, passphrase file or file name you open | Parsers are fuzzed and statically analysed in CI; once its files are open, pnp's sandbox stops it from reaching the network, running programs or touching other files (src/sandbox.c). Defence in depth, not a promise. |
@@ -54,9 +59,10 @@ These aren't bugs: no file encryption program can stop them, and pnp doesn't pre
   power analysis, electromagnetic emanations, cold-boot attacks on RAM. See [constant-time.md](constant-time.md)
   for what is covered.
 - **Traffic analysis, beyond the size bucket.** A container's size tells which power-of-two bucket the file falls
-  in (at least 1 MiB); `--size` with the same size for every file hides even that. When, how often and to whom
-  containers are sent isn't hidden. With `--format 2`, the ciphertext is exactly as long as the file (plus 40
-  bytes).
+  in (at least 1 MiB); `--size` with the same size for every file hides even that. Hidden files don't change it.
+  When, how often and to whom containers are sent isn't hidden. With `--format 2`, the ciphertext is exactly as
+  long as the file (plus 40 bytes). A group message is as long as its content plus its frame, unless it's sent with
+  `--pad` (a size bucket, or a fixed size, at the cost of pool pad).
 - **A forged pnp package, if P = NP.** The apt repository's RSA signature, HTTPS and git's hashes are only
   computationally secure. The README's "Disclaimer: if P = NP, build from source" says how to avoid trusting
   them. [reproducible.md](reproducible.md) says how to check a published package against your own build.
@@ -126,7 +132,8 @@ signatures add three assumptions of their own:
   using it, but a group folder restored from a backup would bring used ones back.
 
 Validity windows rely on honest members' clocks (each checks messages against its own clock), not on cryptography.
-Who talks to whom is hidden from outsiders, but file sizes and timing aren't.
+Who talks to whom is hidden from outsiders, but timing isn't, and neither are file sizes unless messages are sent
+with `--pad`.
 
 ### 8. PNP Remote (docs/remote.md): computational only
 
@@ -156,6 +163,7 @@ harvest now, decrypt later. On top of that it assumes:
 |---|---|---|
 | Hardware sources, health tests, fail closed | src/rng.c | tests/test_health.c, run.sh |
 | One-time pad, key and share files | src/main.c | tests/xorcheck.c (independent) |
+| Hidden files, placement, decoy keys | src/main.c | tests/hidden.sh (xorcheck on every key, placement statistics) |
 | One-time MAC | src/mac.c | tests/test_mac.c, xorcheck.c, constant-time check in run.sh |
 | Header parsing (CLI and interactive mode) | src/format.c | tests/fuzz/fuzz_header.c, fuzz_verify.c |
 | Atomic writes, crash safety | src/fileio.c | crash tests in run.sh (PNP_TEST_CRASH_AT) |

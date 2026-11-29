@@ -86,6 +86,14 @@ printf 'x' >"$W/s" && "$PNP" --sign "$W/s" --groups "$W/g/m1" -q -o "$OUT/group/
 (cd "$W" && "$PNP" --kill group --groups "$W/g/m1" -q -o "$OUT/kill/group" 2>/dev/null) || true
 (cd "$W" && "$PNP" --leave --groups "$W/p/m1" -q -o "$OUT/kill/pair-end" 2>/dev/null) || true
 printf 'PNPKL001' >"$OUT/kill/short"
+# message frames (fuzz_kill reads them too): signed messages kept as evidence, padded and not
+PNP_TEST_SETUP_OPTS=slots=2,nloc=4,bytes=65536 "$PNP" --test-setup group:3 "$W/gm" 2>/dev/null
+printf 'a message' >"$W/msg"
+for pad in "" --pad; do
+    "$PNP" --send "$W/msg" --to bob --sign $pad --groups "$W/gm/m1" -q -f -o "$W/msg.pnp" 2>/dev/null &&
+        "$PNP" --receive "$W/msg.pnp" -o "$W/got" --groups "$W/gm/m2" -f >/dev/null 2>&1 &&
+        cp "$W/got.pnp-signed" "$OUT/kill/frame${pad#--}" || true
+done
 # couriers: a small store with a few records (the self stick of a pair, cut to its records' end)
 end=$(od -An -t u8 -j 40 -N 8 "$W/p/self.1" | tr -d ' ')
 if (( end < 65536 )); then head -c "$end" "$W/p/self.1" >"$OUT/courier/self"; fi

@@ -88,6 +88,8 @@ static const int work_calls[] = {
     __NR_newfstatat, __NR_statx, __NR_fcntl, __NR_fsync, __NR_fdatasync,
     /* saving: the part files take their real names (fileio.c), old ones go aside and come back on failure */
     __NR_renameat2, __NR_linkat, __NR_unlinkat,
+    /* a decoy key takes its container's times (futimens on its own open part file) */
+    __NR_utimensat,
 #ifdef __NR_renameat /* not on aarch64 */
     __NR_renameat,
 #endif

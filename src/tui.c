@@ -313,7 +313,7 @@ enum { H_NONE, H_CT, H_KEY, H_SHARE };
 enum { R_NONE, R_PKG, R_ID_PUB, R_ID_PRIV, R_BUNDLE, R_BKEY, R_RSIG, R_RTEXT, R_IDTEXT, R_DROP, R_DKEY };
 
 struct hdr {
-    int kind, prot, num, count;
+    int kind, prot, num, count, version;
     uint8_t id[ID_LEN];
     int rkind;
 };
@@ -354,6 +354,7 @@ static void peek(const char *path, struct hdr *h)
         return;
     h->kind = ph.kind == PNP_H_CT ? H_CT : ph.kind == PNP_H_KEY ? H_KEY : H_SHARE;
     h->prot = ph.prot;
+    h->version = ph.version;
     h->num = ph.num;
     h->count = ph.count;
     memcpy(h->id, ph.id, ID_LEN);
@@ -616,40 +617,104 @@ static void scan_keys(void)
     index_dir(".");
 }
 
+/* one way to decrypt a ciphertext: a whole key, or a set of shares */
 struct match {
     int whole;              /* the whole key (an index into keys), or -1 */
     int count, found;       /* shares: how many there are, and how many were found */
     int share[MAX_SHARES + 1]; /* by share number: an index into keys, or -1 */
     int prot;               /* a passphrase will be needed */
+    char stem[256];         /* shares: their file name without the share number */
 };
 
-static void find_key(const uint8_t id[ID_LEN], struct match *m)
+static int match_ok(const struct match *m) { return m->whole >= 0 || (m->count && m->found == m->count); }
+
+/* a share's file name without its folder and its number: NAME.key.2 -> NAME.key */
+static void share_stem(const char *path, char *out, size_t len)
 {
-    m->whole = -1;
-    m->count = m->found = m->prot = 0;
-    for (int i = 0; i <= MAX_SHARES; i++)
-        m->share[i] = -1;
-    for (int i = 0; i < nkeys; i++) {
-        const struct hdr *h = &keys[i].h;
-        if (memcmp(h->id, id, ID_LEN) != 0)
-            continue;
-        if (h->kind == H_KEY && m->whole < 0) {
-            m->whole = i;
-        } else if (h->kind == H_SHARE && m->share[h->num] < 0 && (!m->count || m->count == h->count)) {
-            m->count = h->count;
-            m->share[h->num] = i;
-            m->found++;
-        }
-    }
-    if (m->whole >= 0)
-        m->prot = keys[m->whole].h.prot;
-    else
-        for (int s = 1; s <= m->count; s++)
-            if (m->share[s] >= 0 && keys[m->share[s]].h.prot)
-                m->prot = 1;
+    const char *b = strrchr(path, '/');
+    b = b ? b + 1 : path;
+    size_t n = strlen(b) < len ? strlen(b) : len - 1;
+    memcpy(out, b, n);
+    out[n] = 0;
+    char *dot = strrchr(out, '.');
+    if (dot && dot[1] && strspn(dot + 1, "0123456789") == strlen(dot + 1))
+        *dot = 0;
 }
 
-static int match_ok(const struct match *m) { return m->whole >= 0 || (m->count && m->found == m->count); }
+/* Every way to decrypt the ciphertext with this ID from the keys found, complete ones first (drives before the
+ * current folder, as scan_keys found them). One container can have several keys: its file's, hidden files' and
+ * decoys (docs/hidden.md), all with its ID. Shares of different keys can't be told apart by their headers, so
+ * shares are grouped by name (NAME.1, NAME.2... on any drive). Returns how many, at most max. */
+#define MAX_CAND 8
+static int find_keys(const uint8_t id[ID_LEN], struct match *c, int max)
+{
+    int n = 0;
+    for (int i = 0; i < nkeys; i++) {
+        const struct hdr *h = &keys[i].h;
+        char stem[256];
+        int j = -1;
+        if (memcmp(h->id, id, ID_LEN) != 0)
+            continue;
+        if (h->kind == H_SHARE) {
+            share_stem(keys[i].path, stem, sizeof stem);
+            for (int q = 0; q < n && j < 0; q++)
+                if (c[q].whole < 0 && c[q].count == h->count && c[q].share[h->num] < 0 && !strcmp(c[q].stem, stem))
+                    j = q;
+        }
+        if (j < 0) {
+            if (n == max)
+                continue;
+            j = n++;
+            c[j].whole = -1;
+            c[j].count = c[j].found = c[j].prot = 0;
+            c[j].stem[0] = 0;
+            for (int s = 0; s <= MAX_SHARES; s++)
+                c[j].share[s] = -1;
+        }
+        c[j].prot |= h->prot;
+        if (h->kind == H_KEY) {
+            c[j].whole = i;
+        } else {
+            snprintf(c[j].stem, sizeof c[j].stem, "%s", stem);
+            c[j].count = h->count;
+            c[j].share[h->num] = i;
+            c[j].found++;
+        }
+    }
+    for (int i = 1; i < n; i++) /* complete ones first, otherwise in the order found (a stable insertion sort) */
+        for (int j = i; j > 0 && match_ok(&c[j]) && !match_ok(&c[j - 1]); j--) {
+            struct match t = c[j];
+            c[j] = c[j - 1], c[j - 1] = t;
+        }
+    return n;
+}
+
+/* how many complete ways there are (they come first) */
+static int count_ok(const struct match *c, int n)
+{
+    int k = 0;
+    while (k < n && match_ok(&c[k]))
+        k++;
+    return k;
+}
+
+/* the way the browser and the decrypt screen use: the choice-th complete one (or the first found) */
+static int find_key_n(const uint8_t id[ID_LEN], struct match *m, int choice)
+{
+    struct match c[MAX_CAND];
+    int n = find_keys(id, c, MAX_CAND), ok = count_ok(c, n);
+    if (!n) {
+        memset(m, 0, sizeof *m);
+        m->whole = -1;
+        for (int s = 0; s <= MAX_SHARES; s++)
+            m->share[s] = -1;
+        return 0;
+    }
+    *m = c[ok && choice < ok ? choice : 0];
+    return ok;
+}
+
+static void find_key(const uint8_t id[ID_LEN], struct match *m) { find_key_n(id, m, 0); }
 
 /* the key files a match decrypts with, for pnp_decrypt; returns how many */
 static int match_paths(const struct match *m, char **out)
@@ -670,6 +735,7 @@ static int match_paths(const struct match *m, char **out)
 struct entry {
     char name[256];
     int dir, sel;
+    int keych; /* a ciphertext with several keys found: which one decrypting uses (find_key_n) */
     off_t size;
     struct hdr h;
 };
@@ -842,15 +908,18 @@ static void detail(const struct entry *e)
         endl(), endl();
     } else if (e->h.kind == H_CT) {
         struct match m;
-        char out[300];
-        find_key(e->h.id, &m);
+        char out[300], more[64] = "";
+        int nok = find_key_n(e->h.id, &m, 0);
         out_name(e->name, out, sizeof out);
-        cellf(NULL, -1, "Encrypted. Enter: decrypt to %s", out);
+        cellf(NULL, -1, "Encrypted. Enter: decrypt to %s%s", out, e->h.version == 3 ? "  (d: make a decoy key)" : "");
         endl();
+        if (nok > 1)
+            snprintf(more, sizeof more, "  (+%d more: choose on the decrypt screen)", nok - 1);
         if (m.whole >= 0) {
-            cellf(c_green(), -1, "Key: %s%s", keys[m.whole].path, m.prot ? "  (locked: passphrase needed)" : "");
+            cellf(c_green(), -1, "Key: %s%s%s", keys[m.whole].path, m.prot ? "  (locked: passphrase needed)" : "", more);
         } else if (m.count && m.found == m.count) {
-            cellf(c_green(), -1, "Key: all %d shares found%s", m.count, m.prot ? "  (locked: passphrase needed)" : "");
+            cellf(c_green(), -1, "Key: all %d shares found%s%s", m.count, m.prot ? "  (locked: passphrase needed)" : "",
+                  more);
         } else if (m.count) {
             cellf(c_red(), -1, "Key: only %d of %d shares found: plug in the drive with the rest, then r", m.found,
                   m.count);
@@ -982,8 +1051,8 @@ static void draw_browser(void)
     else if (nsel)
         cellf(S_BOLD, -1, "%d selected: Enter to continue, Esc to clear", nsel);
     endl();
-    cell(S_DIM, "Space select  Enter go  Bksp up  c code cylinder  s seal/sign/send  p pairs & groups  R remote  r rescan  q quit",
-         -1);
+    cell(S_DIM, "Space select  Enter go  Bksp up  c code cylinder  s seal/sign/send  p pairs & groups  R remote  "
+                "d decoy  r rescan  q quit", -1);
     end_screen();
 }
 
@@ -1152,8 +1221,100 @@ static struct {
 #define WORDS_MIN 5
 #define WORDS_MAX 20
 
-enum { R_KEYDEST, R_SHARES, R_SHAREDEST, R_LOCK, R_PASS, R_WORDS, R_MEM, R_FORMAT, R_SIZE, R_KEYFORM, R_FORCE, R_GO,
-       R_BACK };
+enum { R_KEYDEST, R_SHARES, R_SHAREDEST, R_LOCK, R_PASS, R_WORDS, R_MEM, R_FORMAT, R_SIZE, R_KEYFORM, R_HIDE, R_HIDDEN,
+       R_INNOCENT, R_PLACE, R_CHECK, R_KEYCH, R_OUT, R_FORCE, R_GO, R_BACK };
+
+/* --hide on the encrypt screen (one file at a time): the hidden files and where each one's key goes */
+static struct {
+    int n;
+    char path[MAX_HIDE][256];
+    char key[MAX_HIDE][PATH_MAX];
+} hid;
+
+/* --decoy: the encrypt screen in decoy mode (d on a container), making a key for dc.ct instead of encrypting */
+static struct {
+    int on;
+    char ct[256], innocent[256];
+    int at_set;
+    uint64_t at;
+    int ncand;                    /* the container's whole, unlocked keys found: to check the decoy against */
+    char cand[MAX_CAND][PATH_MAX];
+    int check[MAX_CAND];
+} dc;
+
+static int menu(const char *title, const char *intro, const char *const *items, int n);
+static int menu_at(const char *title, const char *intro, const char *const *items, int n, int *pos_io);
+
+/* a plain file in this folder, chosen from a menu (not one of the names in skip): malloc'd, or NULL */
+static char *pick_plain(const char *title, const char *intro, const char *const *skip, int nskip)
+{
+    const char *items[64];
+    int n = 0;
+    for (int i = 0; i < nents && n < 64; i++) {
+        int skipped = !is_plain(&ents[i]);
+        for (int k = 0; k < nskip && !skipped; k++)
+            skipped = !strcmp(ents[i].name, skip[k]);
+        if (!skipped)
+            items[n++] = ents[i].name;
+    }
+    if (!n) {
+        set_status(c_yellow(), "No other file in this folder to choose");
+        return NULL;
+    }
+    int c = menu(title, intro, items, n);
+    return c < 0 ? NULL : strdup(items[c]);
+}
+
+/* adds a hidden file for cover: the file, the drive its key goes to, and the key's name there */
+static void add_hidden(const char *cover)
+{
+    if (hid.n == MAX_HIDE) {
+        set_status(c_yellow(), "At most %d hidden files in one container", MAX_HIDE);
+        return;
+    }
+    if (ndest < 2) {
+        set_status(c_yellow(), "A hidden file's key goes to a drive or folder of its own: plug one in, or add a folder "
+                               "with c first");
+        return;
+    }
+    const char *skip[MAX_HIDE + 1] = {cover};
+    for (int i = 0; i < hid.n; i++)
+        skip[1 + i] = hid.path[i];
+    char *f = pick_plain("Hide which file?", "It goes into the same container, at its own random place, with its own "
+                         "key", skip, 1 + hid.n);
+    if (!f)
+        return;
+    const char *items[MAX_DEST] = {0};
+    char labels[MAX_DEST][PATH_MAX + 64];
+    for (int i = 1; i < ndest; i++)
+        items[i - 1] = dest_label(i, labels[i - 1], sizeof labels[i - 1]);
+    int d = cyl == 1 && ndest > 2 ? 1 : 0; /* not the code cylinder, where the file's own key goes */
+    d = menu_at("Its key goes to", "Keep hidden keys apart from the file's own key (a second, more secret cylinder)",
+                items, ndest - 1, &d);
+    char name[256];
+    snprintf(name, sizeof name, "%s.key", f);
+    if (d >= 0 && input_line_t("The hidden key's name", "File name for the key on that drive:",
+                               "Nothing in the key says what it opens: the name is all you'll have. Enter to use it, "
+                               "Esc to cancel.", name, sizeof name) &&
+        !strchr(name, '/')) {
+        snprintf(hid.path[hid.n], sizeof hid.path[hid.n], "%s", f);
+        snprintf(hid.key[hid.n], sizeof hid.key[hid.n], "%s/%s", dest[d + 1].path, name);
+        hid.n++;
+    }
+    free(f);
+}
+
+/* the decoy's checks: the container's whole, unlocked keys found here and on the drives */
+static void decoy_candidates(const uint8_t id[ID_LEN])
+{
+    dc.ncand = 0;
+    for (int i = 0; i < nkeys && dc.ncand < MAX_CAND; i++) {
+        if (keys[i].h.kind != H_KEY || keys[i].h.prot || memcmp(keys[i].h.id, id, ID_LEN) != 0)
+            continue;
+        snprintf(dc.cand[dc.ncand], sizeof dc.cand[dc.ncand], "%s", keys[i].path);
+        dc.check[dc.ncand++] = 0;
+    }
+}
 
 static int run_encrypt(int nsel);
 
@@ -1163,18 +1324,46 @@ static void encrypt_screen(int nsel)
     for (int i = 0; i < MAX_SHARES; i++)
         if (ep.share_dest[i] >= ndest)
             ep.share_dest[i] = 0;
+    hid.n = 0; /* hidden files are chosen afresh each time */
     for (;;) {
         int nfiles = 0, conflicts = 0;
-        for (int i = 0; i < nents; i++) {
+        const char *cover = NULL;
+        for (int i = 0; i < nents && !dc.on; i++) {
             if (!is_selected(&ents[i], nsel, i))
                 continue;
             nfiles++;
+            cover = ents[i].name;
             char p[PATH_MAX];
             snprintf(p, sizeof p, "%s.pnp", ents[i].name);
             conflicts += access(p, F_OK) == 0;
         }
+        if (nfiles != 1 || ep.fmt2)
+            hid.n = 0;
+        if (dc.on) { /* the decoy key's names: as a key for the container, in the folder chosen */
+            nfiles = 1;
+            for (int s = 0; s < (ep.shares ? ep.shares : 1); s++) {
+                int d = ep.shares ? ep.share_dest[s] : kd;
+                char p[PATH_MAX + 300], num[16] = "";
+                if (ep.shares)
+                    snprintf(num, sizeof num, ".%d", s + 1);
+                snprintf(p, sizeof p, "%s/%s.key%s", d ? dest[d].path : ".", dc.ct, num);
+                conflicts += access(p, F_OK) == 0;
+            }
+        }
+        for (int h = 0; h < hid.n; h++)
+            for (int s = 0; s < (ep.shares ? ep.shares : 1); s++) {
+                char p[PATH_MAX + 16];
+                snprintf(p, sizeof p, ep.shares ? "%s.%d" : "%s", hid.key[h], s + 1);
+                conflicts += access(p, F_OK) == 0;
+            }
         /* the rows: what can be changed, then the buttons */
-        int rt[12 + MAX_SHARES], ri[12 + MAX_SHARES], nr = 0;
+        int rt[16 + MAX_SHARES + MAX_HIDE + MAX_CAND], ri[16 + MAX_SHARES + MAX_HIDE + MAX_CAND], nr = 0;
+        if (dc.on) {
+            rt[nr] = R_INNOCENT, ri[nr++] = 0;
+            rt[nr] = R_PLACE, ri[nr++] = 0;
+            for (int c = 0; c < dc.ncand; c++)
+                rt[nr] = R_CHECK, ri[nr++] = c;
+        }
         if (!ep.shares)
             rt[nr] = R_KEYDEST, ri[nr++] = 0;
         rt[nr] = R_SHARES, ri[nr++] = 0;
@@ -1187,10 +1376,17 @@ static void encrypt_screen(int nsel)
                 rt[nr] = R_WORDS, ri[nr++] = 0;
             rt[nr] = R_MEM, ri[nr++] = 0;
         }
-        rt[nr] = R_FORMAT, ri[nr++] = 0;
-        if (!ep.fmt2) {
-            rt[nr] = R_SIZE, ri[nr++] = 0;
+        if (!dc.on)
+            rt[nr] = R_FORMAT, ri[nr++] = 0;
+        if (!ep.fmt2 || dc.on) {
+            if (!dc.on)
+                rt[nr] = R_SIZE, ri[nr++] = 0;
             rt[nr] = R_KEYFORM, ri[nr++] = 0;
+        }
+        if (nfiles == 1 && !ep.fmt2 && !dc.on) {
+            rt[nr] = R_HIDE, ri[nr++] = 0;
+            for (int h = 0; h < hid.n; h++)
+                rt[nr] = R_HIDDEN, ri[nr++] = h;
         }
         if (conflicts || ep.force)
             rt[nr] = R_FORCE, ri[nr++] = 0;
@@ -1205,7 +1401,10 @@ static void encrypt_screen(int nsel)
 
         long avail = pnp_mem_available_mib();
         char title[64], b[PATH_MAX + 64];
-        snprintf(title, sizeof title, "Encrypt %d file%s", nfiles, nfiles == 1 ? "" : "s");
+        if (dc.on)
+            snprintf(title, sizeof title, "Decoy key for %.40s", dc.ct);
+        else
+            snprintf(title, sizeof title, "Encrypt %d file%s", nfiles, nfiles == 1 ? "" : "s");
         begin_screen();
         header(title);
         rule();
@@ -1266,8 +1465,36 @@ static void encrypt_screen(int nsel)
                     cellf(rev, -1, "< %llu MiB >", (unsigned long long)(SIZES[ep.size] >> 20));
                 break;
             case R_KEYFORM:
-                cell(NULL, "    Key form          ", 22);
+                cell(NULL, dc.on ? "  Key form            " : "    Key form          ", 22);
                 cell(rev, ep.padded ? "< padded: as long as the container >" : "< short: as long as the file >", -1);
+                break;
+            case R_HIDE:
+                cell(NULL, "  Hidden files        ", 22);
+                if (hid.n)
+                    cellf(rev, -1, "< %d: Enter adds another >", hid.n);
+                else
+                    cell(rev, "< none: Enter hides another file in the same container >", -1);
+                break;
+            case R_HIDDEN:
+                cell(NULL, "    Hidden            ", 22);
+                cellf(rev, cols - col - 22, "%s -> key %s", hid.path[ri[r]], hid.key[ri[r]]);
+                cell(S_DIM, "  (Enter: remove)", -1);
+                break;
+            case R_INNOCENT:
+                cell(NULL, "  Opens to            ", 22);
+                cellf(rev, -1, "< %s >", dc.innocent);
+                break;
+            case R_PLACE:
+                cell(NULL, "  Where               ", 22);
+                if (dc.at_set)
+                    cellf(rev, -1, "< at offset %llu (Enter: change) >", (unsigned long long)dc.at);
+                else
+                    cell(rev, "< anywhere: a random place, like a real file's >", -1);
+                break;
+            case R_CHECK:
+                cell(NULL, "  Already shown?      ", 22);
+                cellf(rev, 10, "< %s >", dc.check[ri[r]] ? "yes" : "no");
+                cellp(NULL, dc.cand[ri[r]], -1);
                 break;
             case R_FORCE:
                 cell(NULL, "  Replace existing    ", 22);
@@ -1275,7 +1502,8 @@ static void encrypt_screen(int nsel)
                 break;
             case R_GO:
                 endl();
-                cell(rev ? S_REV S_BOLD : S_BOLD, "  [ Encrypt ]  ", 15);
+                cell(rev ? S_REV S_BOLD : S_BOLD, dc.on ? "  [ Make the decoy key ]  " : "  [ Encrypt ]  ",
+                     dc.on ? 26 : 15);
                 break;
             case R_BACK:
                 cell(rev, "  [ Back ]  ", 12);
@@ -1291,13 +1519,19 @@ static void encrypt_screen(int nsel)
         for (int s = 1; s < ep.shares; s++)
             same += ep.share_dest[s] == ep.share_dest[0];
         for (int i = 0; i < nents && row < rows - 4; i++) {
-            if (!is_selected(&ents[i], nsel, i))
+            if (dc.on ? i > 0 : !is_selected(&ents[i], nsel, i))
                 continue;
             char p[PATH_MAX];
             snprintf(p, sizeof p, "%s.pnp", ents[i].name);
-            int ex = access(p, F_OK) == 0 && !ep.force;
-            cellf(ex ? c_red() : NULL, -1, "  %s%s", p, ex ? "   (exists: won't be replaced)" : "   (here)");
-            endl();
+            if (dc.on) { /* a decoy writes only its key (or shares), named as a key for the container */
+                snprintf(p, sizeof p, "%s", dc.ct);
+                cellf(NULL, -1, "  a key for %s that opens part of it to %s:", dc.ct, dc.innocent);
+                endl();
+            } else {
+                int ex = access(p, F_OK) == 0 && !ep.force;
+                cellf(ex ? c_red() : NULL, -1, "  %s%s", p, ex ? "   (exists: won't be replaced)" : "   (here)");
+                endl();
+            }
             for (int s = 0; s < (ep.shares ? ep.shares : 1) && row < rows - 4; s++) {
                 int d = ep.shares ? ep.share_dest[s] : kd;
                 char num[16] = "";
@@ -1307,7 +1541,7 @@ static void encrypt_screen(int nsel)
                     snprintf(b, sizeof b, "%s/%s.key%s", dest[d].path, p, num);
                 else
                     snprintf(b, sizeof b, "%s.key%s", p, num);
-                ex = access(b, F_OK) == 0 && !ep.force;
+                int ex = access(b, F_OK) == 0 && !ep.force;
                 const char *note = ex ? "   (exists: won't be replaced)" : d ? "" : "   (beside the .pnp file)";
                 const char *st = ex ? c_red() : d ? c_green() : c_yellow();
                 cell(NULL, "    ", 4);
@@ -1315,10 +1549,26 @@ static void encrypt_screen(int nsel)
                 cell(st, note, -1);
                 endl();
             }
+            for (int h = 0; h < hid.n && row < rows - 4; h++) {
+                cellf(NULL, -1, "  hidden %s, its key:", hid.path[h]);
+                endl();
+                for (int s = 0; s < (ep.shares ? ep.shares : 1) && row < rows - 4; s++) {
+                    snprintf(b, sizeof b, ep.shares ? "%s.%d" : "%s", hid.key[h], s + 1);
+                    int ex = access(b, F_OK) == 0 && !ep.force;
+                    cell(NULL, "    ", 4);
+                    cellp(ex ? c_red() : c_green(), b, cols - 34);
+                    cell(ex ? c_red() : NULL, ex ? "   (exists: won't be replaced)" : "", -1);
+                    endl();
+                }
+            }
         }
         while (row < rows - 2)
             endl();
-        if ((!ep.shares && kd == 0) || (ep.shares && same == ep.shares - 1 && ep.share_dest[0] == 0))
+        if (dc.on)
+            cell(c_yellow(), "Never keep a decoy with the real key of the bytes it covers (docs/hidden.md).", -1);
+        else if (hid.n)
+            cell(c_yellow(), "Keep the hidden keys apart from the file's own key.", -1);
+        else if ((!ep.shares && kd == 0) || (ep.shares && same == ep.shares - 1 && ep.share_dest[0] == 0))
             cell(c_yellow(), "The key stays beside the .pnp file: move it to your code cylinder afterwards.", -1);
         else if (ep.shares && same == ep.shares - 1)
             cell(c_yellow(), "Every share goes to the same place: put each on a different drive to gain anything.", -1);
@@ -1345,6 +1595,20 @@ static void encrypt_screen(int nsel)
                 if (run_encrypt(nsel) < 0)
                     return;
                 return;
+            }
+            if (rt[sel] == R_HIDE) {
+                add_hidden(cover);
+                keep = R_HIDE;
+                continue;
+            }
+            if (rt[sel] == R_HIDDEN) {
+                for (int h = ri[sel]; h + 1 < hid.n; h++) {
+                    memcpy(hid.path[h], hid.path[h + 1], sizeof hid.path[h]);
+                    memcpy(hid.key[h], hid.key[h + 1], sizeof hid.key[h]);
+                }
+                hid.n--;
+                keep = R_HIDE;
+                continue;
             }
             dir = 1;
         }
@@ -1382,6 +1646,33 @@ static void encrypt_screen(int nsel)
             case R_SIZE: ep.size = (ep.size + dir + NSIZES) % NSIZES; break;
             case R_KEYFORM: ep.padded = !ep.padded; break;
             case R_FORCE: ep.force = !ep.force; break;
+            case R_HIDE: add_hidden(cover); break;
+            case R_INNOCENT: {
+                const char *skip[1] = {dc.ct};
+                char *f = pick_plain("Opens to which file?", "An innocent file, as long as the part of the container "
+                                     "the decoy explains", skip, 1);
+                if (f)
+                    snprintf(dc.innocent, sizeof dc.innocent, "%s", f);
+                free(f);
+                break;
+            }
+            case R_PLACE: {
+                char num[32] = "";
+                if (dc.at_set && dir > 0)
+                    snprintf(num, sizeof num, "%llu", (unsigned long long)dc.at);
+                if (dc.at_set && dir < 0) {
+                    dc.at_set = 0;
+                } else if (input_line_t("Where the decoy goes", "Offset in the container (bytes):",
+                                        "pnp --verify -k KEY shows where a key's range is. Enter to use it, Esc for "
+                                        "anywhere.", num, sizeof num) &&
+                           strspn(num, "0123456789") == strlen(num)) {
+                    dc.at = strtoull(num, NULL, 10), dc.at_set = 1;
+                } else {
+                    dc.at_set = 0;
+                }
+                break;
+            }
+            case R_CHECK: dc.check[ri[sel]] = !dc.check[ri[sel]]; break;
             }
         }
     }
@@ -1417,7 +1708,31 @@ static int run_encrypt(int nsel)
         explicit_bzero(passbuf, PNP_PASS_MAX);
     }
     struct protect_opts po = {ep.lock, MEMS[ep.mem], NULL};
-    struct format_opts fo = {ep.fmt2 ? 2 : 3, ep.fmt2 ? 0 : SIZES[ep.size], !ep.fmt2 && ep.padded};
+    struct hide_opts ho = {hid.n, {0}, {0}};
+    for (int h = 0; h < hid.n; h++)
+        ho.path[h] = hid.path[h], ho.key_out[h] = hid.key[h];
+    struct format_opts fo = {ep.fmt2 ? 2 : 3, ep.fmt2 ? 0 : SIZES[ep.size], !ep.fmt2 && ep.padded, &ho};
+    if (dc.on) {
+        char *outs[MAX_SHARES] = {0}, *checks[MAX_CAND] = {0};
+        int nouts = 0, nc = 0;
+        for (int s = 0; s < (ep.shares ? ep.shares : 1); s++) {
+            int d = ep.shares ? ep.share_dest[s] : ep.key_dest;
+            outs[nouts++] = d > 0 ? dest[d].path : ".";
+        }
+        for (int c = 0; c < dc.ncand; c++)
+            if (dc.check[c])
+                checks[nc++] = dc.cand[c];
+        struct decoy_opts dopt = {dc.at_set, dc.at, checks, nc};
+        printf("--- a decoy key for %s\n", dc.ct);
+        fflush(stdout);
+        int r = pnp_decoy(dc.ct, dc.innocent, &dopt, outs, ep.shares ? nouts : 1, ep.shares, ep.force, 0, &po,
+                          ep.padded);
+        if (r == 0)
+            for (int s = 0; s < (ep.shares ? ep.shares : 1); s++)
+                remember_drive(ep.shares ? ep.share_dest[s] : ep.key_dest);
+        set_status(r ? c_red() : c_green(), r ? "No decoy key made (see the messages)" : "Decoy key made");
+        goto done;
+    }
     for (int i = 0; i < nents && !pnp_stop; i++) {
         if (!is_selected(&ents[i], nsel, i))
             continue;
@@ -1466,15 +1781,21 @@ done:
 
 static int run_decrypt(int nsel, int force, int any_prot);
 
+static char dout[256]; /* the decrypted file's name, when one file is decrypted and it was typed */
+
 static void decrypt_screen(int nsel)
 {
-    int sel = 0, force = 0;
+    int sel = -1, force = 0; /* -1: start on [Decrypt], so Enter decrypts at once */
+    dout[0] = 0;
     for (;;) {
-        int nfiles = 0, ready = 0, conflicts = 0, any_prot = 0;
+        int nfiles = 0, ready = 0, conflicts = 0, any_prot = 0, one = -1;
         begin_screen();
         char title[64];
         for (int i = 0; i < nents; i++)
-            nfiles += is_selected(&ents[i], nsel, i);
+            if (is_selected(&ents[i], nsel, i))
+                nfiles++, one = i;
+        if (nfiles != 1)
+            dout[0] = 0;
         snprintf(title, sizeof title, "Decrypt %d file%s", nfiles, nfiles == 1 ? "" : "s");
         header(title);
         rule();
@@ -1484,8 +1805,10 @@ static void decrypt_screen(int nsel)
                 continue;
             struct match m;
             char out[300], *kp[MAX_SHARES];
-            find_key(ents[i].h.id, &m);
+            find_key_n(ents[i].h.id, &m, ents[i].keych);
             out_name(ents[i].name, out, sizeof out);
+            if (dout[0])
+                snprintf(out, sizeof out, "%s", dout);
             int ex = access(out, F_OK) == 0;
             conflicts += ex;
             if (match_ok(&m)) {
@@ -1518,16 +1841,42 @@ static void decrypt_screen(int nsel)
             }
         }
         rule();
-        int rt[3], nr = 0;
+        /* the rows: a key choice for each file with several keys found (its own, hidden files', decoys: one
+         * container can have many), the output's name for one file, then the buttons */
+        int rt[8 + MAX_CAND], ri[8 + MAX_CAND], nr = 0, nok[8 + MAX_CAND];
+        for (int i = 0; i < nents && nr < MAX_CAND; i++) {
+            struct match m;
+            int ok;
+            if (is_selected(&ents[i], nsel, i) && (ok = find_key_n(ents[i].h.id, &m, ents[i].keych)) > 1)
+                nok[nr] = ok, rt[nr] = R_KEYCH, ri[nr++] = i;
+        }
+        if (nfiles == 1)
+            rt[nr++] = R_OUT;
         if (conflicts)
             rt[nr++] = R_FORCE;
         rt[nr++] = R_GO;
         rt[nr++] = R_BACK;
-        if (sel >= nr)
+        if (sel >= nr || sel < 0)
             sel = nr - 2;
         for (int r = 0; r < nr; r++) {
             const char *rev = r == sel ? S_REV : NULL;
-            if (rt[r] == R_FORCE) {
+            if (rt[r] == R_KEYCH) {
+                struct match m;
+                char *kp[MAX_SHARES] = {0};
+                find_key_n(ents[ri[r]].h.id, &m, ents[ri[r]].keych);
+                if (!match_paths(&m, kp))
+                    kp[0] = (char *)"?";
+                cellf(NULL, 22, "  Key for %.11s", ents[ri[r]].name);
+                cellf(rev, 14, "< %d of %d: ", ents[ri[r]].keych + 1, nok[r]);
+                cellp(rev, kp[0], cols - col - 2);
+                cell(rev, " >", 2);
+            } else if (rt[r] == R_OUT) {
+                char out[300];
+                out_name(ents[one].name, out, sizeof out);
+                cell(NULL, "  Write to            ", 22);
+                cellf(rev, -1, "< %s >", dout[0] ? dout : out);
+                cell(S_DIM, "  (Enter: type another name)", -1);
+            } else if (rt[r] == R_FORCE) {
                 cell(NULL, "  Replace existing    ", 22);
                 cell(rev ? rev : c_yellow(), force ? "< yes: replace files that are there >" : "< no >", -1);
             } else if (rt[r] == R_GO) {
@@ -1556,6 +1905,19 @@ static void decrypt_screen(int nsel)
             scan_dests(), scan_keys();
         else if ((k == K_LEFT || k == K_RIGHT || k == ' ' || k == K_ENTER) && rt[sel] == R_FORCE)
             force = !force;
+        else if ((k == K_LEFT || k == 'h' || k == K_RIGHT || k == 'l' || k == ' ' || k == K_ENTER) &&
+                 rt[sel] == R_KEYCH) {
+            int *c = &ents[ri[sel]].keych;
+            *c = (*c + (k == K_LEFT || k == 'h' ? nok[sel] - 1 : 1)) % nok[sel];
+        } else if ((k == K_ENTER || k == K_RIGHT || k == 'l') && rt[sel] == R_OUT) {
+            char name[256];
+            snprintf(name, sizeof name, "%s", dout);
+            if (input_line_t("Write the decrypted file to", "File name (in this folder):",
+                             "A hidden file's key writes into the same name as the container's own file: choose "
+                             "another. Enter to use it, Esc to cancel.", name, sizeof name) &&
+                !strchr(name, '/'))
+                snprintf(dout, sizeof dout, "%s", name);
+        }
         else if (k == K_ENTER && rt[sel] == R_BACK)
             return;
         else if (k == K_ENTER && rt[sel] == R_GO && ready) {
@@ -1585,10 +1947,12 @@ static int run_decrypt(int nsel, int force, int any_prot)
             continue;
         struct match m;
         char out[300], *kp[MAX_SHARES];
-        find_key(ents[i].h.id, &m);
+        find_key_n(ents[i].h.id, &m, ents[i].keych);
         if (!match_ok(&m))
             continue;
         out_name(ents[i].name, out, sizeof out);
+        if (dout[0])
+            snprintf(out, sizeof out, "%s", dout);
         char shown[256];
         snprintf(shown, sizeof shown, "%s", ents[i].name);
         pnp_clean(shown);
@@ -2003,9 +2367,28 @@ static void file_actions(const struct entry *e)
         run_group("signing", 5, argv);
     } else if (act == 1 || act == 2) {
         pick_member(gdir, "Send to whom?", 1, who, sizeof who);
-        if (who[0]) {
-            char *argv[] = {"pnp", "--send", name, "--to", who, "--groups", gdir, act == 1 ? "--sign" : NULL, NULL};
-            run_group("sending", act == 1 ? 8 : 7, argv);
+        const char *pads[] = {"No padding: as long as the file (uses the least pad)",
+                              "Pad to the next power of two, at least 4 KiB (hides the length roughly; can use twice "
+                              "the pad)",
+                              "Pad to a size I type (bytes; K, M, G for powers of 1024)", "Back"};
+        int pc = who[0] ? menu("Pad the message?", "Padding hides how long the file is, but uses up pool pad like the "
+                               "file itself", pads, 4) : -1;
+        char padopt[48] = "--pad", size[24] = "";
+        if (pc == 2 && input_line_t("Pad the message to", "The message file's size:",
+                                    "At least the file + about 100 bytes. Enter to use it, Esc to cancel.", size,
+                                    sizeof size))
+            snprintf(padopt, sizeof padopt, "--pad=%s", size);
+        else if (pc == 2)
+            pc = -1;
+        if (pc >= 0 && pc <= 2) {
+            char *argv[10] = {"pnp", "--send", name, "--to", who, "--groups", gdir};
+            int n = 7;
+            if (act == 1)
+                argv[n++] = "--sign";
+            if (pc)
+                argv[n++] = padopt;
+            argv[n] = NULL;
+            run_group("sending", n, argv);
         }
     } else if (act == 3) {
         pick_member(gdir, "Seal it for whom?", 0, who, sizeof who);
@@ -2993,6 +3376,33 @@ static int remote_file(const struct entry *e)
     return 1;
 }
 
+/* d on a container: the encrypt screen in decoy mode */
+static void decoy_start(const struct entry *e)
+{
+    if (!e || e->h.kind != H_CT) {
+        set_status(c_yellow(), "d makes a decoy key for a container: move to a .pnp file first");
+        return;
+    }
+    if (e->h.version != 3) {
+        set_status(c_yellow(), "That's in format %d: decoy keys need a container (format 3)", e->h.version);
+        return;
+    }
+    const char *skip[1] = {e->name};
+    char *f = pick_plain("A decoy key: opens to which file?", "An innocent file: the decoy key opens part of the "
+                         "container to it, without changing the container", skip, 1);
+    if (!f)
+        return;
+    memset(&dc, 0, sizeof dc);
+    dc.on = 1;
+    snprintf(dc.ct, sizeof dc.ct, "%s", e->name);
+    snprintf(dc.innocent, sizeof dc.innocent, "%s", f);
+    free(f);
+    decoy_candidates(e->h.id);
+    encrypt_screen(0);
+    memset(&dc, 0, sizeof dc);
+    refresh_all();
+}
+
 static void go(void)
 {
     int nsel = 0, plain = 0, ct = 0, other = 0;
@@ -3096,6 +3506,7 @@ int pnp_tui(void)
         case 'p': groups_screen(); break;
         case 'R': remote_screen(nents ? &ents[cur] : NULL); break;
         case 's': file_actions(nents ? &ents[cur] : NULL); break;
+        case 'd': decoy_start(nents ? &ents[cur] : NULL); break;
         case 'r': refresh_all(); set_status(NULL, "Looked again for drives and keys"); break;
         case '.': show_hidden = !show_hidden; load_dir(); break;
         }

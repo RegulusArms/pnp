@@ -148,6 +148,31 @@ check 'gx --receive "$W/m20000.pnp" -o "$W/s" --groups "$G/g3/m2" >"$T/out" && g
 check 'gx --verify-sig "$W/s.pnp-signed" --groups "$G/g3/m3" >"$T/out" && grep -q "Signed by alice" "$T/out" &&
        grep -q "It was sent to: bob." "$T/out"' \
     "bob can pass it on: carol checks alice's signature, and sees it was sent to bob (forwarding shows)"
+# padding (--pad): the message file a chosen size, so its length doesn't give the content's away. A group of its
+# own, with room in its pools for padded messages (it uses pad like the file itself)
+PNP_TEST_SETUP_OPTS=bytes=262144 gx --test-setup group:3 "$G/g3p" 2>/dev/null
+gx --send "$W/m1" --to bob --groups "$G/g3p/m1" -q -f --pad
+check '[[ $(stat -c %s "$W/m1.pnp") == 4096 ]] && gx --receive "$W/m1.pnp" -o "$W/p1" --groups "$G/g3p/m2" >/dev/null && cmp -s "$W/p1" "$W/m1"' \
+    "--pad: a 1-byte message is padded to 4 KiB, and arrives as the 1-byte file"
+gx --send "$W/m20000" --to bob --groups "$G/g3p/m1" -q -f --pad=30000
+check '[[ $(stat -c %s "$W/m20000.pnp") == 30000 ]] && gx --receive "$W/m20000.pnp" -o "$W/p2" --groups "$G/g3p/m2" >/dev/null &&
+       cmp -s "$W/p2" "$W/m20000"' \
+    "--pad=SIZE: the message file is exactly that size, and arrives intact"
+gx --info --groups "$G/g3p/m1" >"$T/before"
+check '! gx --send "$W/m20000" --to bob --groups "$G/g3p/m1" -f --pad=20000 -o "$W/small.pnp" 2>"$T/err" && grep -q "too small" "$T/err" &&
+       [[ ! -e "$W/small.pnp" ]] && gx --info --groups "$G/g3p/m1" | cmp -s - "$T/before"' \
+    "--pad smaller than the message is refused, before any pad is used"
+gx --send "$W/m20000" --to bob --sign --groups "$G/g3p/m1" -q -f --pad -o "$W/ps.pnp"
+check '[[ $(stat -c %s "$W/ps.pnp") == 32768 ]] && gx --receive "$W/ps.pnp" -o "$W/ps" --groups "$G/g3p/m2" >"$T/out" &&
+       grep -q "signed (accepted" "$T/out" && cmp -s "$W/ps" "$W/m20000" && gx --verify-sig "$W/ps.pnp-signed" --groups "$G/g3p/m3" >/dev/null' \
+    "--pad with --sign: padded to the next power of two (32 KiB), the signature checks, and the kept evidence still verifies"
+gx --send "$W/m1" --to bob --groups "$G/g3p/m1" -q -f --pad -o "$W/pf.pnp"
+flip "$W/pf.pnp" 4000
+check '! gx --receive "$W/pf.pnp" -o "$W/pf" --groups "$G/g3p/m2" 2>"$T/err" && grep -q integrity "$T/err" && [[ ! -e "$W/pf" ]]' \
+    "a changed byte in a message's padding fails the integrity check (padding is inside the MAC)"
+check '! gx --seal "$W/m1" --to bob --pad --groups "$G/g3p/m1" 2>"$T/err" && grep -q "seals encrypt nothing" "$T/err" &&
+       ! gx --send "$W/m1" --to bob --pad=12X --groups "$G/g3p/m1" 2>/dev/null' \
+    "--pad goes with --send only (seals encrypt nothing), and takes a size"
 PNP_TEST_SETUP_OPTS=signed=1 gx --test-setup group:3 "$G/g3s" 2>/dev/null
 gx --send "$W/m1" --to carol --groups "$G/g3s/m2" -q -o "$W/sd.pnp"
 check 'gx --receive "$W/sd.pnp" -o "$W/sd" --groups "$G/g3s/m3" >"$T/out" && grep -q signed "$T/out"' \
@@ -358,6 +383,15 @@ gx --send "$I/wa/note" --to bob --groups "$I/a/KEYS" -q -o "$I/wb/note.pnp"
 gtui "$I/wb" "$I/b" 'jjj\r\nq' # .., doc, doc.pnp.seal, note.pnp: Enter receives it
 check 'grep -q "From alice (deniable" "$T/gtui.out" && cmp -s "$I/wb/note" "$I/wa/note"' \
     "interactive: Enter on a group message receives it"
+gtui "$I/wa" "$I/a" 'jsj\r\rj\r\nq' # s on doc: [Send it, encrypted], [bob], [Pad to the next power of two]
+check '[[ $(stat -c %s "$I/wa/doc.pnp") == 4096 ]] && grep -q "padded to 4096 bytes" "$T/gtui.out" &&
+       gx --receive "$I/wa/doc.pnp" -o "$I/wb/doc2" --groups "$I/b/KEYS" >/dev/null && cmp -s "$I/wb/doc2" "$I/wa/doc"' \
+    "interactive: sending from s asks about padding, and pads to the next power of two"
+rm -f "$I/wa/doc.pnp"
+gtui "$I/wa" "$I/a" 'jsj\r\rjj\r9000\r\nq' # [Pad to a size I type], 9000
+check '[[ $(stat -c %s "$I/wa/doc.pnp") == 9000 ]] && gx --receive "$I/wa/doc.pnp" -o "$I/wb/doc3" --groups "$I/b/KEYS" >/dev/null' \
+    "interactive: or to a size typed"
+rm -f "$I/wa/doc.pnp"
 gtui "$I/wa" "$I/a" 'pj\rqqq' # no drives yet: the meeting can't start, and the groups screen says why
 check 'grep -q "No pnp drives found" "$T/gtui.out"' \
     "interactive: a meeting with no pnp drives plugged in says so on the groups screen"

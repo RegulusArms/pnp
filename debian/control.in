@@ -8,12 +8,17 @@ Suggests: gdisk
 Section: utils
 Priority: optional
 Homepage: https://pnp.regulusarms.com
-Description: experimental information-theoretic cryptography and communications suite
- pnp is designed for a world beyond computational security: its schemes'
- security is a probability bound that no amount of computing changes, so it
- holds even if P = NP. At its core it encrypts any file with a one-time pad:
- a key of random bytes as long as the file, read from the machine's hardware
- random number generators (/dev/hwrng and the CPU's RDSEED instruction),
+Description: experimental crypto suites for P = NP and for degrading security
+ pnp holds two experimental cryptography and communications suites, one for
+ each of two futures. PNP Native, for a world where P = NP, is
+ information-theoretic: its schemes' security is a probability bound that no
+ amount of computing changes. PNP Remote, for a world where computational
+ security is degrading over time, makes recovering a file as expensive as
+ possible for people who cannot meet.
+ .
+ At its core PNP Native encrypts any file with a one-time pad: a key of
+ random bytes as long as the file, read from the machine's hardware random
+ number generators (/dev/hwrng and the CPU's RDSEED instruction),
  health-checked as they're read, and combined with XOR.
  .
  pnp FILE writes FILE.pnp and its key FILE.pnp.key; pnp -d FILE.pnp
@@ -30,7 +35,7 @@ Description: experimental information-theoretic cryptography and communications 
  reported with kill notices.
  .
  For people who cannot meet, PNP Remote is a separate, explicitly weaker,
- computationally secure mode (never part of the P = NP claim): identities,
+ computationally secure suite (never part of the P = NP claim): identities,
  single-use key bundles combining Classic McEliece, FrodoKEM and ML-KEM, and
  packages signed with SLH-DSA.
  .

@@ -132,6 +132,7 @@ pnp --check-seal FILE                "Sealed by alice. Only you and alice could 
 pnp --sign FILE                      → FILE.pnp.sig                    groups of 3 or more
 pnp --verify-sig FILE                "Signed by alice, accepted at level 1."
 pnp --send FILE --to bob [--sign]    → FILE.pnp (several: --to 2,3 or --to all)
+pnp --send FILE --to bob --pad       the message padded to the next power of two (at least 4 KiB); --pad=SIZE
 pnp --receive FILE.pnp               the file, and FILE.pnp-signed (if signed: proof to show the group)
 pnp --info                           what's left, who can read what, warnings
 ```
@@ -140,13 +141,18 @@ pnp finds your groups on mounted drives (`/media/$USER/*`); `--groups FOLDER` po
 `--group NAME` picks one when you're in several.
 
 In the interactive mode (`pnp` alone), the same actions are a key away:
-- `s` on a file seals, signs or sends it.
+- `s` on a file seals, signs or sends it (sending asks whether to pad the message).
 - Enter on a seal, a signature or a message checks or receives it.
 - `p` opens your groups: meetings, imports, checking a new drive, and per group info, kill notices, leaving and
   re-meetings.
 
 - **A message's header** is a one-time random locator. It names no group, pair or key set, and no two messages
-  share one. File size and timing still show.
+  share one. Timing still shows, and so does the file's size unless the message is padded.
+- **Padding (`--pad`)** makes a message file the next power of two of at least 4 KiB (`--pad`), or exactly a size you
+  choose (`--pad=SIZE`), so its length doesn't give the content's away. The padding is encrypted and covered by the
+  MAC like the rest; the signature covers only what you said. It's never the default: it uses up pool pad exactly
+  like content does, and a pool is finite. Seals have nothing to pad: they encrypt nothing, and travel beside a file
+  anyone can see. Members still on pnp older than 0.1.1-alpha.7 can't receive a padded message.
 - **A message names its sender and recipients** inside both the signature and the encryption. So a signed message
   passed on to someone else shows who it was originally sent to (Davis, 2001).
 - **Messages arriving out of order** are found up to 16 items ahead; `--lookahead N` looks further.
@@ -217,7 +223,8 @@ keeps its ID; the new meeting is its next generation.
 - **Only members can check.** A seal or signature isn't a public signature. Only the people at the meeting can check
   it.
 - **The group is fixed.** Newcomers join at a new meeting.
-- **Supplies run out.** Seals, signatures and pad are limited, and pnp says "meet again" when they run out.
+- **Supplies run out.** Seals, signatures and pad are limited, and pnp says "meet again" when they run out. Padded
+  messages use pad faster.
 - **Speed:** every hash function makes its own pass over the file, so a signature costs time in proportion to the
   file's size. It's fine for documents, and impractical for multi-gigabyte files.
 - **Timestamps:** pnp keeps no activity log. Group files' modification and access times are reset to one fixed time

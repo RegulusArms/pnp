@@ -14,11 +14,30 @@ struct protect_opts {
     const char *passfile; /* NULL: ask on the terminal (or use the preset passphrase) */
 };
 
-/* the format written (--format, --size, --key-form) */
+#define MAX_HIDE 8 /* hidden files in one container (--hide) */
+
+/* --hide: more files in the same container, each at its own random range with its own key, written to key_out
+ * (a file name; with --shares, KEY_OUT.1, .2...). docs/hidden.md. */
+struct hide_opts {
+    int n;
+    const char *path[MAX_HIDE];
+    const char *key_out[MAX_HIDE];
+};
+
+/* the format written (--format, --size, --key-form, --hide) */
 struct format_opts {
     int version;   /* 3 (a container: the default) or 2 (ciphertext as long as the file, + its tag) */
     uint64_t size; /* 003: the container's size in bytes; 0 = automatic (a power of two, at least 1 MiB) */
     int padded;    /* 003: keys padded to the length of a key for the whole container (--key-form padded) */
+    const struct hide_opts *hide; /* 003: hidden files, or NULL */
+};
+
+/* --decoy: where the decoy key's range goes, and the keys already shown that it mustn't overlap */
+struct decoy_opts {
+    int at_set;
+    uint64_t at;         /* --at: the range's offset in the container */
+    char *const *check;  /* --check-against: whole, unprotected keys of the same container */
+    int ncheck;
 };
 
 /* Encrypts in_path to out_opt (default in_path.pnp), with the key (or each share) at key_outs (folders or file
@@ -30,6 +49,11 @@ int pnp_encrypt(const char *in_path, const char *out_opt, char *const *key_outs,
  * why. */
 int pnp_decrypt(const char *ct_path, char *const *key_opts, int n_key_opts, const char *out_opt, int force,
                 const char *passfile, int verify);
+/* --decoy: a key, made from the container ct_path alone, that opens a range of it to the file innocent (docs/hidden.md).
+ * The key (or its shares) goes to key_outs, as when encrypting; padded: --key-form padded. Returns 0, or 1 or 2
+ * after saying why. */
+int pnp_decoy(const char *ct_path, const char *innocent, const struct decoy_opts *d, char *const *key_outs,
+              int n_key_outs, int shares, int force, int verbose, const struct protect_opts *po, int padded);
 /* A passphrase used instead of asking, until cleared (for a batch of files). */
 void pnp_preset_passphrase(const char *p, size_t len);
 void pnp_clear_passphrase(void);

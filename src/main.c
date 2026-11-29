@@ -56,6 +56,9 @@
 
 
 #define CHUNK 65536
+#define MAX_RANGES (1 + MAX_HIDE) /* a container's ranges in one encryption: the file and its hidden files */
+/* every output one encryption can write: the container, and each range's key or shares */
+#define MAX_OUTS (1 + MAX_RANGES * MAX_SHARES)
 
 extern volatile sig_atomic_t pnp_stop;
 
@@ -159,8 +162,10 @@ static void fence_in(char *const *paths, int n)
 {
     if (!sandbox_cli)
         return;
-    char *dirs[MAX_SHARES + 1] = {0};
+    char *dirs[MAX_OUTS] = {0};
     int nd = 0;
+    if (n > MAX_OUTS)
+        n = MAX_OUTS;
     for (int i = 0; i < n; i++)
         if ((dirs[nd] = pnp_dir_of(paths[i])))
             nd++;
@@ -246,8 +251,13 @@ static void usage(FILE *f)
 {
     fprintf(f,
             "usage: pnp [-f] [-q] [-o OUT] [--key-out PATH] [--shares N] [--size N] [--key-form short|padded]\n"
-            "           [--format 2|3] [--protect [--kdf-memory MIB] [--passphrase-file FILE]] FILE\n"
-            "                                    encrypt FILE to FILE.pnp and its key FILE.pnp.key\n"
+            "           [--format 2|3] [--protect [--kdf-memory MIB] [--passphrase-file FILE]]\n"
+            "           [--hide H --hidden-key-out HKEY]... FILE\n"
+            "                                    encrypt FILE to FILE.pnp and its key FILE.pnp.key (and each\n"
+            "                                    hidden file H into the same container, its key at HKEY)\n"
+            "       pnp --decoy INNOCENT --key-out PATH [--at OFFSET] [--check-against KEY]... [--shares N]\n"
+            "           [--key-form short|padded] [--protect ...] FILE.pnp\n"
+            "                                    a decoy key that opens part of FILE.pnp to INNOCENT\n"
             "       pnp -d [-f] [-q] [-k KEY]... [-o OUT] [--passphrase-file FILE] FILE.pnp\n"
             "                                    decrypt FILE.pnp with FILE.pnp.key (or its shares) to FILE\n"
             "       pnp --verify [-q] [-k KEY]... [--passphrase-file FILE] FILE.pnp\n"
@@ -288,6 +298,11 @@ static void usage(FILE *f)
             "      --format 2|3  3 (default): the ciphertext is a container of random-looking bytes that hides\n"
             "                  the file's length; 2: the older format, as long as the file + 40 bytes (no length\n"
             "                  hiding; no --size or --key-form)\n"
+            "      --hide H    also put file H in the container, at its own random place, with its own key\n"
+            "                  (needs room beside FILE: see --size). Give --hidden-key-out HKEY for each\n"
+            "      --decoy INNOCENT  make a key for an existing container that opens a range of it to INNOCENT\n"
+            "                  (at a random offset, or --at OFFSET); --check-against KEY: a key already shown,\n"
+            "                  which the decoy mustn't overlap. Deniability, not proof: docs/hidden.md\n"
             "      --protect   also encrypt the key (or each share) under a passphrase, so a stolen key file\n"
             "                  is slow to use. Computationally secure only: not part of pnp's P = NP guarantee\n"
             "      --kdf-memory MIB  memory each passphrase guess costs, for --protect (default %d, %d-%d)\n"
@@ -582,9 +597,9 @@ static void leftover_found(const char *dir, const char *entry, const char *name,
 
 static void note_leftovers(char *const *paths, int n)
 {
-    char *seen[MAX_SHARES + 2] = {0};
-    if (n > MAX_SHARES + 2)
-        n = MAX_SHARES + 2;
+    char *seen[MAX_OUTS + 2] = {0};
+    if (n > MAX_OUTS + 2)
+        n = MAX_OUTS + 2;
     struct leftovers found = {0, 0};
     for (int i = 0; i < n && !quiet; i++) {
         char *dir = pnp_dir_of(paths[i]), *real = dir ? realpath(dir, NULL) : NULL;
@@ -603,15 +618,20 @@ static void note_leftovers(char *const *paths, int n)
         free(seen[i]);
 }
 
-/* No output may be the input, another output, or (without -f) an existing file. -1 after saying why. */
-static int check_outputs(char *const *paths, int n, const struct stat *in_st, int force)
+/* No output may be an input (nin of them), another output, or (without -f) an existing file. -1 after saying
+ * why. */
+static int check_outputs(char *const *paths, int n, const struct stat *in_st, int nin, int force)
 {
-    char *t[MAX_SHARES + 1] = {0};
+    char *t[MAX_OUTS] = {0};
     int ret = -1;
+    if (n > MAX_OUTS)
+        n = MAX_OUTS;
     for (int i = 0; i < n; i++) {
-        if (same_file(paths[i], in_st)) {
-            say("the output would overwrite the file being encrypted");
-            goto out;
+        for (int j = 0; j < nin; j++) {
+            if (same_file(paths[i], &in_st[j])) {
+                say("%s would overwrite a file being read", paths[i]);
+                goto out;
+            }
         }
         if (!(t[i] = target_of(paths[i]))) {
             say("out of memory");
@@ -837,24 +857,76 @@ static int ct_get(int fd, uint64_t n, uint64_t *pos, uint8_t *b, size_t len)
 
 enum { ENC_OK, ENC_RNG, ENC_WRITE, ENC_SAID }; /* sources failed (err) / a write failed (*failed) / said why */
 
-/* The body of a format 003 encryption: a random offset, the range prefix into the key material, the file XOR its
- * pad into the range, the encrypted tag after it, the padded form's extra key bytes, then noise round the rest of
- * the circle. The key files and the container's part file already hold their headers. */
-static int encrypt_container(int in, const char *in_path, uint64_t len, uint64_t n, int padded, const uint8_t *id,
-                             struct pnp_out *ct, const char *ct_path, struct pnp_out *key, char *const *key_path,
-                             int nkeys, struct pnp_rng *rng, struct pnp_chacha20 *wrap, struct pnp_progress *prog,
-                             const char **failed, char *err, size_t errlen)
+/* one range of a container being written: its file, where it goes, and its key files (the key, or its shares) */
+struct range {
+    int in;
+    const char *path;
+    uint64_t len, off;
+    struct pnp_out *key;
+    char **key_path;
+    struct pnp_chacha20 *wrap; /* --protect: each key file's keystream, or NULL */
+};
+
+/* Where the ranges go (docs/hidden.md, "Placement"). Wanted: the distribution of "every offset uniform on the
+ * circle, all redrawn until no two ranges overlap", because it doesn't change when the circle is turned, so each
+ * range's offset is exactly uniform on [0, n) whatever else the container holds: one key tells nothing about
+ * whether there are others. Redrawing can take very long when there's little room to spare, so the same
+ * distribution is sampled directly. Every layout is exactly one choice of: the first range's offset (n ways), the
+ * order of the others round the circle ((k-1)! ways), and the free bytes after each range (k gaps >= 0 summing to
+ * the free space F: C(F+k-1, k-1) ways, "stars and bars"), all equally likely. Fills each range's off, and order
+ * and gap: the walk round the circle from the first range, which is how the container is written. */
+static int place_ranges(struct pnp_rng *rng, uint64_t n, struct range *r, int k, int *order, uint64_t *gap,
+                        char *err, size_t errlen)
+{
+    uint64_t freeb = n, bar[MAX_RANGES], v;
+    for (int i = 0; i < k; i++) /* the caller checked that they fit */
+        freeb -= r[i].len + PNP_MAC_TAG_LEN;
+    for (int i = 0; i < k; i++)
+        order[i] = i;
+    for (int i = k - 1; i > 1; i--) { /* a uniform order of the ranges after the first (Fisher-Yates) */
+        if (rng_below(rng, (uint64_t)i, &v, err, errlen) < 0)
+            return -1;
+        int j = 1 + (int)v, t = order[i];
+        order[i] = order[j], order[j] = t;
+    }
+    /* k - 1 bars at distinct places among F + k - 1, uniformly: the gaps are the free bytes between them */
+    for (int i = 0; i < k - 1; i++) {
+        int again;
+        do {
+            if (rng_below(rng, freeb + (uint64_t)k - 1, &bar[i], err, errlen) < 0)
+                return -1;
+            again = 0;
+            for (int j = 0; j < i; j++)
+                again |= bar[j] == bar[i];
+        } while (again);
+    }
+    for (int i = 1; i < k - 1; i++) /* sorted (insertion sort: k is at most MAX_RANGES) */
+        for (int j = i; j > 0 && bar[j - 1] > bar[j]; j--)
+            v = bar[j], bar[j] = bar[j - 1], bar[j - 1] = v;
+    for (int i = 0; i < k; i++)
+        gap[i] = (i < k - 1 ? bar[i] : freeb + (uint64_t)k - 1) - (i ? bar[i - 1] + 1 : 0);
+    if (rng_below(rng, n, &v, err, errlen) < 0)
+        return -1;
+    for (int t = 0; t < k; t++) { /* round the circle from the first range's offset (all < 2^62: no overflow) */
+        r[order[t]].off = v;
+        v = (v + r[order[t]].len + PNP_MAC_TAG_LEN + gap[t]) % n;
+    }
+    explicit_bzero(bar, sizeof bar);
+    return 0;
+}
+
+/* One range, from data position *pos (= its offset) on: the range prefix into its key material, the file XOR its
+ * pad, the encrypted tag after it, then the padded form's extra key bytes. */
+static int put_range(struct range *rg, uint64_t n, int padded, const uint8_t *id, struct pnp_out *ct,
+                     const char *ct_path, int nkeys, struct pnp_rng *rng, struct pnp_progress *prog, uint64_t *pos,
+                     const char **failed, char *err, size_t errlen)
 {
     uint8_t pre[PNP_RANGE_LEN], tagpad[PNP_MAC_TAG_LEN], tag[PNP_MAC_TAG_LEN];
     struct pnp_mac mac;
-    uint64_t off, pos;
     int ret = ENC_RNG;
     memset(&mac, 0, sizeof mac);
-    /* the offset from the sources too: where a range sits must be as unpredictable as its contents */
-    if (rng_below(rng, n, &off, err, errlen) < 0)
-        goto out;
-    put_le64(pre, off);
-    put_le64(pre + 8, len);
+    put_le64(pre, rg->off);
+    put_le64(pre + 8, rg->len);
     do {
         if (pnp_rng_fill(rng, pre + 16, PNP_MAC_KEY_LEN, err, errlen) < 0)
             goto out;
@@ -865,26 +937,20 @@ static int encrypt_container(int in, const char *in_path, uint64_t len, uint64_t
     pnp_mac_init(&mac, pre + 16);
     pnp_mac_feed(&mac, id, ID_LEN);
     pnp_mac_feed(&mac, pre, 16); /* the range itself, so a key changed to point elsewhere fails the check */
-    if (write_key_material(key, key_path, nkeys, rng, wrap, pre, sizeof pre, failed, err, errlen) < 0) {
+    if (write_key_material(rg->key, rg->key_path, nkeys, rng, rg->wrap, pre, sizeof pre, failed, err, errlen) < 0) {
         ret = *failed ? ENC_WRITE : ENC_RNG;
         goto out;
     }
-    pos = off;
-    if (lseek(ct->fd, (off_t)(HEADER_LEN + off), SEEK_SET) < 0) {
-        *failed = ct_path, ret = ENC_WRITE;
-        goto out;
-    }
-    pnp_progress_start(prog, "encrypting", in_path, n + (padded ? n - len : 0), !quiet);
-    for (uint64_t left = len; left;) {
+    for (uint64_t left = rg->len; left;) {
         ret = ENC_SAID;
         if (pnp_stop)
             goto out;
-        ssize_t r = read_some(in, buf_in, left < CHUNK ? (size_t)left : CHUNK);
+        ssize_t r = read_some(rg->in, buf_in, left < CHUNK ? (size_t)left : CHUNK);
         if (r <= 0) {
             if (r < 0 && !pnp_stop)
-                say("can't read %s: %s", in_path, strerror(errno));
+                say("can't read %s: %s", rg->path, strerror(errno));
             else if (r == 0)
-                say("%s changed while pnp was reading it (it got shorter). Nothing was written.", in_path);
+                say("%s changed while pnp was reading it (it got shorter). Nothing was written.", rg->path);
             goto out;
         }
         pnp_mac_feed(&mac, buf_in, (size_t)r);
@@ -893,33 +959,34 @@ static int encrypt_container(int in, const char *in_path, uint64_t len, uint64_t
             goto out;
         for (ssize_t i = 0; i < r; i++)
             buf_out[i] = buf_in[i] ^ buf_pad[i];
-        if (ct_put(ct->fd, n, &pos, buf_out, (size_t)r) < 0) {
+        if (ct_put(ct->fd, n, pos, buf_out, (size_t)r) < 0) {
             *failed = ct_path, ret = ENC_WRITE;
             goto out;
         }
-        if (write_key_material(key, key_path, nkeys, rng, wrap, buf_pad, (size_t)r, failed, err, errlen) < 0) {
+        if (write_key_material(rg->key, rg->key_path, nkeys, rng, rg->wrap, buf_pad, (size_t)r, failed, err,
+                               errlen) < 0) {
             ret = *failed ? ENC_WRITE : ENC_RNG;
             goto out;
         }
         left -= (uint64_t)r;
         pnp_progress_add(prog, (uint64_t)r);
     }
-    if (read_some(in, buf_in, 1) != 0) {
-        say("%s changed while pnp was reading it (it got longer). Nothing was written.", in_path);
-        ret = ENC_SAID;
+    ret = ENC_SAID;
+    if (read_some(rg->in, buf_in, 1) != 0) {
+        say("%s changed while pnp was reading it (it got longer). Nothing was written.", rg->path);
         goto out;
     }
     pnp_mac_final(&mac, tag);
     for (size_t i = 0; i < sizeof tag; i++)
         tag[i] ^= tagpad[i];
-    if (ct_put(ct->fd, n, &pos, tag, sizeof tag) < 0) {
+    if (ct_put(ct->fd, n, pos, tag, sizeof tag) < 0) {
         *failed = ct_path, ret = ENC_WRITE;
         goto out;
     }
     pnp_progress_add(prog, sizeof tag);
     /* the padded form: the key's pad runs on to n bytes with fresh random bytes, so its size doesn't give away the
      * file's length (the range itself is in the key material) */
-    for (uint64_t left = padded ? n - len : 0; left;) {
+    for (uint64_t left = padded ? n - rg->len : 0; left;) {
         size_t k = left < CHUNK ? (size_t)left : CHUNK;
         ret = ENC_SAID;
         if (pnp_stop)
@@ -927,25 +994,8 @@ static int encrypt_container(int in, const char *in_path, uint64_t len, uint64_t
         ret = ENC_RNG;
         if (pnp_rng_fill(rng, buf_pad, k, err, errlen) < 0)
             goto out;
-        if (write_key_material(key, key_path, nkeys, rng, wrap, buf_pad, k, failed, err, errlen) < 0) {
+        if (write_key_material(rg->key, rg->key_path, nkeys, rng, rg->wrap, buf_pad, k, failed, err, errlen) < 0) {
             ret = *failed ? ENC_WRITE : ENC_RNG;
-            goto out;
-        }
-        left -= k;
-        pnp_progress_add(prog, k);
-    }
-    /* the rest of the circle: noise from the same sources as the pad (never getrandom alone: an unbounded attacker
-     * could tell a software generator's output from ciphertext, and so find the ranges) */
-    for (uint64_t left = n - len - PNP_MAC_TAG_LEN; left;) {
-        size_t k = left < CHUNK ? (size_t)left : CHUNK;
-        ret = ENC_SAID;
-        if (pnp_stop)
-            goto out;
-        ret = ENC_RNG;
-        if (pnp_rng_fill(rng, buf_out, k, err, errlen) < 0)
-            goto out;
-        if (ct_put(ct->fd, n, &pos, buf_out, k) < 0) {
-            *failed = ct_path, ret = ENC_WRITE;
             goto out;
         }
         left -= k;
@@ -960,28 +1010,106 @@ out:
     return ret;
 }
 
+/* len bytes of noise from data position *pos on: from the same sources as the pad (never getrandom alone: an
+ * unbounded attacker could tell a software generator's output from ciphertext, and so find the ranges) */
+static int put_noise(uint64_t len, uint64_t n, struct pnp_out *ct, const char *ct_path, struct pnp_rng *rng,
+                     struct pnp_progress *prog, uint64_t *pos, const char **failed, char *err, size_t errlen)
+{
+    for (uint64_t left = len; left;) {
+        size_t k = left < CHUNK ? (size_t)left : CHUNK;
+        if (pnp_stop)
+            return ENC_SAID;
+        if (pnp_rng_fill(rng, buf_out, k, err, errlen) < 0)
+            return ENC_RNG;
+        if (ct_put(ct->fd, n, pos, buf_out, k) < 0) {
+            *failed = ct_path;
+            return ENC_WRITE;
+        }
+        left -= k;
+        pnp_progress_add(prog, k);
+    }
+    return ENC_OK;
+}
+
+/* The body of a format 003 encryption: the ranges placed (place_ranges), then written round the circle from the
+ * first one, each followed by the noise up to the next. The key files and the container's part file already hold
+ * their headers. */
+static int encrypt_container(struct range *rs, int k, uint64_t n, int padded, const uint8_t *id, struct pnp_out *ct,
+                             const char *ct_path, int nkeys, struct pnp_rng *rng, struct pnp_progress *prog,
+                             const char **failed, char *err, size_t errlen)
+{
+    int order[MAX_RANGES], ret;
+    uint64_t gap[MAX_RANGES], pos, total = n;
+    if (k < 1 || k > MAX_RANGES) { /* the file's own range is always there; never more than MAX_RANGES */
+        say("internal error: %d ranges in a container", k);
+        return ENC_SAID;
+    }
+    /* the offsets from the sources too: where a range sits must be as unpredictable as its contents */
+    if (place_ranges(rng, n, rs, k, order, gap, err, errlen) < 0)
+        return ENC_RNG;
+    for (int i = 0; padded && i < k; i++)
+        total += n - rs[i].len;
+    pos = rs[order[0]].off;
+    if (lseek(ct->fd, (off_t)(HEADER_LEN + pos), SEEK_SET) < 0) {
+        *failed = ct_path;
+        return ENC_WRITE;
+    }
+    pnp_progress_start(prog, "encrypting", rs[0].path, total, !quiet);
+    for (int t = 0; t < k; t++) {
+        ret = put_range(&rs[order[t]], n, padded, id, ct, ct_path, nkeys, rng, prog, &pos, failed, err, errlen);
+        if (ret == ENC_OK)
+            ret = put_noise(gap[t], n, ct, ct_path, rng, prog, &pos, failed, err, errlen);
+        if (ret != ENC_OK)
+            return ret;
+    }
+    explicit_bzero(gap, sizeof gap);
+    return ENC_OK;
+}
+
+/* --hide: each hidden file's key paths: KEY_OUT, or with --shares KEY_OUT.1, .2... A folder is refused: a name
+ * pnp chose there would sit beside the other keys and say what it is. -1 after saying why. */
+static int hidden_key_paths(const char *key_out, int shares, char **paths)
+{
+    struct stat s;
+    if (ends_with(key_out, "/") || (stat(key_out, &s) == 0 && S_ISDIR(s.st_mode))) {
+        say("--hidden-key-out %s is a folder: give the hidden key's file name (pnp never names a hidden key itself)",
+            key_out);
+        return -1;
+    }
+    for (int i = 0; i < (shares ? shares : 1); i++) {
+        if ((shares ? asprintf(&paths[i], "%s.%d", key_out, i + 1) : asprintf(&paths[i], "%s", key_out)) < 0) {
+            paths[i] = NULL;
+            say("out of memory");
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int pnp_encrypt(const char *in_path, const char *out_opt, char *const *key_outs, int n_key_outs, int shares,
                 int force, int verbose, const struct protect_opts *po, const struct format_opts *fo)
 {
-    int v3 = fo->version != 2;
+    int v3 = fo->version != 2, nh = v3 && fo->hide ? fo->hide->n : 0, nr = 1 + nh; /* ranges: the file, hidden */
     uint64_t cn = 0; /* 003: the container's size */
     char sizes[32];
-    int nkeys = shares >= 2 && shares <= MAX_SHARES ? shares : 1; /* key files: the key, or its shares */
-    if (shares && nkeys != shares) { /* callers check this; here so the arrays below can't overflow */
-        say("--shares takes a number from 2 to %d", MAX_SHARES);
+    int nkeys = shares >= 2 && shares <= MAX_SHARES ? shares : 1; /* key files per range: the key, or its shares */
+    if ((shares && nkeys != shares) || nh < 0 || nh > MAX_HIDE) { /* callers check these; here so the arrays below
+                                                                    * can't overflow */
+        say("--shares takes a number from 2 to %d, and --hide at most %d files", MAX_SHARES, MAX_HIDE);
         return 2;
     }
-    char *ct_path = NULL, *key_path[MAX_SHARES] = {0};
+    char *ct_path = NULL, *key_path[MAX_RANGES][MAX_SHARES] = {{0}};
     const char *failed = NULL; /* the output a write failed on */
-    struct pnp_out ct, key[MAX_SHARES];
+    struct pnp_out ct, key[MAX_RANGES][MAX_SHARES];
+    struct range rs[MAX_RANGES];
     struct pnp_rng rng;
     struct pnp_mac mac;
     struct pnp_protect prot;
-    struct pnp_chacha20 wrap[MAX_SHARES];
-    uint8_t mackey[PNP_MAC_KEY_LEN], tag[PNP_MAC_TAG_LEN], wkey[32], pblock[PNP_PROTECT_LEN];
+    struct pnp_chacha20 wrap[MAX_RANGES][MAX_SHARES];
+    uint8_t mackey[PNP_MAC_KEY_LEN], tag[PNP_MAC_TAG_LEN], wkey[32], pblock[MAX_RANGES][PNP_PROTECT_LEN];
     char err[512];
-    int ret = 1, in = -1;
-    struct stat st;
+    int ret = 1;
+    struct stat st[MAX_RANGES];
 
     struct pnp_progress prog;
     memset(&prog, 0, sizeof prog);
@@ -989,37 +1117,77 @@ int pnp_encrypt(const char *in_path, const char *out_opt, char *const *key_outs,
     memset(wrap, 0, sizeof wrap);
     memset(&ct, 0, sizeof ct);
     memset(key, 0, sizeof key);
+    memset(rs, 0, sizeof rs);
     ct.fd = -1;
-    for (int i = 0; i < nkeys; i++)
-        key[i].fd = -1;
+    for (int r = 0; r < MAX_RANGES; r++) {
+        rs[r].in = -1;
+        for (int i = 0; i < MAX_SHARES; i++)
+            key[r][i].fd = -1;
+    }
     memset(&rng, 0, sizeof rng);
 
-    if (check_locked() < 0 || (in = open_input(in_path, &st)) < 0)
+    if (check_locked() < 0)
         goto out;
-    if (v3 && container_size(in_path, (uint64_t)st.st_size, fo->size, &cn) < 0)
+    for (int r = 0; r < nr; r++) {
+        rs[r].path = r ? fo->hide->path[r - 1] : in_path;
+        if ((rs[r].in = open_input(rs[r].path, &st[r])) < 0)
+            goto out;
+        rs[r].len = (uint64_t)st[r].st_size;
+        rs[r].key = key[r], rs[r].key_path = key_path[r];
+        rs[r].wrap = po->on ? wrap[r] : NULL;
+        for (int q = 0; q < r; q++) {
+            if (st[q].st_dev == st[r].st_dev && st[q].st_ino == st[r].st_ino) {
+                say("%s is given twice: each hidden file must be a different file, and not the one encrypted",
+                    rs[r].path);
+                goto out;
+            }
+        }
+    }
+    /* the container's size comes from the file alone (or --size), so hidden files never change it: every
+     * container looks like a plain encryption of its file. They must fit in the slack. */
+    if (v3 && container_size(in_path, rs[0].len, fo->size, &cn) < 0)
         goto out;
+    if (nh) {
+        uint64_t need = 0;
+        for (int r = 0; r < nr; r++)
+            need += rs[r].len + PNP_MAC_TAG_LEN;
+        if (need > cn) {
+            say("the hidden files don't fit in %s's container (%s): it has room for %llu bytes beside the file, they "
+                "need %llu (each file + 16). Give a larger --size. Nothing was written.", in_path,
+                human_size(cn, sizes), (unsigned long long)(cn - rs[0].len - PNP_MAC_TAG_LEN),
+                (unsigned long long)(need - rs[0].len - PNP_MAC_TAG_LEN));
+            goto out;
+        }
+    }
     if (out_opt ? asprintf(&ct_path, "%s", out_opt) < 0 : asprintf(&ct_path, "%s.pnp", in_path) < 0) {
         ct_path = NULL;
         say("out of memory");
         goto out;
     }
-    if (make_key_paths(ct_path, key_outs, n_key_outs, shares, key_path) < 0)
+    if (make_key_paths(ct_path, key_outs, n_key_outs, shares, key_path[0]) < 0)
         goto out;
-    char *all[MAX_SHARES + 1];
-    all[0] = ct_path;
-    memcpy(all + 1, key_path, (size_t)nkeys * sizeof *all);
-    if (check_outputs(all, nkeys + 1, &st, force) < 0)
+    for (int h = 0; h < nh; h++)
+        if (hidden_key_paths(fo->hide->key_out[h], shares, key_path[1 + h]) < 0)
+            goto out;
+    char *all[MAX_OUTS];
+    int nall = 0;
+    all[nall++] = ct_path;
+    for (int r = 0; r < nr; r++)
+        for (int i = 0; i < nkeys; i++)
+            all[nall++] = key_path[r][i];
+    if (check_outputs(all, nall, st, nr, force) < 0)
         goto out;
-    note_leftovers(all, nkeys + 1);
+    note_leftovers(all, nall);
     if (open_sources(&rng, verbose, "pad") < 0)
         goto out;
     if (po->on) {
         /* the key material ChaCha20 encrypts: MAC key + pad (002), or the range prefix + the pad (003) */
-        uint64_t material = v3 ? PNP_RANGE_LEN + (fo->padded ? cn : (uint64_t)st.st_size)
-                               : (uint64_t)st.st_size + PNP_MAC_KEY_LEN;
-        if (material > PNP_PROTECT_MAX_BYTES) {
-            say("--protect works for files up to 256 GiB");
-            goto out;
+        for (int r = 0; r < nr; r++) {
+            uint64_t material = v3 ? PNP_RANGE_LEN + (fo->padded ? cn : rs[r].len) : rs[r].len + PNP_MAC_KEY_LEN;
+            if (material > PNP_PROTECT_MAX_BYTES) {
+                say("--protect works for files up to 256 GiB");
+                goto out;
+            }
         }
         long plen = get_passphrase(po->passfile, !po->passfile, err, sizeof err);
         if (plen < 0) {
@@ -1030,35 +1198,39 @@ int pnp_encrypt(const char *in_path, const char *out_opt, char *const *key_outs,
         if (!quiet && plen < 20)
             say("note: a short passphrase can be guessed however slow each guess is; for a strong one, run: pnp "
                 "--gen-passphrase");
-        if (pnp_protect_new(&prot, po->mib) < 0) {
-            say("getrandom: %s", strerror(errno));
-            goto out;
-        }
-        long avail;
-        if (check_kdf_lockable(&prot) < 0)
-            goto out;
-        if (memory_short(&prot, &avail) < 0) {
-            say("--protect needs about %u MiB of free memory here (and again on the computer that decrypts), but "
-                "only %ld MiB is available: choose less with --kdf-memory, or close other programs",
-                pnp_protect_need_mib(&prot), avail);
-            goto out;
-        }
-        if (!quiet)
-            say("protecting the key with the passphrase (Balloon and Argon2id, %u MiB, %u lanes)...", kdf_mib(&prot),
-                prot.argon_lanes);
-        kdf_progress_on();
-        int locked = pnp_protect_lock(&prot, pass, (size_t)plen, wkey);
-        kdf_progress_off();
-        if (locked < 0) {
-            say("can't get%s the %u MiB of memory --protect needs (choose less with --kdf-memory)",
-                strict ? " and lock" : "", kdf_mib(&prot));
-            goto out;
+        /* each key set its own salt, so its own ChaCha20 key: the keystream for share s is the same in every set
+         * with one salt, and the same keystream on two key materials would give away their XOR */
+        for (int r = 0; r < nr; r++) {
+            if (pnp_protect_new(&prot, po->mib) < 0) {
+                say("getrandom: %s", strerror(errno));
+                goto out;
+            }
+            long avail;
+            if (check_kdf_lockable(&prot) < 0)
+                goto out;
+            if (memory_short(&prot, &avail) < 0) {
+                say("--protect needs about %u MiB of free memory here (and again on the computer that decrypts), "
+                    "but only %ld MiB is available: choose less with --kdf-memory, or close other programs",
+                    pnp_protect_need_mib(&prot), avail);
+                goto out;
+            }
+            if (!quiet)
+                say("protecting the %s with the passphrase (Balloon and Argon2id, %u MiB, %u lanes)...",
+                    r ? "hidden file's key" : "key", kdf_mib(&prot), prot.argon_lanes);
+            kdf_progress_on();
+            int locked = pnp_protect_lock(&prot, pass, (size_t)plen, wkey);
+            kdf_progress_off();
+            if (locked < 0) {
+                say("can't get%s the %u MiB of memory --protect needs (choose less with --kdf-memory)",
+                    strict ? " and lock" : "", kdf_mib(&prot));
+                goto out;
+            }
+            pnp_protect_encode(&prot, pblock[r]);
+            for (int i = 0; i < nkeys; i++)
+                pnp_protect_stream(&wrap[r][i], wkey, shares ? i + 1 : 0);
+            explicit_bzero(wkey, sizeof wkey);
         }
         explicit_bzero(pass, PNP_PASS_MAX);
-        pnp_protect_encode(&prot, pblock);
-        for (int i = 0; i < nkeys; i++)
-            pnp_protect_stream(&wrap[i], wkey, shares ? i + 1 : 0);
-        explicit_bzero(wkey, sizeof wkey);
     }
 
     uint8_t header[SHARE_HEADER_LEN];
@@ -1067,30 +1239,36 @@ int pnp_encrypt(const char *in_path, const char *out_opt, char *const *key_outs,
         goto out;
     }
     /* each key file is created in its own folder, so with --key-out the key never touches the ciphertext's disk */
-    for (int i = 0; i < nkeys; i++) {
-        if (pnp_out_open(&key[i], key_path[i], 0600, err, sizeof err) < 0) {
-            say("%s", err);
-            goto out;
+    for (int r = 0; r < nr; r++) {
+        for (int i = 0; i < nkeys; i++) {
+            if (pnp_out_open(&key[r][i], key_path[r][i], 0600, err, sizeof err) < 0) {
+                say("%s", err);
+                goto out;
+            }
         }
     }
     if (pnp_out_open(&ct, ct_path, 0666, err, sizeof err) < 0) {
         say("%s", err);
         goto out;
     }
-    fence_in(all, nkeys + 1);
-    for (int i = 0; i < nkeys; i++) {
-        if (v3)
-            memcpy(header, shares ? (po->on ? MAGIC_SHARE_P : MAGIC_SHARE) : po->on ? MAGIC_KEY_P : MAGIC_KEY,
-                   MAGIC_LEN);
-        else
-            memcpy(header, shares ? (po->on ? MAGIC_SHARE_P_V2 : MAGIC_SHARE_V2) : po->on ? MAGIC_KEY_P_V2 : MAGIC_KEY_V2,
-                   MAGIC_LEN);
-        header[HEADER_LEN] = (uint8_t)(i + 1);
-        header[HEADER_LEN + 1] = (uint8_t)nkeys;
-        if (pnp_write_all(key[i].fd, header, shares ? SHARE_HEADER_LEN : HEADER_LEN) < 0 ||
-            (po->on && pnp_write_all(key[i].fd, pblock, sizeof pblock) < 0)) {
-            failed = key_path[i];
-            goto write_failed;
+    fence_in(all, nall);
+    /* every key carries the container's ID: hidden keys look exactly like the file's own */
+    for (int r = 0; r < nr; r++) {
+        for (int i = 0; i < nkeys; i++) {
+            if (v3)
+                memcpy(header, shares ? (po->on ? MAGIC_SHARE_P : MAGIC_SHARE) : po->on ? MAGIC_KEY_P : MAGIC_KEY,
+                       MAGIC_LEN);
+            else
+                memcpy(header, shares ? (po->on ? MAGIC_SHARE_P_V2 : MAGIC_SHARE_V2) : po->on ? MAGIC_KEY_P_V2
+                                                                                               : MAGIC_KEY_V2,
+                       MAGIC_LEN);
+            header[HEADER_LEN] = (uint8_t)(i + 1);
+            header[HEADER_LEN + 1] = (uint8_t)nkeys;
+            if (pnp_write_all(key[r][i].fd, header, shares ? SHARE_HEADER_LEN : HEADER_LEN) < 0 ||
+                (po->on && pnp_write_all(key[r][i].fd, pblock[r], PNP_PROTECT_LEN) < 0)) {
+                failed = key_path[r][i];
+                goto write_failed;
+            }
         }
     }
     memcpy(header, v3 ? MAGIC_CT : MAGIC_CT_V2, MAGIC_LEN);
@@ -1099,9 +1277,8 @@ int pnp_encrypt(const char *in_path, const char *out_opt, char *const *key_outs,
         goto write_failed;
     }
     if (v3) {
-        switch (encrypt_container(in, in_path, (uint64_t)st.st_size, cn, fo->padded, header + MAGIC_LEN, &ct, ct_path,
-                                  key, key_path, nkeys, &rng, po->on ? wrap : NULL, &prog, &failed, err,
-                                  sizeof err)) {
+        switch (encrypt_container(rs, nr, cn, fo->padded, header + MAGIC_LEN, &ct, ct_path, nkeys, &rng, &prog,
+                                  &failed, err, sizeof err)) {
         case ENC_OK: break;
         case ENC_RNG: goto rng_failed;
         case ENC_WRITE: goto write_failed;
@@ -1117,15 +1294,15 @@ int pnp_encrypt(const char *in_path, const char *out_opt, char *const *key_outs,
     } while (pnp_mac_key_fix(mackey) < 0);
     pnp_mac_init(&mac, mackey);
     pnp_mac_feed(&mac, header + MAGIC_LEN, ID_LEN);
-    if (write_key_material(key, key_path, nkeys, &rng, po->on ? wrap : NULL, mackey, sizeof mackey, &failed, err,
+    if (write_key_material(key[0], key_path[0], nkeys, &rng, rs[0].wrap, mackey, sizeof mackey, &failed, err,
                            sizeof err) < 0)
         goto material_failed;
 
-    pnp_progress_start(&prog, "encrypting", in_path, (uint64_t)st.st_size, !quiet);
+    pnp_progress_start(&prog, "encrypting", in_path, rs[0].len, !quiet);
     for (;;) {
         if (pnp_stop)
             goto out;
-        ssize_t n = read_some(in, buf_in, CHUNK);
+        ssize_t n = read_some(rs[0].in, buf_in, CHUNK);
         if (n < 0) {
             if (!pnp_stop)
                 say("can't read %s: %s", in_path, strerror(errno));
@@ -1142,7 +1319,7 @@ int pnp_encrypt(const char *in_path, const char *out_opt, char *const *key_outs,
             failed = ct_path;
             goto write_failed;
         }
-        if (write_key_material(key, key_path, nkeys, &rng, po->on ? wrap : NULL, buf_pad, (size_t)n, &failed, err,
+        if (write_key_material(key[0], key_path[0], nkeys, &rng, rs[0].wrap, buf_pad, (size_t)n, &failed, err,
                                sizeof err) < 0)
             goto material_failed;
         pnp_progress_add(&prog, (uint64_t)n);
@@ -1157,10 +1334,12 @@ place:
     /* With -f, the files being replaced are moved aside first, and deleted only once every new file is in place:
      * if anything below fails, discarding puts them back (fileio.c). So an old key is never lost. */
     if (force) {
-        for (int i = 0; i < nkeys; i++) {
-            if (pnp_out_aside(&key[i], err, sizeof err) < 0) {
-                say("%s", err);
-                goto out;
+        for (int r = 0; r < nr; r++) {
+            for (int i = 0; i < nkeys; i++) {
+                if (pnp_out_aside(&key[r][i], err, sizeof err) < 0) {
+                    say("%s", err);
+                    goto out;
+                }
             }
         }
         if (pnp_out_aside(&ct, err, sizeof err) < 0) {
@@ -1168,11 +1347,13 @@ place:
             goto out;
         }
     }
-    /* the key first: a ciphertext without its key would be lost data, a stray key is only noise */
-    for (int i = 0; i < nkeys; i++) {
-        if (pnp_out_commit(&key[i], 0, err, sizeof err) < 0) {
-            say("%s", err);
-            goto unplace;
+    /* the keys first: a ciphertext without its key would be lost data, a stray key is only noise */
+    for (int r = 0; r < nr; r++) {
+        for (int i = 0; i < nkeys; i++) {
+            if (pnp_out_commit(&key[r][i], 0, err, sizeof err) < 0) {
+                say("%s", err);
+                goto unplace;
+            }
         }
     }
     if (pnp_out_commit(&ct, 0, err, sizeof err) < 0) {
@@ -1180,36 +1361,51 @@ place:
         goto unplace;
     }
     pnp_sync_dir(ct_path);
-    for (int i = 0; i < nkeys; i++)
-        pnp_sync_dir(key_path[i]);
+    for (int r = 0; r < nr; r++)
+        for (int i = 0; i < nkeys; i++)
+            pnp_sync_dir(key_path[r][i]);
     pnp_out_drop_old(&ct);
-    for (int i = 0; i < nkeys; i++)
-        pnp_out_drop_old(&key[i]);
+    for (int r = 0; r < nr; r++)
+        for (int i = 0; i < nkeys; i++)
+            pnp_out_drop_old(&key[r][i]);
     char what[64] = "";
     if (v3)
         snprintf(what, sizeof what, " (a container of %s%s)", human_size(cn, sizes),
                  fo->padded ? ", padded key" : "");
     if (!quiet && !shares) {
-        say("wrote %s%s and %s%s. Keep the key secret and apart from the .pnp file.", ct_path, what, key_path[0],
+        say("wrote %s%s and %s%s. Keep the key secret and apart from the .pnp file.", ct_path, what, key_path[0][0],
             po->on ? " (protected with the passphrase)" : "");
     } else if (!quiet) {
         say("wrote %s%s, and its key as %d shares%s. All of them are needed to decrypt: keep them in different "
             "places.",
             ct_path, what, nkeys, po->on ? " (each protected with the passphrase)" : "");
-        for (int i = 0; i < nkeys; i++)
-        {
+        for (int i = 0; i < nkeys; i++) {
             char line[PATH_MAX];
-            snprintf(line, sizeof line, "%s", key_path[i]);
+            snprintf(line, sizeof line, "  %s", key_path[0][i]);
             pnp_clean(line);
-            fprintf(stderr, "  %s\n", line);
+            fprintf(stderr, "%s\n", line);
         }
     }
+    for (int h = 0; h < nh && !quiet; h++) {
+        say("hidden: %s, at its own place in the container, with its own key%s:", fo->hide->path[h],
+            shares ? " (shares)" : "");
+        for (int i = 0; i < nkeys; i++) {
+            char line[PATH_MAX];
+            snprintf(line, sizeof line, "  %s", key_path[1 + h][i]);
+            pnp_clean(line);
+            fprintf(stderr, "%s\n", line);
+        }
+    }
+    if (nh && !quiet)
+        say("keep the hidden keys apart from %s's key: anyone holding one key sees only random bytes where the others "
+            "are (docs/hidden.md)", in_path);
     ret = 0;
     goto out;
 
 unplace:
-    for (int i = 0; i < nkeys; i++)
-        pnp_out_unplace(&key[i]);
+    for (int r = 0; r < nr; r++)
+        for (int i = 0; i < nkeys; i++)
+            pnp_out_unplace(&key[r][i]);
     goto out;
 material_failed:
     if (failed)
@@ -1228,13 +1424,15 @@ out:
     explicit_bzero(wkey, sizeof wkey);
     explicit_bzero(wrap, sizeof wrap);
     pnp_rng_close(&rng); /* closes the sources (it needs rng's count) and wipes rng */
-    for (int i = 0; i < nkeys; i++) {
-        pnp_out_discard(&key[i]);
-        free(key_path[i]);
+    for (int r = 0; r < MAX_RANGES; r++) {
+        for (int i = 0; i < nkeys; i++) {
+            pnp_out_discard(&key[r][i]);
+            free(key_path[r][i]);
+        }
+        if (rs[r].in >= 0)
+            close(rs[r].in);
     }
     pnp_out_discard(&ct);
-    if (in >= 0)
-        close(in);
     free(ct_path);
     return ret;
 }
@@ -1639,6 +1837,11 @@ int pnp_decrypt(const char *ct_path, char *const *key_opts, int n_key_opts, cons
         /* with -q, the exit status is the answer */
         if (quiet)
             ;
+        else if (v3)
+            say("%s is whole for this key: the key %s, and its range (%llu bytes at offset %llu of a container of "
+                "%llu) passes the integrity check (nothing written)",
+                ct_path, nk > 1 ? "shares match it" : "matches it", (unsigned long long)r_len,
+                (unsigned long long)r_off, (unsigned long long)cn);
         else if (checked)
             say("%s is whole: its key %s, its size and its integrity check are right (%lld bytes; nothing written)",
                 ct_path, nk > 1 ? "shares match it" : "matches it", (long long)r_len);
@@ -1676,6 +1879,391 @@ out:
         free(kp[k]);
     }
     free(out_path);
+    return ret;
+}
+
+/* ---- --decoy (docs/hidden.md): a key made from the container alone
+ * For a range [off, off + L + 16) of the container, holding C (L bytes) then T (16): given an innocent file M' of L
+ * bytes, the key with pad P' = C XOR M', a fresh MAC key (k', s'), and tag pad T XOR t', where t' is the MAC of
+ * ID || off || L || M', decrypts the range to M' and passes its check. Over a real range C and T are uniform (the
+ * file and its tag XOR their pads), over noise they are noise; so P' and the tag pad are uniform too, and k', s'
+ * are fresh: container and decoy key are distributed exactly as an honest encryption of M' at that range, given
+ * that pads and noise are truly random (docs/research.md, Wegman and Carter). No real key is ever read. */
+
+/* whether two ranges of the circle of n bytes (offset, bytes including the tag) share a byte */
+static int ranges_overlap(uint64_t n, uint64_t a, uint64_t la, uint64_t b, uint64_t lb)
+{
+    return (b + n - a) % n < la || (a + n - b) % n < lb;
+}
+
+/* the smallest automatic container a file of len bytes gets: what a container of that size explains */
+static uint64_t bucket_of(uint64_t len)
+{
+    uint64_t b = PNP_CONTAINER_MIN;
+    while (b < len + PNP_MAC_TAG_LEN && b < (uint64_t)1 << 62)
+        b <<= 1;
+    return b;
+}
+
+/* whether path already holds a key or share of the container with this ID: a decoy never replaces one, even with
+ * -f (it may be the real key) */
+static int is_key_of(const char *path, const uint8_t *id)
+{
+    uint8_t b[PNP_HDR_MAX];
+    struct pnp_hdr h;
+    struct stat st;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
+    if (fd < 0)
+        return 0;
+    ssize_t n = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? read(fd, b, sizeof b) : -1;
+    close(fd);
+    return n > 0 && pnp_hdr_parse(b, (size_t)n, (uint64_t)st.st_size, &h) == PNP_HDR_OK &&
+           (h.kind == PNP_H_KEY || h.kind == PNP_H_SHARE) && memcmp(h.id, id, ID_LEN) == 0;
+}
+
+int pnp_decoy(const char *ct_path, const char *innocent, const struct decoy_opts *d, char *const *key_outs,
+              int n_key_outs, int shares, int force, int verbose, const struct protect_opts *po, int padded)
+{
+    int nkeys = shares >= 2 && shares <= MAX_SHARES ? shares : 1, ret = 1, in = -1;
+    if ((shares && nkeys != shares) || d->ncheck < 0 || d->ncheck > MAX_SHARES) {
+        say("--shares takes a number from 2 to %d, and --check-against at most %d keys", MAX_SHARES, MAX_SHARES);
+        return 2;
+    }
+    char *key_path[MAX_SHARES] = {0}, err[512], sizes[2][32];
+    const char *failed = NULL;
+    struct pnp_file ct;
+    struct pnp_out key[MAX_SHARES];
+    struct pnp_rng rng;
+    struct pnp_mac mac;
+    struct pnp_protect prot;
+    struct pnp_chacha20 wrap[MAX_SHARES];
+    struct pnp_progress prog;
+    uint8_t pre[PNP_RANGE_LEN], tag[PNP_MAC_TAG_LEN], t2[PNP_MAC_TAG_LEN], wkey[32], pblock[PNP_PROTECT_LEN];
+    uint64_t chk_off[MAX_SHARES], chk_len[MAX_SHARES], n, len, off = 0, pos;
+    struct stat st[2];
+    memset(&prog, 0, sizeof prog);
+    memset(&mac, 0, sizeof mac);
+    memset(wrap, 0, sizeof wrap);
+    memset(key, 0, sizeof key);
+    memset(&rng, 0, sizeof rng);
+    memset(pre, 0, sizeof pre);
+    for (int i = 0; i < MAX_SHARES; i++)
+        key[i].fd = -1;
+    ct.fd = -1;
+
+    if (check_locked() < 0 || open_pnp_file(ct_path, KIND_CT, &ct) < 0)
+        goto out;
+    if (ct.version != 3) {
+        say("%s is in format %d: decoy keys need a container (format 3, pnp's default since 0.1.0-alpha.15)", ct_path,
+            ct.version);
+        goto out;
+    }
+    n = (uint64_t)ct.body;
+    if ((in = open_input(innocent, &st[1])) < 0 || fstat(ct.fd, &st[0]) < 0)
+        goto out;
+    len = (uint64_t)st[1].st_size;
+    if (len > n - PNP_MAC_TAG_LEN) {
+        say("%s (%llu bytes) is too large for %s: a range in its container (%s) holds at most %llu bytes", innocent,
+            (unsigned long long)len, ct_path, human_size(n, sizes[0]), (unsigned long long)(n - PNP_MAC_TAG_LEN));
+        goto out;
+    }
+    /* the keys already shown: their ranges, read from their range prefixes */
+    for (int c = 0; c < d->ncheck; c++) {
+        struct pnp_file kf;
+        uint8_t p[16];
+        if (open_pnp_file(d->check[c], KIND_KEY, &kf) < 0)
+            goto out;
+        int fd = kf.fd, ok = 0;
+        if (memcmp(kf.id, ct.id, ID_LEN) != 0 || kf.version != 3)
+            say("--check-against %s isn't a key for %s", d->check[c], ct_path);
+        else if (kf.kind != KIND_KEY || kf.prot)
+            say("--check-against %s is a %s: give whole keys without a passphrase lock (the ones you have shown)",
+                d->check[c], kf.kind != KIND_KEY ? "key share" : "key locked with a passphrase");
+        else if (read_some(fd, p, sizeof p) != (ssize_t)sizeof p)
+            say("%s ended early or can't be read", d->check[c]);
+        else if ((chk_off[c] = get_le64(p)) >= n || (chk_len[c] = get_le64(p + 8)) > n - PNP_MAC_TAG_LEN)
+            say("--check-against %s is damaged (its range doesn't fit the container)", d->check[c]);
+        else
+            ok = 1, chk_len[c] += PNP_MAC_TAG_LEN;
+        close(fd);
+        if (!ok)
+            goto out;
+    }
+    if (d->at_set && d->at >= n) {
+        say("--at %llu is outside %s's container (offsets go from 0 to %llu)", (unsigned long long)d->at, ct_path,
+            (unsigned long long)(n - 1));
+        goto out;
+    }
+    if (n_key_outs == 0) {
+        say("say where the decoy key goes with --key-out (a folder, or a file name): %s.key is usually the real key",
+            ct_path);
+        ret = 2;
+        goto out;
+    }
+    if (make_key_paths(ct_path, key_outs, n_key_outs, shares, key_path) < 0)
+        goto out;
+    for (int i = 0; i < nkeys; i++) {
+        if (is_key_of(key_path[i], ct.id)) {
+            say("%s is already a key for %s (perhaps the real one): a decoy never replaces it, even with -f. Choose "
+                "another name with --key-out.", key_path[i], ct_path);
+            goto out;
+        }
+    }
+    if (check_outputs(key_path, nkeys, st, 2, force) < 0)
+        goto out;
+    for (int c = 0; c < d->ncheck && d->at_set; c++) {
+        if (ranges_overlap(n, d->at, len + PNP_MAC_TAG_LEN, chk_off[c], chk_len[c])) {
+            say("the decoy's range (%llu bytes at offset %llu) would overlap %s's, which has been shown: two keys "
+                "shown over the same bytes prove one of them is a decoy. Nothing was written.",
+                (unsigned long long)(len + PNP_MAC_TAG_LEN), (unsigned long long)d->at, d->check[c]);
+            goto out;
+        }
+    }
+    note_leftovers(key_path, nkeys);
+    if (open_sources(&rng, verbose, "decoy key") < 0)
+        goto out;
+    /* where: --at, or uniform on the circle like a real range, away from the keys already shown */
+    for (int tries = 0;; tries++) {
+        int clash = -1;
+        if (!d->at_set && rng_below(&rng, n, &off, err, sizeof err) < 0)
+            goto rng_failed;
+        if (d->at_set)
+            off = d->at;
+        for (int c = 0; c < d->ncheck && clash < 0; c++)
+            if (ranges_overlap(n, off, len + PNP_MAC_TAG_LEN, chk_off[c], chk_len[c]))
+                clash = c;
+        if (clash < 0)
+            break;
+        if (tries == 10000) {
+            say("the decoy's range (%llu bytes at offset %llu) would overlap %s's, which has been shown: two keys "
+                "shown over the same bytes prove one of them is a decoy. Nothing was written.",
+                (unsigned long long)(len + PNP_MAC_TAG_LEN), (unsigned long long)off, d->check[clash]);
+            goto out;
+        }
+    }
+    /* plausible totals: the container's size should be explained by something shown. A power-of-two container
+     * larger than 1 MiB is what an automatic encryption of a file in its bucket makes; if neither the decoy nor any
+     * key already shown is that large, the size says there's more. */
+    uint64_t largest = len;
+    for (int c = 0; c < d->ncheck; c++)
+        if (chk_len[c] - PNP_MAC_TAG_LEN > largest)
+            largest = chk_len[c] - PNP_MAC_TAG_LEN;
+    if (!quiet && (n & (n - 1)) == 0 && n > PNP_CONTAINER_MIN && bucket_of(largest) < n)
+        say("note: a file of %llu bytes would get a container of %s, not %s: %s. Show it together with the key of a "
+            "file that explains the size (and give that key to --check-against), or choose a larger innocent file.",
+            (unsigned long long)largest, human_size(bucket_of(largest), sizes[0]), human_size(n, sizes[1]),
+            d->ncheck ? "nothing shown explains this container's size" : "this decoy alone doesn't explain it");
+
+    if (po->on) {
+        if (PNP_RANGE_LEN + (padded ? n : len) > PNP_PROTECT_MAX_BYTES) {
+            say("--protect works for files up to 256 GiB");
+            goto out;
+        }
+        long plen = get_passphrase(po->passfile, !po->passfile, err, sizeof err), avail;
+        if (plen < 0) {
+            if (!pnp_stop)
+                say("%s", err);
+            goto out;
+        }
+        if (pnp_protect_new(&prot, po->mib) < 0) {
+            say("getrandom: %s", strerror(errno));
+            goto out;
+        }
+        if (check_kdf_lockable(&prot) < 0)
+            goto out;
+        if (memory_short(&prot, &avail) < 0) {
+            say("--protect needs about %u MiB of free memory here (and again on the computer that decrypts), but "
+                "only %ld MiB is available: choose less with --kdf-memory, or close other programs",
+                pnp_protect_need_mib(&prot), avail);
+            goto out;
+        }
+        if (!quiet)
+            say("protecting the decoy key with the passphrase (Balloon and Argon2id, %u MiB, %u lanes)...",
+                kdf_mib(&prot), prot.argon_lanes);
+        kdf_progress_on();
+        int locked = pnp_protect_lock(&prot, pass, (size_t)plen, wkey);
+        kdf_progress_off();
+        explicit_bzero(pass, PNP_PASS_MAX);
+        if (locked < 0) {
+            say("can't get%s the %u MiB of memory --protect needs (choose less with --kdf-memory)",
+                strict ? " and lock" : "", kdf_mib(&prot));
+            goto out;
+        }
+        pnp_protect_encode(&prot, pblock);
+        for (int i = 0; i < nkeys; i++)
+            pnp_protect_stream(&wrap[i], wkey, shares ? i + 1 : 0);
+        explicit_bzero(wkey, sizeof wkey);
+    }
+
+    /* the first pass: the innocent file's tag t' under a fresh MAC key, as a real encryption would make it */
+    put_le64(pre, off);
+    put_le64(pre + 8, len);
+    do {
+        if (pnp_rng_fill(&rng, pre + 16, PNP_MAC_KEY_LEN, err, sizeof err) < 0)
+            goto rng_failed;
+    } while (pnp_mac_key_fix(pre + 16) < 0);
+    pnp_progress_start(&prog, "making a decoy key", innocent, 2 * len + (padded ? n - len : 0), !quiet);
+    for (int pass_no = 0; pass_no < 2; pass_no++) {
+        pnp_mac_init(&mac, pre + 16);
+        pnp_mac_feed(&mac, ct.id, ID_LEN);
+        pnp_mac_feed(&mac, pre, 16);
+        if (lseek(in, 0, SEEK_SET) < 0) {
+            say("can't read %s: %s", innocent, strerror(errno));
+            goto out;
+        }
+        if (pass_no == 1) {
+            /* the tag pad: the stored tag T XOR t', so the range's last 16 bytes decrypt to t' */
+            pos = (off + len) % n;
+            if (ct_get(ct.fd, n, &pos, pre + 48, PNP_MAC_TAG_LEN) < 0) {
+                say("can't read %s: it ended early or changed", ct_path);
+                goto out;
+            }
+            for (size_t i = 0; i < PNP_MAC_TAG_LEN; i++)
+                pre[48 + i] ^= tag[i];
+            for (int i = 0; i < nkeys; i++) {
+                if (pnp_out_open(&key[i], key_path[i], 0600, err, sizeof err) < 0) {
+                    say("%s", err);
+                    goto out;
+                }
+            }
+            fence_in(key_path, nkeys);
+            uint8_t header[SHARE_HEADER_LEN];
+            memcpy(header, shares ? (po->on ? MAGIC_SHARE_P : MAGIC_SHARE) : po->on ? MAGIC_KEY_P : MAGIC_KEY,
+                   MAGIC_LEN);
+            memcpy(header + MAGIC_LEN, ct.id, ID_LEN);
+            header[HEADER_LEN + 1] = (uint8_t)nkeys;
+            for (int i = 0; i < nkeys; i++) {
+                header[HEADER_LEN] = (uint8_t)(i + 1);
+                if (pnp_write_all(key[i].fd, header, shares ? SHARE_HEADER_LEN : HEADER_LEN) < 0 ||
+                    (po->on && pnp_write_all(key[i].fd, pblock, sizeof pblock) < 0)) {
+                    failed = key_path[i];
+                    goto write_failed;
+                }
+            }
+            if (write_key_material(key, key_path, nkeys, &rng, po->on ? wrap : NULL, pre, sizeof pre, &failed, err,
+                                   sizeof err) < 0)
+                goto material_failed;
+        }
+        pos = off;
+        for (uint64_t left = len; left;) {
+            size_t k = left < CHUNK ? (size_t)left : CHUNK;
+            if (pnp_stop)
+                goto out;
+            if (read_some(in, buf_in, k) != (ssize_t)k) {
+                if (!pnp_stop)
+                    say("can't read %s, or it changed while pnp was reading it. Nothing was written.", innocent);
+                goto out;
+            }
+            pnp_mac_feed(&mac, buf_in, k);
+            if (pass_no == 1) {
+                /* the pad: what turns the container's bytes here into the innocent file's */
+                if (ct_get(ct.fd, n, &pos, buf_out, k) < 0) {
+                    say("can't read %s: it ended early or changed", ct_path);
+                    goto out;
+                }
+                for (size_t i = 0; i < k; i++)
+                    buf_pad[i] = buf_out[i] ^ buf_in[i];
+                if (write_key_material(key, key_path, nkeys, &rng, po->on ? wrap : NULL, buf_pad, k, &failed, err,
+                                       sizeof err) < 0)
+                    goto material_failed;
+            }
+            left -= k;
+            pnp_progress_add(&prog, k);
+        }
+        if (read_some(in, buf_in, 1) != 0) {
+            say("%s changed while pnp was reading it. Nothing was written.", innocent);
+            goto out;
+        }
+        pnp_mac_final(&mac, pass_no ? t2 : tag);
+    }
+    /* both passes read the same file: otherwise the key wouldn't open the range to what it was made from */
+    if (pnp_mac_tag_cmp(tag, t2) != 0) {
+        say("%s changed while pnp was reading it. Nothing was written.", innocent);
+        goto out;
+    }
+    for (uint64_t left = padded ? n - len : 0; left;) { /* the padded form's extra random bytes */
+        size_t k = left < CHUNK ? (size_t)left : CHUNK;
+        if (pnp_stop)
+            goto out;
+        if (pnp_rng_fill(&rng, buf_pad, k, err, sizeof err) < 0)
+            goto rng_failed;
+        if (write_key_material(key, key_path, nkeys, &rng, po->on ? wrap : NULL, buf_pad, k, &failed, err,
+                               sizeof err) < 0)
+            goto material_failed;
+        left -= k;
+        pnp_progress_add(&prog, k);
+    }
+    pnp_progress_end(&prog);
+    struct stat now;
+    if (fstat(ct.fd, &now) < 0 || now.st_size != ct.size || now.st_mtim.tv_sec != st[0].st_mtim.tv_sec ||
+        now.st_mtim.tv_nsec != st[0].st_mtim.tv_nsec) {
+        say("%s changed while pnp was reading it. Nothing was written.", ct_path);
+        goto out;
+    }
+    /* a key made today would carry today's times: give it the container's (its change time, ctime, can't be set) */
+    struct timespec times[2] = {st[0].st_atim, st[0].st_mtim};
+    for (int i = 0; i < nkeys; i++)
+        if (futimens(key[i].fd, times) < 0 && !quiet)
+            say("note: couldn't give %s the container's times (%s)", key_path[i], strerror(errno));
+    if (force)
+        for (int i = 0; i < nkeys; i++)
+            if (pnp_out_aside(&key[i], err, sizeof err) < 0) {
+                say("%s", err);
+                goto out;
+            }
+    for (int i = 0; i < nkeys; i++) {
+        if (pnp_out_commit(&key[i], 0, err, sizeof err) < 0) {
+            say("%s", err);
+            for (int j = 0; j < i; j++)
+                pnp_out_unplace(&key[j]);
+            goto out;
+        }
+    }
+    for (int i = 0; i < nkeys; i++) {
+        pnp_sync_dir(key_path[i]);
+        pnp_out_drop_old(&key[i]);
+    }
+    if (!quiet) {
+        say("wrote a decoy key%s for %s: it opens %llu bytes at offset %llu of the container to %s's contents%s. "
+            "Never keep it with the real key of the bytes it covers (docs/hidden.md).",
+            shares ? " as shares" : "", ct_path, (unsigned long long)len, (unsigned long long)off, innocent,
+            po->on ? " (protected with the passphrase)" : "");
+        for (int i = 0; i < nkeys; i++) {
+            char line[PATH_MAX];
+            snprintf(line, sizeof line, "  %s", key_path[i]);
+            pnp_clean(line);
+            fprintf(stderr, "%s\n", line);
+        }
+    }
+    ret = 0;
+    goto out;
+material_failed:
+    if (failed)
+        goto write_failed;
+rng_failed:
+    if (!pnp_stop)
+        say("%s. Nothing was written.", err);
+    goto out;
+write_failed:
+    say("can't write %s: %s", failed, strerror(errno));
+out:
+    pnp_progress_end(&prog);
+    wipe_buffers();
+    explicit_bzero(pre, sizeof pre);
+    explicit_bzero(tag, sizeof tag);
+    explicit_bzero(t2, sizeof t2);
+    explicit_bzero(&mac, sizeof mac);
+    explicit_bzero(wkey, sizeof wkey);
+    explicit_bzero(wrap, sizeof wrap);
+    pnp_rng_close(&rng);
+    for (int i = 0; i < nkeys; i++) {
+        pnp_out_discard(&key[i]);
+        free(key_path[i]);
+    }
+    if (ct.fd >= 0)
+        close(ct.fd);
+    if (in >= 0)
+        close(in);
     return ret;
 }
 
@@ -1866,7 +2454,7 @@ static int parse_int(const char *opt, const char *s, long lo, long hi, long *v)
 int main(int argc, char **argv)
 {
     enum { OPT_SOURCES = 256, OPT_KEY_OUT, OPT_SHARES, OPT_PROTECT, OPT_KDF_MEMORY, OPT_PASSFILE, OPT_GEN, OPT_VERIFY, OPT_STRICT,
-           OPT_FORMAT, OPT_SIZE, OPT_KEY_FORM };
+           OPT_FORMAT, OPT_SIZE, OPT_KEY_FORM, OPT_HIDE, OPT_HIDDEN_KEY_OUT, OPT_DECOY, OPT_AT, OPT_CHECK };
     static const struct option opts[] = {
         {"decrypt", no_argument, NULL, 'd'},         {"key", required_argument, NULL, 'k'},
         {"output", required_argument, NULL, 'o'},    {"force", no_argument, NULL, 'f'},
@@ -1879,12 +2467,20 @@ int main(int argc, char **argv)
         {"gen-passphrase", optional_argument, NULL, OPT_GEN}, {"verify", no_argument, NULL, OPT_VERIFY},
         {"strict", no_argument, NULL, OPT_STRICT},       {"format", required_argument, NULL, OPT_FORMAT},
         {"size", required_argument, NULL, OPT_SIZE},     {"key-form", required_argument, NULL, OPT_KEY_FORM},
+        {"hide", required_argument, NULL, OPT_HIDE},     {"hidden-key-out", required_argument, NULL, OPT_HIDDEN_KEY_OUT},
+        {"decoy", required_argument, NULL, OPT_DECOY},   {"at", required_argument, NULL, OPT_AT},
+        {"check-against", required_argument, NULL, OPT_CHECK},
         {NULL, 0, NULL, 0},
     };
     int dec = 0, verify = 0, force = 0, verbose = 0, sources = 0, shares = 0, nkeys = 0, nkey_outs = 0, gen = 0, kdf_set = 0, c;
     struct protect_opts po = {0, PNP_PROTECT_MIB, NULL};
-    struct format_opts fo = {3, 0, 0};
+    struct hide_opts hide = {0, {0}, {0}};
+    struct format_opts fo = {3, 0, 0, &hide};
     int format_set = 0, v3_set = 0; /* --format given; --size or --key-form given (003 only) */
+    int nhko = 0, nchecks = 0;      /* --hidden-key-out and --check-against given */
+    const char *decoy = NULL;       /* --decoy INNOCENT */
+    char *checks[MAX_SHARES];
+    struct decoy_opts dopt = {0, 0, checks, 0};
     long v;
     /* pairs and groups (seals, signatures, messages, kills, meetings): their own command line, gcli.c */
     if (argc > 1 && pnp_is_group_command(argv[1])) {
@@ -1952,6 +2548,40 @@ int main(int argc, char **argv)
                 return 2;
             }
             fo.padded = strcmp(optarg, "padded") == 0, v3_set = 1;
+            break;
+        case OPT_HIDE:
+            if (hide.n == MAX_HIDE) {
+                say("too many --hide (at most %d)", MAX_HIDE);
+                return 2;
+            }
+            hide.path[hide.n++] = optarg;
+            break;
+        case OPT_HIDDEN_KEY_OUT:
+            if (nhko == MAX_HIDE) {
+                say("too many --hidden-key-out (at most %d)", MAX_HIDE);
+                return 2;
+            }
+            hide.key_out[nhko++] = optarg;
+            break;
+        case OPT_DECOY: decoy = optarg; break;
+        case OPT_AT: {
+            char *end;
+            errno = 0;
+            dopt.at = strtoull(optarg, &end, 10);
+            if (errno || *end || end == optarg || *optarg == '-') {
+                say("--at takes an offset in bytes (pnp --verify shows a key's)");
+                return 2;
+            }
+            dopt.at_set = 1;
+            break;
+        }
+        case OPT_CHECK:
+            if (nchecks == MAX_SHARES) {
+                say("too many --check-against (at most %d)", MAX_SHARES);
+                return 2;
+            }
+            checks[nchecks++] = optarg;
+            dopt.ncheck = nchecks;
             break;
         case OPT_GEN:
             if (parse_int("--gen-passphrase", optarg ? optarg : "7", 5, 20, &v) < 0)
@@ -2031,6 +2661,29 @@ int main(int argc, char **argv)
             "shares, use -k)");
         return 2;
     }
+    if ((hide.n || nhko || decoy) && dec) {
+        say("--hide, --hidden-key-out and --decoy are for encrypting (to decrypt a hidden file or with a decoy key, "
+            "name its key with -k)");
+        return 2;
+    }
+    if (hide.n != nhko) {
+        say("give one --hidden-key-out for each --hide (%d --hide, %d --hidden-key-out): pnp never names a hidden key "
+            "itself", hide.n, nhko);
+        return 2;
+    }
+    if ((dopt.at_set || nchecks) && !decoy) {
+        say("--at and --check-against go with --decoy");
+        return 2;
+    }
+    if (decoy && (hide.n || format_set || fo.size || out_opt)) {
+        say("--decoy makes a key for a container that exists: --hide, --format, --size and -o don't go with it (name "
+            "the key with --key-out)");
+        return 2;
+    }
+    if (fo.version == 2 && hide.n) {
+        say("--hide needs a container (format 3); format 2 is as long as its one file");
+        return 2;
+    }
     if (fo.version == 2 && v3_set) {
         say("--size and --key-form are for containers (format 3); format 2 is always as long as the file");
         return 2;
@@ -2049,8 +2702,10 @@ int main(int argc, char **argv)
     }
     sandbox_cli = 1;
     sandbox_say = verbose;
-    int ret = dec ? pnp_decrypt(argv[optind], keys, nkeys, out_opt, force, po.passfile, verify)
-                  : pnp_encrypt(argv[optind], out_opt, key_outs, nkey_outs, shares, force, verbose, &po, &fo);
+    int ret = dec     ? pnp_decrypt(argv[optind], keys, nkeys, out_opt, force, po.passfile, verify)
+              : decoy ? pnp_decoy(argv[optind], decoy, &dopt, key_outs, nkey_outs, shares, force, verbose, &po,
+                                  fo.padded)
+                      : pnp_encrypt(argv[optind], out_opt, key_outs, nkey_outs, shares, force, verbose, &po, &fo);
     exit_for_signal();
     return ret;
 }

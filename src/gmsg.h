@@ -28,10 +28,16 @@ int seal_check(struct grp *g, const char *path, const uint8_t seal[SEAL_LEN], in
 int seal_check_mem(struct grp *g, const uint8_t *buf, size_t len, const uint8_t seal[SEAL_LEN], int lookahead,
                    struct seal_result *res, char *err, size_t errlen);
 
+#define MSG_PAD_AUTO UINT64_MAX /* --pad alone: the next power of two */
+#define MSG_PAD_MIN 4096         /* the smallest message --pad alone makes */
+
 /* Sends the file at in_path to member `to` as a message written to out_path (signed if sign). Kill notices known to
- * this cylinder travel inside it. 0, or -1 with the reason in err. */
-int msg_send(struct grp *g, struct grp_set *s, int to, const char *in_path, const char *out_path, int sign, int force,
-             char *err, size_t errlen);
+ * this cylinder travel inside it. pad_to: 0, MSG_PAD_AUTO, or the message file's size in bytes (--pad). 0, or -1
+ * with the reason in err. */
+int msg_send(struct grp *g, struct grp_set *s, int to, const char *in_path, const char *out_path, int sign,
+             uint64_t pad_to, int force, char *err, size_t errlen);
+/* the message file's size with padding pad_to, for a frame of L bytes before padding; 0 if pad_to is too small */
+uint64_t msg_padded_size(uint64_t L, uint64_t pad_to);
 
 struct msg_result {
     int from;
@@ -49,6 +55,11 @@ struct msg_result {
  * err. */
 int msg_receive(struct grp *g, const char *in_path, const char *out_path, int force, int lookahead,
                 struct msg_result *res, char *err, size_t errlen);
+
+/* Parses a decrypted frame (a kept .pnp-signed file is one) of len bytes in fd, for the group with ID gid and member
+ * me: 0 with where its content is and how long its padding is, -1 if it isn't a frame. For tests/fuzz. */
+int msg_frame_check(int fd, uint64_t len, const uint8_t gid[GRP_ID_LEN], int me, uint64_t *content_at,
+                    uint64_t *content_len, uint64_t *pad_len);
 
 /* Checks the signature inside a kept .pnp-signed file; the frame's content is what was signed. */
 int msg_verify_evidence(struct grp *g, const char *path, struct msg_result *res, char *err, size_t errlen);
