@@ -2,6 +2,10 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.4
+
+- Build: CI's Ubuntu containers install packages from GitHub's Azure mirror of the Ubuntu archive.
+
 ## 0.1.1-alpha.3
 
 - A failed send with `--reply` cleans up its half-made reply bundle only when both its paths are known (found by
