@@ -2,6 +2,13 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.3
+
+- A failed send with `--reply` cleans up its half-made reply bundle only when both its paths are known (found by
+  clang's static analyser).
+- Tests: the interactive paste checks send the paste in pieces, so they pass with the older script(1) on Ubuntu
+  22.04.
+
 ## 0.1.1-alpha.2
 
 - **Drop bundles** (PNP Remote, computationally secure only; docs/remote.md): let people who have never been in

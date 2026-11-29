@@ -403,11 +403,20 @@ check 'cmp -s "$RD/d/Dana.pnp-id.txt" <(as d --export-identity Dana.pnp-id.pub 2
 rtui_paste() { # $1: folder, $2: whose state, $3: keys before (printf format), $4: a file to paste, $5: keys after
     # The paste is held back until the paste screen is up (a condition, polled): written before pnp puts the
     # terminal in raw mode, it would go through the kernel's line editing, whose 4 KB buffer drops most of a 40 KB
-    # signed message. A real paste arrives on the paste screen, in raw mode.
+    # signed message. A real paste arrives on the paste screen, in raw mode. It goes in 1 KB pieces, each sent once
+    # the screen's byte count shows the one before arrived: script(1) from util-linux 2.37 (ubuntu 22.04) drops what
+    # it can't write to the terminal at once, so the whole 40 KB in one go lost most of it there.
     rm -f "$T/tui.out" "$T/keys.fifo" && mkfifo "$T/keys.fifo"
     { printf "$3"
       for _ in $(seq 600); do grep -q "Paste the whole text" "$T/tui.out" 2>/dev/null && break; sleep 0.05; done
-      cat "$4"; printf "$5"; } >"$T/keys.fifo" &
+      local size sent=0
+      size=$(stat -c %s "$4")
+      while (( sent < size )); do
+          tail -c +$((sent + 1)) "$4" | head -c 1024
+          sent=$(( sent + 1024 < size ? sent + 1024 : size ))
+          for _ in $(seq 600); do grep -q " $sent bytes" "$T/tui.out" 2>/dev/null && break; sleep 0.05; done
+      done
+      printf "$5"; } >"$T/keys.fifo" &
     (cd "$1" && TERM=xterm XDG_STATE_HOME="$2" PNP_TEST_MEDIA="$RD/media" timeout 120 script -fqec "$PNP" \
         "$T/tui.out" <"$T/keys.fifo" >/dev/null 2>&1)
     wait

@@ -968,7 +968,7 @@ static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ro
     }
     ret = 0;
 out:
-    if (ret && made_reply) { /* a failed send leaves no reply bundle behind */
+    if (ret && made_reply && reply && reply_key) { /* a failed send leaves no reply bundle behind */
         unlink(reply);
         unlink(reply_key);
     }
