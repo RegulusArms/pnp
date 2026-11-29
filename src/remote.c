@@ -454,10 +454,13 @@ enum { DB_CREATED = 24, DB_START = 28, DB_DAYS = 32, DB_COUNT = 36, DB_PK = 40, 
 /* private */
 enum { DK_COUNT = 24, DK_START = 28, DK_DAYS = 32, DK_GRACE = 36 };
 
+/* Callers pass bounded values (start <= 2932896, days <= 366, idx < 1000), but the sum is done in 64 bits and
+ * clamped anyway, so a value that slipped past a check can't wrap a date round into the past. */
 void rm_drop_window(int32_t start, uint32_t days, uint32_t idx, int32_t *first, int32_t *last)
 {
-    *first = start + (int32_t)(idx * days);
-    *last = *first + (int32_t)days - 1;
+    int64_t f = (int64_t)start + (int64_t)idx * days, l = f + days - 1;
+    *first = f > INT32_MAX ? INT32_MAX : (int32_t)f;
+    *last = l > INT32_MAX ? INT32_MAX : (int32_t)l;
 }
 
 int rm_drop_make(const char *pub_path, const char *priv_path, const struct rm_id *owner, uint32_t count,
@@ -579,9 +582,6 @@ int rm_bkey_read(const char *path, struct rm_bkey *k, uint8_t *states, size_t st
         k->start = (int32_t)get32(hdr + DK_START);
         k->days = get32(hdr + DK_DAYS);
         k->grace = get32(hdr + DK_GRACE);
-        int32_t first;
-        if (k->days >= 1 && k->days <= RM_DROP_DAYS_MAX && k->count <= RM_MAX_KEYS)
-            rm_drop_window(k->start, k->days, k->count ? k->count - 1 : 0, &first, &k->expires);
     } else {
         k->expires = (int32_t)get32(hdr + 28);
         memcpy(k->for_fp, hdr + 32, RM_FP_LEN);
@@ -592,6 +592,10 @@ int rm_bkey_read(const char *path, struct rm_bkey *k, uint8_t *states, size_t st
         (uint64_t)st.st_size != bkey_slots_at(k->count, k->prot) + (uint64_t)k->count * RM_SLOT) {
         snprintf(err, errlen, "%s: a damaged or incomplete private bundle", path);
         goto out;
+    }
+    if (k->drop) { /* only now: start, days and count are within bounds */
+        int32_t first;
+        rm_drop_window(k->start, k->days, k->count - 1, &first, &k->expires);
     }
     if (k->prot && (pread_full(fd, hdr + RM_BKEY_HDR, PNP_PROTECT_LEN, RM_BKEY_HDR) < 0 ||
                     pnp_protect_decode(&k->pp, hdr + RM_BKEY_HDR) < 0)) {

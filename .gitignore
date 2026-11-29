@@ -46,3 +46,6 @@ venv/
 
 # Build output (make, make deb)
 build/
+
+# Local CI runs (tests/ci-local.sh): logs, the .deb, fuzz crashes
+/.ci-local/

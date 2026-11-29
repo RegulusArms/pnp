@@ -2,6 +2,13 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.9
+
+- PNP Remote: reading a damaged private drop bundle with an out-of-range start date overflowed a date sum before the
+  file was refused (undefined behaviour, found by fuzzing; the file was still refused). Its dates are now worked out
+  only after the header passes its bounds checks, and in 64 bits.
+- For developers: `tests/ci-local.sh` runs the whole CI workflow locally, each job in a fresh container.
+
 ## 0.1.1-alpha.8
 
 - Build fix: the static-analysis step (cppcheck, scan-build) passes again; encrypting a container now checks its
