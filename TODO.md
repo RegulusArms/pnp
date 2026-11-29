@@ -49,6 +49,9 @@ come:
 
 - [ ] **An experimental profile:** oversized, non-standard parameters (larger FrodoKEM and Classic McEliece
   instances), clearly labelled as having no validated security estimate.
+- [ ] **Drop notices:** a signed, dated statement from a drop bundle's owner that pnp reads before sending (the
+  current bundle, keys retired early), so a retired drop bundle is refused instead of relying on senders reading a
+  web page.
 - [ ] **Re-reading the standards against the code:** FIPS 202, 203 and 205 and the FrodoKEM and Classic McEliece
   specifications, line by line (today the code agrees byte for byte with OpenSSL and liboqs on test vectors).
 - [ ] **Constant-time checks for the new code:** the compiler check that guards the MAC (docs/constant-time.md),

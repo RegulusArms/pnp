@@ -310,7 +310,7 @@ static int read_key(void) { return pnp_key_decode(stdin_byte, NULL); }
 enum { H_NONE, H_CT, H_KEY, H_SHARE };
 
 /* PNP Remote's files (rcli.c), told apart by their magics: none of them is ever a Native ciphertext or key */
-enum { R_NONE, R_PKG, R_ID_PUB, R_ID_PRIV, R_BUNDLE, R_BKEY, R_RSIG, R_RTEXT, R_IDTEXT };
+enum { R_NONE, R_PKG, R_ID_PUB, R_ID_PRIV, R_BUNDLE, R_BKEY, R_RSIG, R_RTEXT, R_IDTEXT, R_DROP, R_DKEY };
 
 struct hdr {
     int kind, prot, num, count;
@@ -332,12 +332,16 @@ static void peek(const char *path, struct hdr *h)
     ssize_t n = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? read(fd, b, sizeof b) : -1;
     close(fd);
     if (n >= RM_MAGIC_LEN) {
-        h->rkind = !memcmp(b, RM_MAGIC_PKG, RM_MAGIC_LEN)        ? R_PKG
+        h->rkind = !memcmp(b, RM_MAGIC_PKG, RM_MAGIC_LEN) || !memcmp(b, RM_MAGIC_PKG2, RM_MAGIC_LEN) ||
+                           !memcmp(b, RM_MAGIC_DPKG, RM_MAGIC_LEN) || !memcmp(b, RM_MAGIC_DPKG2, RM_MAGIC_LEN)
+                       ? R_PKG
                    : !memcmp(b, RM_MAGIC_ID_PUB, RM_MAGIC_LEN)   ? R_ID_PUB
                    : !memcmp(b, RM_MAGIC_ID_PRIV, RM_MAGIC_LEN) || !memcmp(b, RM_MAGIC_ID_PRIV_P, RM_MAGIC_LEN) ? R_ID_PRIV
                    : !memcmp(b, RM_MAGIC_BUNDLE, RM_MAGIC_LEN)   ? R_BUNDLE
                    : !memcmp(b, RM_MAGIC_BKEY, RM_MAGIC_LEN) || !memcmp(b, RM_MAGIC_BKEY_P, RM_MAGIC_LEN) ? R_BKEY
                    : !memcmp(b, RS_MAGIC, RM_MAGIC_LEN)          ? R_RSIG
+                   : !memcmp(b, RM_MAGIC_DROP, RM_MAGIC_LEN)     ? R_DROP
+                   : !memcmp(b, RM_MAGIC_DKEY, RM_MAGIC_LEN) || !memcmp(b, RM_MAGIC_DKEY_P, RM_MAGIC_LEN) ? R_DKEY
                                                                   : R_NONE;
         if (!h->rkind) { /* the text forms (rsign.c): a signed message, a public identity */
             int t = rs_text_kind((const char *)b, (size_t)n);
@@ -741,7 +745,8 @@ static void load_dir(void)
             en->dir = S_ISDIR(st.st_mode);
             en->size = st.st_size;
             if (S_ISREG(st.st_mode) && (ends_with(name, ".pnp") || strstr(name, ".key") || strstr(name, ".pnp-id") ||
-                                       strstr(name, ".pnp-bundle") || strstr(name, ".pnp-rsig")))
+                                       strstr(name, ".pnp-bundle") || strstr(name, ".pnp-rsig") ||
+                                       strstr(name, ".pnp-drop")))
                 peek(name, &en->h);
         }
         nents++;
@@ -873,7 +878,9 @@ static void detail(const struct entry *e)
             "A key bundle (public). Enter: its details", "A key bundle (private): keep it. Enter: its details",
             "A remote signature of a file (computational). Enter: check it",
             "A signed message (computational). Enter: check it and read it",
-            "A public identity as text (computational). Enter: its fingerprint, or trust it"};
+            "A public identity as text (computational). Enter: its fingerprint, or trust it",
+            "A drop bundle: anyone can send its owner files with it. Enter: its details",
+            "A drop bundle (private): keep it, it opens what's sent. Enter: its details"};
         cell(NULL, what[e->h.rkind], -1);
         endl();
         cell(S_DIM, "R: PNP Remote (send, sign, share your identity)", -1);
@@ -953,7 +960,8 @@ static void draw_browser(void)
         } else if (e->h.rkind) {
             static const char *const rk[] = {"", "remote package (computational)", "identity (public)",
                                              "identity (private)", "key bundle (public)", "key bundle (private)",
-                                             "remote signature", "signed message (text)", "identity (public, text)"};
+                                             "remote signature", "signed message (text)", "identity (public, text)",
+                                             "drop bundle (public)", "drop bundle (private)"};
             style = e->h.rkind == R_PKG ? c_cyan() : c_yellow();
             snprintf(info, sizeof info, "%s", rk[e->h.rkind]);
         } else {
@@ -2119,6 +2127,7 @@ static int run_remote(const char *what, int argc, char **argv)
 
 /* the files in the current folder whose header is of kind rkind: one chosen (malloc'd), or NULL */
 #define R_ID_ANYPUB 100 /* for pick_remote_file: a public identity, as a file or as text */
+#define R_ANYBUNDLE 101 /* a bundle made for you, or a drop bundle */
 
 static char *pick_remote_file(const char *title, const char *intro, int rkind)
 {
@@ -2126,14 +2135,18 @@ static char *pick_remote_file(const char *title, const char *intro, int rkind)
     int n = 0;
     for (int i = 0; i < nents && n < 64; i++)
         if (!ents[i].dir && (ents[i].h.rkind == rkind ||
-                             (rkind == R_ID_ANYPUB && (ents[i].h.rkind == R_ID_PUB || ents[i].h.rkind == R_IDTEXT))))
+                             (rkind == R_ID_ANYPUB && (ents[i].h.rkind == R_ID_PUB || ents[i].h.rkind == R_IDTEXT)) ||
+                             (rkind == R_ANYBUNDLE && (ents[i].h.rkind == R_BUNDLE || ents[i].h.rkind == R_DROP))))
             items[n++] = ents[i].name;
     if (!n) {
         static const char *const what[] = {"", "remote packages", "public identities (.pnp-id.pub)",
                                            "private identities (.pnp-id)", "key bundles (.pnp-bundle)",
                                            "private key bundles", "remote signatures", "signed messages",
-                                           "public identities as text"};
-        set_status(c_yellow(), "No %s in this folder", rkind == R_ID_ANYPUB ? "public identities" : what[rkind]);
+                                           "public identities as text", "drop bundles (.pnp-drop)",
+                                           "private drop bundles (.pnp-drop.key)"};
+        set_status(c_yellow(), "No %s in this folder", rkind == R_ID_ANYPUB    ? "public identities"
+                                                       : rkind == R_ANYBUNDLE ? "key bundles or drop bundles"
+                                                                              : what[rkind]);
         return NULL;
     }
     int c = menu(title, intro, items, n);
@@ -2153,7 +2166,7 @@ static int find_bundle_key(const char *pkg, char *out, size_t len)
         DIR *dp = opendir(dir);
         struct dirent *e;
         while (dp && (e = readdir(dp))) {
-            if (!ends_with(e->d_name, ".pnp-bundle.key"))
+            if (!ends_with(e->d_name, ".pnp-bundle.key") && !ends_with(e->d_name, ".pnp-drop.key"))
                 continue;
             snprintf(out, len, "%s/%s", dir, e->d_name);
             if (rm_bkey_read(out, &k, NULL, 0, err, sizeof err) == 0 && !memcmp(k.id, p.bundle_id, RM_ID_LEN)) {
@@ -2277,7 +2290,8 @@ static int ed_piece(const char *style, const char *a, size_t len)
     char buf[1024];
     int w = 0;
     size_t k = len < sizeof buf - 1 ? len : sizeof buf - 1;
-    memcpy(buf, a, k);
+    if (k) /* an empty editor has no buffer yet: memcpy from NULL is undefined even for 0 bytes */
+        memcpy(buf, a, k);
     buf[k] = 0;
     for (size_t i = 0; i < k; i++)
         w += (buf[i] & 0xc0) != 0x80;
@@ -2666,14 +2680,43 @@ static void remote_send(const struct entry *e)
     int nsel = 0;
     for (int i = 0; i < nents; i++)
         nsel += ents[i].sel && is_plain(&ents[i]);
-    char *bundle = pick_remote_file("Send with which key bundle?", "A bundle your correspondent made for you", R_BUNDLE);
+    char *bundle = pick_remote_file("Send with which key bundle?",
+                                    "A bundle your correspondent made for you, or someone's drop bundle", R_ANYBUNDLE);
     if (!bundle)
         return;
-    char *id = pick_remote_file("Sign it as which identity?", "Your private identity (every package is signed)",
-                                R_ID_PRIV);
-    if (!id) {
-        free(bundle);
-        return;
+    struct hdr bh;
+    peek(bundle, &bh);
+    char *id = NULL, reply[8] = "";
+    int anon = -1; /* a drop bundle: 0 a new identity, kept; 1 a new one, not kept; 2 one of yours */
+    if (bh.rkind == R_DROP) {
+        const char *who[] = {"A new identity for this package, kept beside it (to show later that you sent it)",
+                             "A new identity for this package, not kept (nothing links you to it)",
+                             "One of my identities in this folder (the owner sees its name and fingerprint)"};
+        anon = menu("Sign it as whom?", "Nothing outside the encryption says who sent it; inside, a signature does",
+                    who, 3);
+        if (anon < 0) {
+            free(bundle);
+            return;
+        }
+        const char *rp[] = {"No reply bundle", "Include a reply bundle (keys the owner can answer you with)"};
+        int r = menu("Can the owner answer?", "A reply bundle goes inside the package; you keep its private half",
+                     rp, 2);
+        if (r < 0 || (r == 1 && !input_line_t("Reply bundle", "Keys in it (each lets the owner send you one answer):",
+                                               "Type a number from 1 to 1000, Enter to use it, Esc to cancel.", reply,
+                                               sizeof reply))) {
+            free(bundle);
+            return;
+        }
+        if (r == 0)
+            reply[0] = 0;
+    }
+    if (anon < 0 || anon == 2) {
+        id = pick_remote_file("Sign it as which identity?", "Your private identity (every package is signed)",
+                              R_ID_PRIV);
+        if (!id) {
+            free(bundle);
+            return;
+        }
     }
     const char *sizes[] = {"Container size: automatic (the next power of two, at least 1 MiB)",
                            "Container size: type one (the same for every file hides even the size bucket)"};
@@ -2692,7 +2735,13 @@ static void remote_send(const struct entry *e)
     char **argv = calloc((size_t)nents + 10, sizeof *argv);
     if (argv && sc >= 0 && remote_warning_screen(what)) {
         int n = 0;
-        argv[n++] = "pnp", argv[n++] = "--to", argv[n++] = bundle, argv[n++] = "--identity", argv[n++] = id;
+        argv[n++] = "pnp", argv[n++] = "--to", argv[n++] = bundle;
+        if (id)
+            argv[n++] = "--identity", argv[n++] = id;
+        if (anon == 1)
+            argv[n++] = "--forget-identity";
+        if (reply[0])
+            argv[n++] = "--reply", argv[n++] = reply;
         if (sc == 1)
             argv[n++] = "--size", argv[n++] = size;
         argv[n++] = "--";
@@ -2791,6 +2840,60 @@ static void remote_bundle(void)
     free(theirs);
 }
 
+/* a drop bundle: keys anyone who trusts your identity can send with, one per period */
+static void remote_drop_make(void)
+{
+    char *mine = pick_remote_file("Your identity (the drop bundle's owner)?",
+                                  "Your private identity: it signs the drop bundle", R_ID_PRIV);
+    if (!mine)
+        return;
+    char count[8] = "13", days[8] = "7", start[16], grace[8] = "7";
+    grp_day_str(grp_today(0), start);
+    int lock = -1;
+    if (input_line_t("How many keys?", "Keys in the drop bundle (one for each period; about 1.4 MB each):",
+                     "Type a number from 1 to 1000, Enter to use it, Esc to cancel.", count, sizeof count) &&
+        input_line_t("Days per key", "Each key is for this many days (everyone sending in them uses it):",
+                     "Type a number from 1 to 366, Enter, or Esc.", days, sizeof days) &&
+        input_line_t("First day", "The first key's first day, YYYY-MM-DD:",
+                     "Type a date (today's is filled in), Enter, or Esc.", start, sizeof start) &&
+        input_line_t("Kept after", "Days each key's private half is kept after its days end (for late packages):",
+                     "Type a number from 0 to 365, Enter, or Esc.", grace, sizeof grace))
+        lock = ask_lock("the private drop bundle");
+    if (lock >= 0) {
+        char *argv[16];
+        int n = 0;
+        argv[n++] = "pnp", argv[n++] = "--remote-drop", argv[n++] = count, argv[n++] = "--identity", argv[n++] = mine;
+        argv[n++] = "--days", argv[n++] = days, argv[n++] = "--grace", argv[n++] = grace;
+        argv[n++] = "--start", argv[n++] = start;
+        if (lock)
+            argv[n++] = "--protect";
+        argv[n] = NULL;
+        run_remote("making a drop bundle", n, argv);
+    }
+    free(mine);
+}
+
+/* destroys drop keys before their time (a compromise, or a bundle replaced) */
+static void remote_retire(void)
+{
+    char *dk = pick_remote_file("Retire keys of which drop bundle?", "Your private drop bundle (.pnp-drop.key)",
+                                R_DKEY);
+    if (!dk)
+        return;
+    const char *which[] = {"Every key still live", "Some keys (type their numbers)"};
+    int w = menu("Which keys?", "Packages sent with a retired key can never be read", which, 2);
+    char nums[16] = "";
+    if (w == 1 && !input_line_t("Keys to retire", "A key number, or a range like 3-7:",
+                                "Type it, Enter to use it, Esc to cancel.", nums, sizeof nums))
+        w = -1;
+    const char *sure[] = {"No, go back", "Yes, destroy them now"};
+    if (w >= 0 && menu("Destroy them?", "Their private halves are overwritten: this can't be undone", sure, 2) == 1) {
+        char *argv[] = {"pnp", "--retire-drop", dk, w == 1 ? "--keys" : NULL, nums, NULL};
+        run_remote("retiring drop keys", w == 1 ? 5 : 3, argv);
+    }
+    free(dk);
+}
+
 /* R: PNP Remote, for people who can't meet */
 static void remote_screen(const struct entry *e)
 {
@@ -2816,14 +2919,23 @@ static void remote_screen(const struct entry *e)
     pnp_clean(sign);
     const char *items[] = {send, "Make my identity", "Trust someone's identity (a file, or pasted text)",
                            "Make a key bundle for someone", sign, "Write a message and sign it",
-                           "Check a signed message (paste it)", "Share my public identity as text", "Back"};
+                           "Check a signed message (paste it)", "Share my public identity as text",
+                           "Make a drop bundle (anyone can send to me, without saying who they are)",
+                           "Retire drop keys early", "Back"};
     int pos = 0;
     for (;;) {
         int c = menu_at("PNP Remote: for people who can't meet",
-                        "COMPUTATIONAL SECURITY only, never part of the P = NP claim. Meet first when you can.", items, 9,
+                        "COMPUTATIONAL SECURITY only, never part of the P = NP claim. Meet first when you can.", items, 11,
                         &pos);
-        if (c < 0 || c == 8)
+        if (c < 0 || c == 10)
             return;
+        if (c == 8 || c == 9) {
+            if (c == 8)
+                remote_drop_make();
+            else
+                remote_retire();
+            continue;
+        }
         if (c == 4 && !can_send) {
             set_status(c_yellow(), "Go back, move to the file to sign, then press R again");
             continue;
@@ -2954,6 +3066,7 @@ int pnp_tui(void)
     refresh_all();
     pnp_group_interactive();
     pnp_remote_interactive();
+    pnp_remote_sweep(1); /* drop keys whose time is over (rcli.c); quietly: the screen is about to be taken over */
     term_enter();
     for (int quit = 0; !quit && !pnp_stop;) {
         draw_browser();

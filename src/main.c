@@ -267,6 +267,9 @@ static void usage(FILE *f)
             "       pnp --to BUNDLE --identity MY.pnp-id [--size N] FILE...\n"
             "       pnp --remote-sign FILE --identity MY.pnp-id [--text] | --remote-verify SIG [FILE]\n"
             "       pnp --export-identity ID [-o FILE] | --trust - (paste an identity's text)\n"
+            "       pnp --remote-drop N --identity MY.pnp-id [--days D] [--start DATE] [--grace G]\n"
+            "       pnp --to DROP.pnp-drop [--identity MY.pnp-id | --forget-identity] [--reply N] FILE...\n"
+            "       pnp --retire-drop NAME.pnp-drop.key [--keys N|N-M]\n"
             "                                    PNP Remote, for people who can't meet: COMPUTATIONAL SECURITY\n"
             "                                    only, never part of the P = NP claim (man pnp: PNP REMOTE)\n"
             "\n"
@@ -1738,6 +1741,7 @@ static int gen_passphrase(int n, int verbose)
 /* ---- for PNP Remote (rcli.c): the same sources, passphrases and messages as encrypting and decrypting ---- */
 
 void pnp_set_quiet(int q) { quiet = q; }
+int pnp_is_quiet(void) { return quiet; }
 
 int pnp_rng_start(struct pnp_rng *rng, int verbose, const char *what)
 {
@@ -1885,6 +1889,7 @@ int main(int argc, char **argv)
     /* pairs and groups (seals, signatures, messages, kills, meetings): their own command line, gcli.c */
     if (argc > 1 && pnp_is_group_command(argv[1])) {
         setup_process();
+        pnp_remote_sweep(0); /* drop keys whose time is over (rcli.c), as at every run */
         int ret = pnp_group_cli(argc, argv);
         exit_for_signal();
         return ret;
@@ -2036,6 +2041,7 @@ int main(int argc, char **argv)
         say("--kdf-memory and --passphrase-file go with --protect");
         return 2;
     }
+    pnp_remote_sweep(quiet); /* drop keys whose time is over are destroyed at every run (rcli.c) */
     if (dec && pnp_is_remote_package(argv[optind])) { /* a PNP Remote package: rcli.c decrypts it */
         int ret = pnp_remote_decrypt(argv[optind], keys, nkeys, out_opt, force, po.passfile, verify);
         exit_for_signal();

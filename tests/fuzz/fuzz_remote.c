@@ -1,6 +1,6 @@
-/* Fuzzing PNP Remote's file readers (src/remote.c, src/rsign.c): identities, bundles, private bundles, packages,
- * signatures, signed messages, identities as text and lists of files all arrive from someone else (a correspondent, or whoever is in
- * between). The first byte picks the reader; the rest is the file.
+/* Fuzzing PNP Remote's file readers (src/remote.c, src/rsign.c): identities, bundles and drop bundles, private
+ * bundles, packages, signatures, signed messages, identities as text, lists of files and drop packages' sender
+ * blocks all arrive from someone else (a correspondent, an anonymous sender, or whoever is in between). The first byte picks the reader; the rest is the file.
  * Inputs are small (fuzz-run's -max_len), so bundles and packages, which are at least a megabyte, exercise their
  * header and size checks; identities are parsed whole. */
 #define _GNU_SOURCE
@@ -27,7 +27,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     char path[64], err[1024];
     snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
-    switch (data[0] % 8) {
+    switch (data[0] % 9) {
     case 0: {
         struct rm_id id;
         if (rm_id_read(&id, path, NULL, err, sizeof err) == 0) {
@@ -46,14 +46,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     case 1: {
         struct rm_bundle b;
-        if (rm_bundle_read(path, &b, err, sizeof err) == 0 && (b.count < 1 || b.count > RM_MAX_KEYS))
+        if (rm_bundle_read(path, &b, err, sizeof err) == 0 &&
+            (b.count < 1 || b.count > RM_MAX_KEYS || (b.drop && (b.days < 1 || b.days > RM_DROP_DAYS_MAX))))
             abort();
         break;
     }
     case 2: {
         struct rm_bkey k;
         uint8_t states[RM_MAX_KEYS];
-        if (rm_bkey_read(path, &k, states, sizeof states, err, sizeof err) == 0 && (k.count < 1 || k.count > RM_MAX_KEYS))
+        if (rm_bkey_read(path, &k, states, sizeof states, err, sizeof err) == 0 &&
+            (k.count < 1 || k.count > RM_MAX_KEYS || (k.drop && (k.days < 1 || k.grace > RM_GRACE_MAX))))
             abort();
         break;
     }
@@ -102,6 +104,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 if (!rm_name_ok(l.names[i], strlen(l.names[i])) || strchr(l.names[i], '/'))
                     abort();
             rm_list_free(&l);
+        }
+        break;
+    }
+    case 8: { /* a drop package's sender block (inside the container, from whoever sent it) */
+        if (size - 1 < RM_SENDER_LEN)
+            break;
+        struct rm_id id;
+        uint64_t rl;
+        if (rm_sender_parse(data + 1, &id, &rl, err, sizeof err) == 0) {
+            size_t l = strlen(id.label);
+            if (l < 1 || l > RM_LABEL_MAX || id.has_sk || rl > RM_REPLY_MAX)
+                abort();
         }
         break;
     }

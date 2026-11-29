@@ -3,6 +3,8 @@
  * State, under $XDG_STATE_HOME/pnp (~/.local/state/pnp), folders 0700 and files 0600:
  *   identities/FINGERPRINT.pnp-id.pub   identities the user has confirmed (--trust); nothing is trusted otherwise
  *   remote/BUNDLEID                     the sender's record of the bundle's keys: one byte per key, 1 once used
+ *   drops                               the private drop bundles made here (one path per line): their keys are
+ *                                       destroyed when their time is over, checked at every run (pnp_remote_sweep)
  * Every remote encrypt and decrypt prints the warning (rm_warning), whatever -q says. */
 #define _GNU_SOURCE
 #include "rcli.h"
@@ -87,7 +89,8 @@ void pnp_remote_warning(void)
 }
 
 static const char *const COMMANDS[] = {"--remote-identity", "--fingerprint", "--trust", "--remote-keygen", "--to",
-                                       "--bundle-info", "--remote-sign", "--remote-verify", "--export-identity", NULL};
+                                       "--bundle-info", "--remote-sign", "--remote-verify", "--export-identity",
+                                       "--remote-drop", "--retire-drop", NULL};
 
 int pnp_is_remote_command(int argc, char **argv)
 {
@@ -129,6 +132,18 @@ static char *state_dir(const char *sub)
         }
     }
     return p;
+}
+
+/* the same path without making anything (for reading: a run that never used PNP Remote leaves no trace) */
+static char *state_path(const char *sub)
+{
+    const char *x = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
+    char *p;
+    if (x && *x)
+        return asprintf(&p, "%s/pnp/%s", x, sub) < 0 ? NULL : p;
+    if (home && *home)
+        return asprintf(&p, "%s/.local/state/pnp/%s", home, sub) < 0 ? NULL : p;
+    return NULL;
 }
 
 static void hex(const uint8_t *b, size_t n, char *out)
@@ -219,6 +234,10 @@ struct ropts {
     long expires_days;
     uint64_t size;
     struct protect_opts po;
+    /* drop bundles */
+    int days_set, start_set, grace_set, forget;
+    long days, grace, reply, keys_from, keys_to;
+    int32_t start;
 };
 
 static const char *g_passfile;
@@ -541,6 +560,186 @@ out:
     return ret;
 }
 
+/* ---- drop bundles ---- */
+
+/* remembers a private drop bundle (its absolute path) so its keys are destroyed on time; -1 after saying why */
+static int drop_register(const char *priv)
+{
+    char *dir = state_dir(""), *reg = NULL, *abs = realpath(priv, NULL), *line = NULL;
+    int ret = -1, fd = -1;
+    if (!dir || !abs || asprintf(&reg, "%sdrops", dir) < 0 || asprintf(&line, "%s\n", abs) < 0 ||
+        strchr(abs, '\n')) {
+        say("can't record %s in pnp's state folder: destroy its keys yourself with pnp --retire-drop", priv);
+        goto out;
+    }
+    fd = open(reg, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0 || pnp_write_all(fd, line, strlen(line)) < 0 || fsync(fd) < 0) {
+        say("can't record %s in %s (%s): destroy its keys yourself with pnp --retire-drop", priv, reg,
+            strerror(errno));
+        goto out;
+    }
+    ret = 0;
+out:
+    if (fd >= 0)
+        close(fd);
+    free(dir);
+    free(reg);
+    free(abs);
+    free(line);
+    return ret;
+}
+
+void pnp_remote_sweep(int q)
+{
+    char *reg = state_path("drops");
+    int fd = reg ? open(reg, O_RDONLY | O_CLOEXEC) : -1;
+    free(reg);
+    if (fd < 0)
+        return; /* no drop bundles made here */
+    char *buf = malloc(1 << 20);
+    ssize_t n = buf ? read(fd, buf, (1 << 20) - 1) : -1;
+    close(fd);
+    if (n <= 0) {
+        free(buf);
+        return;
+    }
+    buf[n] = 0;
+    int32_t today = grp_today(0);
+    for (char *line = buf, *nl; *line; line = nl + 1) {
+        nl = strchr(line, '\n');
+        if (!nl)
+            break;
+        *nl = 0;
+        char err[1024];
+        if (!*line || access(line, F_OK) < 0) /* moved, deleted, or on a drive that isn't here: next time */
+            continue;
+        int d = rm_drop_sweep(line, today, err, sizeof err);
+        if (d < 0)
+            say("warning: couldn't check the drop keys in %s: %s", line, err);
+        else if (d > 0 && !q)
+            say("destroyed %d drop key%s in %s: %s time was over", d, d == 1 ? "" : "s", line,
+                d == 1 ? "its" : "their");
+    }
+    free(buf);
+}
+
+static int cmd_drop(long count, const struct ropts *o)
+{
+    char err[1024];
+    struct rm_id owner;
+    struct pnp_rng rng;
+    struct pnp_protect pp;
+    uint8_t key[32], t[4];
+    int ret = 1, rng_open = 0;
+    char *pub = NULL, *priv = NULL;
+    memset(&owner, 0, sizeof owner);
+    if (!o->identity) {
+        say("--remote-drop needs --identity YOUR.pnp-id (it signs the drop bundle)");
+        return 2;
+    }
+    if (read_id(&owner, o->identity, 1) < 0)
+        goto out;
+    int32_t start = o->start_set ? o->start : grp_today(0);
+    uint32_t days = o->days_set ? (uint32_t)o->days : 7, grace = o->grace_set ? (uint32_t)o->grace : 7;
+    {
+        int32_t f0, l0;
+        rm_drop_window(start, days, (uint32_t)count - 1, &f0, &l0);
+        if (l0 + (int32_t)grace < grp_today(0)) {
+            say("--start: every key's time would already be over (days and grace past); choose a later start");
+            goto out;
+        }
+    }
+    char op[RM_LABEL_MAX + 1], file[2 * RM_LABEL_MAX], tag[9], day[16], day2[16];
+    if (pnp_rng_start(&rng, o->verbose, "drop bundle") < 0)
+        goto out;
+    rng_open = 1;
+    if (pnp_rng_fill(&rng, t, sizeof t, err, sizeof err) < 0) {
+        say("%s", err);
+        goto out;
+    }
+    hex(t, sizeof t, tag);
+    name_part(owner.label, op, sizeof op);
+    grp_day_str(start, day);
+    snprintf(file, sizeof file, "%s-drop-%s-%s.pnp-drop", op, day, tag);
+    pub = join(o->out, file);
+    if (!pub || asprintf(&priv, "%s.key", pub) < 0)
+        goto out;
+    if (o->po.on && pnp_protect_make(&pp, key, &o->po, "the private drop bundle") < 0)
+        goto out;
+    note("making %ld drop keys (Classic McEliece 8192128 + FrodoKEM-1344 + ML-KEM-1024 each; about 1.4 MB and a "
+         "second or two per key)...", count);
+    if (rm_drop_make(pub, priv, &owner, (uint32_t)count, start, days, grace, o->po.on ? &pp : NULL, key, o->force,
+                     &rng, keygen_progress, err, sizeof err) < 0) {
+        say("%s", err);
+        goto out;
+    }
+    drop_register(priv);
+    int32_t first, last;
+    rm_drop_window(start, days, (uint32_t)count - 1, &first, &last);
+    grp_day_str(last, day2);
+    note("made %s (publish it: whoever trusts your identity can send you files with it without telling you who "
+         "they are) and %s (keep it: it opens what they send)", pub, priv);
+    note("%ld keys of %u day%s each, %s to %s; each key's private half is destroyed %u day%s after its days end",
+         count, days, days == 1 ? "" : "s", day, day2, grace, grace == 1 ? "" : "s");
+    note("note: everyone sending in a key's days uses that same key, so whoever takes %s before a key is destroyed "
+         "can read everything sent with it (no forward secrecy within a key's lifetime)", priv);
+    uint32_t over = 0; /* a --start in the past: keys whose time is already over */
+    for (uint32_t i = 0; i < (uint32_t)count; i++) {
+        rm_drop_window(start, days, i, &first, &last);
+        over += last + (int32_t)grace < grp_today(0);
+    }
+    if (over)
+        say("note: the first %u key%s' time is already over (their days and %u days of grace have passed): pnp "
+            "destroys them at its next run. A later --start avoids making them", over, over == 1 ? "" : "s", grace);
+    ret = 0;
+out:
+    if (rng_open)
+        pnp_rng_close(&rng);
+    explicit_bzero(&owner, sizeof owner);
+    explicit_bzero(key, sizeof key);
+    free(pub);
+    free(priv);
+    return ret;
+}
+
+static int cmd_retire(const char *path, const struct ropts *o)
+{
+    char err[1024];
+    struct rm_bkey k;
+    uint8_t states[RM_MAX_KEYS];
+    if (rm_bkey_read(path, &k, states, sizeof states, err, sizeof err) < 0) {
+        say("%s", err);
+        return 1;
+    }
+    if (!k.drop) {
+        say("%s isn't a private drop bundle (a paired bundle's keys are destroyed as they're used)", path);
+        return 1;
+    }
+    long from = o->keys_from ? o->keys_from : 1, to = o->keys_to ? o->keys_to : (long)k.count;
+    if (to > (long)k.count) {
+        say("this drop bundle has %u keys", k.count);
+        return 2;
+    }
+    int n = 0;
+    for (long i = from - 1; i < to; i++) {
+        if (states[i])
+            continue;
+        if (rm_bkey_destroy(path, &k, (uint32_t)i, err, sizeof err) < 0) {
+            say("%s", err);
+            return 1;
+        }
+        n++;
+    }
+    if (n)
+        note("destroyed %d drop key%s (%ld to %ld) in %s: packages sent with %s can no longer be read", n,
+             n == 1 ? "" : "s", from, to, path, n == 1 ? "it" : "them");
+    else
+        note("keys %ld to %ld of %s were already destroyed", from, to, path);
+    note("senders still have the public drop bundle: publish a new one, and say which keys are retired (pnp "
+         "--remote-sign --text makes a signed statement)");
+    return 0;
+}
+
 /* the sender's record for bundle b: picks and marks the lowest unused key (fsynced before anything is written);
  * -1 after saying why */
 static int take_key(const struct rm_bundle *b, uint32_t *idx)
@@ -593,16 +792,21 @@ static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ro
     struct pnp_rng rng;
     uint8_t myfp[RM_FP_LEN], ownfp[RM_FP_LEN];
     int ret = 1, rng_open = 0;
-    char *out = NULL;
+    char *out = NULL, *reply = NULL, *reply_key = NULL, *keep = NULL;
+    int made_reply = 0;
     memset(&me, 0, sizeof me);
-    if (!o->identity) {
-        say("--to needs --identity YOUR.pnp-id: every package is signed, so the recipient knows it's from you");
-        return 2;
-    }
     pnp_remote_warning();
     if (rm_bundle_read(bundle, &b, err, sizeof err) < 0) {
         say("%s", err);
         return 1;
+    }
+    if (!b.drop && !o->identity) {
+        say("--to needs --identity YOUR.pnp-id: every package is signed, so the recipient knows it's from you");
+        return 2;
+    }
+    if (!b.drop && (o->reply || o->forget)) {
+        say("--reply and --forget-identity go with a drop bundle; this is a bundle made for one correspondent");
+        return 2;
     }
     rm_fingerprint(b.owner_pk, ownfp);
     if (trusted(ownfp, &owner) < 0) {
@@ -610,16 +814,31 @@ static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ro
             "--trust THEIR.pnp-id.pub", b.owner_label);
         return 1;
     }
-    if (read_id(&me, o->identity, 1) < 0)
+    if (o->identity && read_id(&me, o->identity, 1) < 0)
         goto out;
     rm_fingerprint(me.pk, myfp);
-    if (memcmp(myfp, b.for_fp, RM_FP_LEN)) {
+    int32_t today = grp_today(0);
+    uint32_t idx = 0;
+    if (b.drop) { /* the key for today: anyone may use it */
+        int32_t first, last;
+        char day[16];
+        if (today < b.start) {
+            grp_day_str(b.start, day);
+            say("this drop bundle's first key is for %s onwards: it can't be used yet", day);
+            goto out;
+        }
+        if (today > b.expires) {
+            grp_day_str(b.expires, day);
+            say("this drop bundle's last key ended on %s: look for %s's current drop bundle", day, b.owner_label);
+            goto out;
+        }
+        idx = (uint32_t)(today - b.start) / b.days;
+        rm_drop_window(b.start, b.days, idx, &first, &last);
+    } else if (memcmp(myfp, b.for_fp, RM_FP_LEN)) {
         say("this bundle was made for someone else, not for %s: each correspondent needs their own bundle (two "
             "senders using one would pick the same keys)", me.label);
         goto out;
-    }
-    int32_t today = grp_today(0);
-    if (b.expires && today > b.expires) {
+    } else if (b.expires && today > b.expires) {
         char day[16];
         grp_day_str(b.expires, day);
         say("this bundle expired on %s: ask %s for a new one", day, b.owner_label);
@@ -632,6 +851,17 @@ static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ro
         out = NULL;
     if (!out)
         goto out;
+    if (b.drop && ((o->reply && (asprintf(&reply, "%s.reply.pnp-bundle", out) < 0 ||
+                                 asprintf(&reply_key, "%s.key", reply) < 0)) ||
+                   (!o->identity && !o->forget && asprintf(&keep, "%s.sender.pnp-id", out) < 0)))
+        goto out;
+    for (const char *f, *const *fp = (const char *const[]){reply, reply_key, keep, NULL}; (f = *fp); fp++) {
+        struct stat st;
+        if (!o->force && lstat(f, &st) == 0) { /* checked before anything is made */
+            say("%s already exists (use -f to replace it)", f);
+            goto out;
+        }
+    }
     const char *paths[16] = {bundle, out, o->identity};
     int np = 3;
     for (int i = 0; i < nin && np < 16; i++) { /* the files' folders (each different one, up to the fence's room) */
@@ -669,33 +899,114 @@ static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ro
     if (pnp_rng_start(&rng, o->verbose, "package") < 0)
         goto out;
     rng_open = 1;
+    if (b.drop && !o->identity) { /* a new identity, for this package alone */
+        if (rm_id_new(&me, "anonymous", &rng, err, sizeof err) < 0) {
+            say("%s", err);
+            goto out;
+        }
+        rm_fingerprint(me.pk, myfp);
+    }
     if (np < 16) /* more different folders than the fence takes: run without it rather than fail */
         fence(paths, np);
-    uint32_t idx;
-    if (take_key(&b, &idx) < 0)
+    if (b.drop) {
+        int32_t first, last;
+        char d1[16], d2[16], fps[80];
+        rm_drop_window(b.start, b.days, idx, &first, &last);
+        grp_day_str(first, d1), grp_day_str(last, d2), rm_fp_str(myfp, fps);
+        note("drop key %u of %u (for %s to %s; everyone sending to %s in those days uses it)", idx + 1, b.count, d1, d2,
+             b.owner_label);
+        note("signing as %s, fingerprint %s%s", me.label, fps, o->identity ? "" : " (a new identity, made for this "
+                                                                                  "package)");
+        if (o->reply) { /* a bundle for the drop's owner to answer with, owned by the identity that signs */
+            uint8_t ownfp2[RM_FP_LEN];
+            rm_fingerprint(b.owner_pk, ownfp2);
+            note("making a reply bundle of %ld key%s for %s...", o->reply, o->reply == 1 ? "" : "s", b.owner_label);
+            made_reply = 1;
+            if (rm_bundle_make(reply, reply_key, &me, ownfp2, (uint32_t)o->reply, today + 365, NULL, NULL, o->force,
+                               &rng, keygen_progress, err, sizeof err) < 0) {
+                say("%s", err);
+                goto out;
+            }
+        }
+    } else if (take_key(&b, &idx) < 0) {
         goto out;
+    }
     if (nin > 1)
         note("encrypting %d files for %s with key %u of %u (signing takes a few seconds)...", nin, b.owner_label,
              idx + 1, b.count);
     else
         note("encrypting %s for %s with key %u of %u (signing takes a few seconds)...", in, b.owner_label, idx + 1,
              b.count);
-    if (rm_pkg_encrypt((const char *const *)ins, nin, out, bundle, &b, idx, &me, o->size, o->force, &rng, err,
-                       sizeof err) < 0) {
-        say("%s (key %u is recorded as used all the same: a key is never risked twice)", err, idx + 1);
+    if (rm_pkg_encrypt((const char *const *)ins, nin, out, bundle, &b, idx, &me, b.drop ? reply : NULL, o->size,
+                       o->force, &rng, err, sizeof err) < 0) {
+        if (b.drop)
+            say("%s", err);
+        else
+            say("%s (key %u is recorded as used all the same: a key is never risked twice)", err, idx + 1);
         goto out;
     }
     if (nin > 1)
         note("wrote %s: %d files (their names inside, encrypted), PNP Remote, COMPUTATIONAL SECURITY", out, nin);
     else
         note("wrote %s: PNP Remote, COMPUTATIONAL SECURITY", out);
+    if (b.drop) {
+        if (reply) { /* its public half went inside the package */
+            unlink(reply);
+            note("kept %s: it opens %s's answers (they get its public half inside the package)", reply_key,
+                 b.owner_label);
+        }
+        if (keep) {
+            if (rm_id_write_priv(&me, keep, NULL, NULL, o->force, err, sizeof err) < 0)
+                say("warning: the package was written, but your identity for it couldn't be kept: %s", err);
+            else
+                note("kept %s, the identity that signed it: with it you can show later that you sent this package "
+                     "(pnp --remote-sign). Delete it to leave nothing that links you to it.", keep);
+        } else if (!o->identity) {
+            note("the identity that signed it wasn't kept (--forget-identity)");
+        }
+        note("nothing outside the encryption says who sent it");
+    }
     ret = 0;
 out:
+    if (ret && made_reply) { /* a failed send leaves no reply bundle behind */
+        unlink(reply);
+        unlink(reply_key);
+    }
     if (rng_open)
         pnp_rng_close(&rng);
     explicit_bzero(&me, sizeof me);
     free(out);
+    free(reply);
+    free(reply_key);
+    free(keep);
     return ret;
+}
+
+/* a drop bundle's days: its keys, today's key, and (the owner's view, states given) how many are live */
+static void drop_days(int32_t start, uint32_t days, uint32_t count, uint32_t grace, int priv, const uint8_t *states)
+{
+    char d1[16], d2[16];
+    int32_t first, last, today = grp_today(0);
+    rm_drop_window(start, days, count - 1, &first, &last);
+    grp_day_str(start, d1), grp_day_str(last, d2);
+    printf("keys: %u, %u day%s each, %s to %s\n", count, days, days == 1 ? "" : "s", d1, d2);
+    printf("each key's private half is destroyed %u day%s after its days end\n", grace, grace == 1 ? "" : "s");
+    if (today < start)
+        printf("today: before the first key\n");
+    else if (today > last)
+        printf("today: after the last key (the bundle is over)\n");
+    else {
+        uint32_t i = (uint32_t)(today - start) / days;
+        rm_drop_window(start, days, i, &first, &last);
+        grp_day_str(first, d1), grp_day_str(last, d2);
+        printf("today: key %u (%s to %s)\n", i + 1, d1, d2);
+    }
+    if (priv > 0 && states) {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < count; i++)
+            n += states[i] != 0;
+        printf("live: %u, destroyed or retired: %u\n", count - n, n);
+    }
 }
 
 static int cmd_info(const char *path)
@@ -704,7 +1015,23 @@ static int cmd_info(const char *path)
     struct rm_bundle b;
     struct rm_bkey k;
     uint8_t states[RM_MAX_KEYS];
-    if (rm_bundle_read(path, &b, err, sizeof err) == 0) {
+    err[0] = 0;
+    int isb = rm_bundle_read(path, &b, err, sizeof err) == 0;
+    if (!isb && strstr(err, "signature")) { /* a bundle whose owner's signature fails isn't shown as one */
+        say("%s", err);
+        return 1;
+    }
+    if (isb && b.drop) {
+        uint8_t fp[RM_FP_LEN];
+        char fps[80];
+        hex(b.id, RM_ID_LEN, h);
+        rm_fingerprint(b.owner_pk, fp);
+        rm_fp_str(fp, fps);
+        printf("public drop bundle %s\nowner: %s\nowner's fingerprint: %s\n", h, b.owner_label, fps);
+        drop_days(b.start, b.days, b.count, b.grace, 0, NULL);
+        return 0;
+    }
+    if (isb) {
         hex(b.id, RM_ID_LEN, h);
         printf("public key bundle %s\nowner: %s\n", h, b.owner_label);
         struct rm_id f;
@@ -735,6 +1062,12 @@ static int cmd_info(const char *path)
         for (uint32_t i = 0; i < b.count; i++)
             n += used[i] != 0;
         printf("keys: %u, used by you: %u, left: %u\n", b.count, n, b.count - n);
+        return 0;
+    }
+    if (rm_bkey_read(path, &k, states, sizeof states, err, sizeof err) == 0 && k.drop) {
+        hex(k.id, RM_ID_LEN, h);
+        printf("private drop bundle %s%s\n", h, k.prot ? " (locked with a passphrase)" : "");
+        drop_days(k.start, k.days, k.count, k.grace, 1, states);
         return 0;
     }
     if (rm_bkey_read(path, &k, states, sizeof states, err, sizeof err) == 0) {
@@ -1149,7 +1482,8 @@ static char *find_bkey(const char *pkg, const uint8_t id[RM_ID_LEN], char *const
         struct dirent *e;
         while (dp && !found && (e = readdir(dp))) {
             size_t l = strlen(e->d_name);
-            if (l < 15 || strcmp(e->d_name + l - 15, ".pnp-bundle.key") != 0)
+            if ((l < 15 || strcmp(e->d_name + l - 15, ".pnp-bundle.key") != 0) &&
+                (l < 13 || strcmp(e->d_name + l - 13, ".pnp-drop.key") != 0))
                 continue;
             char *p = join(dirs[d], e->d_name);
             if (p && rm_bkey_read(p, &k, NULL, 0, err, sizeof err) == 0 && !memcmp(k.id, id, RM_ID_LEN))
@@ -1174,7 +1508,8 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
     struct rm_id sender;
     uint8_t key[32] = {0}; /* filled by pnp_protect_open when the bundle is locked */
     int ret = 1;
-    char *bkey = NULL, *out = NULL;
+    char *bkey = NULL, *out = NULL, *sender_path = NULL, *reply_path = NULL;
+    quiet = pnp_is_quiet(); /* -q, from pnp_decrypt's command line */
     pnp_remote_warning();
     if (rm_pkg_peek(pkg, &p, err, sizeof err) < 0) {
         say("%s", err);
@@ -1182,15 +1517,21 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
     }
     bkey = find_bkey(pkg, p.bundle_id, keys, nkeys);
     if (!bkey) {
-        say("no private bundle for %s: give it with -k NAME.pnp-bundle.key (it's the bundle you made for the "
-            "sender)", pkg);
+        if (p.drop)
+            say("no private drop bundle for %s: give it with -k NAME.pnp-drop.key (the drop bundle it was sent with)",
+                pkg);
+        else
+            say("no private bundle for %s: give it with -k NAME.pnp-bundle.key (it's the bundle you made for the "
+                "sender)", pkg);
         return 1;
     }
     if (rm_bkey_read(bkey, &k, NULL, 0, err, sizeof err) < 0) {
         say("%s", err);
         goto out;
     }
-    if (trusted(k.for_fp, &sender) < 0) {
+    if (p.drop)
+        memset(&sender, 0, sizeof sender); /* a drop package's sender is inside it */
+    else if (trusted(k.for_fp, &sender) < 0) {
         say("the bundle was made for an identity that is no longer in your trusted identities: trust it again "
             "(pnp --trust) to check this package's signature");
         goto out;
@@ -1210,6 +1551,19 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
         if (!out)
             goto out;
     }
+    struct rm_drop_info di;
+    memset(&di, 0, sizeof di);
+    if (p.drop && out) { /* its side files: the sender's public identity, and a reply bundle if there is one */
+        if (asprintf(&sender_path, "%s.from.pnp-id.pub", out) < 0 || asprintf(&reply_path, "%s.reply.pnp-bundle", out) < 0)
+            goto out;
+        struct stat st;
+        for (int i = 0; i < 2 && !force; i++)
+            if (lstat(i ? reply_path : sender_path, &st) == 0) {
+                say("%s already exists (use -f to replace it)", i ? reply_path : sender_path);
+                goto out;
+            }
+        di.sender_path = sender_path, di.reply_path = reply_path;
+    }
     if (k.prot) {
         g_passfile = passfile;
         if (pnp_protect_open(&k.pp, key, passfile, "the private bundle") < 0)
@@ -1217,19 +1571,49 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
     }
     const char *paths[] = {pkg, bkey, out};
     fence(paths, 3);
-    note("checking %s's signature, then decrypting (PNP Remote: COMPUTATIONAL SECURITY)...", sender.label);
+    if (p.drop)
+        note("decrypting with drop key %u, then checking the signature inside (PNP Remote: COMPUTATIONAL "
+             "SECURITY)...", (unsigned)p.idx + 1);
+    else
+        note("checking %s's signature, then decrypting (PNP Remote: COMPUTATIONAL SECURITY)...", sender.label);
     char *files = NULL;
-    if (rm_pkg_decrypt(pkg, bkey, sender.pk, k.prot ? key : NULL, out, force, verify, &files, err, sizeof err) < 0) {
+    if (rm_pkg_decrypt(pkg, bkey, p.drop ? NULL : sender.pk, k.prot ? key : NULL, out, force, verify, &files,
+                       p.drop ? &di : NULL, err, sizeof err) < 0) {
         say("%s", err);
         goto out;
     }
     if (err[0])
         say("warning: %s", err);
+    char who[RM_LABEL_MAX + 32] = "";
+    if (p.drop) { /* who signed it: nothing more is known than this identity, unless it's one you trust */
+        uint8_t fp[RM_FP_LEN];
+        char fps[80], label[RM_LABEL_MAX + 1];
+        struct rm_id t;
+        rm_fingerprint(di.sender.pk, fp);
+        rm_fp_str(fp, fps);
+        if (trusted(fp, &t) == 0) {
+            snprintf(label, sizeof label, "%s", t.label);
+            snprintf(who, sizeof who, "%s (a trusted identity)", label);
+            note("signed by %s, a trusted identity, fingerprint %s", label, fps);
+        } else {
+            snprintf(who, sizeof who, "an unknown sender");
+            note("signed by an identity you don't trust, named \"%s\" (anyone can pick any name), fingerprint %s",
+                 di.sender.label, fps);
+        }
+    }
     int nf = 0;
     for (const char *f = files; f && *f; f++)
         nf += *f == '\n';
-    if (verify)
+    if (verify && p.drop)
+        note("%s checks out: intact, signed by the identity inside%s (nothing written)", pkg,
+             di.has_reply ? ", with a reply bundle" : "");
+    else if (verify)
         note("%s checks out: signed by %s, intact (nothing written; the key was kept)", pkg, sender.label);
+    else if (p.drop && files)
+        note("wrote the folder %s with %d files: from %s (signature checked), PNP Remote, COMPUTATIONAL SECURITY",
+             out, nf, who);
+    else if (p.drop)
+        note("wrote %s: from %s (signature checked), PNP Remote, COMPUTATIONAL SECURITY", out, who);
     else if (files)
         note("wrote the folder %s with %d files: from %s (signature checked), PNP Remote, COMPUTATIONAL SECURITY; "
              "key %u destroyed", out, nf, sender.label, (unsigned)p.idx + 1);
@@ -1241,11 +1625,24 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
         note("  %s", f);
     }
     free(files);
+    if (p.drop && !verify) {
+        char d1[16], d2[16];
+        grp_day_str(di.first, d1), grp_day_str(di.last, d2);
+        note("the sender's public identity: %s (trust it with pnp --trust to answer, or to check what it signs "
+             "later)", sender_path);
+        if (di.has_reply)
+            note("a reply bundle came with it: %s (trust the sender's identity, then pnp --to %s --identity "
+                 "YOUR.pnp-id FILE)", reply_path, reply_path);
+        note("drop key %u (for %s to %s) stays until its time is over: others may send with it", (unsigned)p.idx + 1,
+             d1, d2);
+    }
     ret = 0;
 out:
     explicit_bzero(key, sizeof key);
     free(bkey);
     free(out);
+    free(sender_path);
+    free(reply_path);
     return ret;
 }
 
@@ -1256,7 +1653,8 @@ int pnp_is_remote_package(const char *path)
     if (fd < 0)
         return 0;
     int r = read(fd, m, sizeof m) == (ssize_t)sizeof m &&
-            (!memcmp(m, RM_MAGIC_PKG, RM_MAGIC_LEN) || !memcmp(m, RM_MAGIC_PKG2, RM_MAGIC_LEN));
+            (!memcmp(m, RM_MAGIC_PKG, RM_MAGIC_LEN) || !memcmp(m, RM_MAGIC_PKG2, RM_MAGIC_LEN) ||
+             !memcmp(m, RM_MAGIC_DPKG, RM_MAGIC_LEN) || !memcmp(m, RM_MAGIC_DPKG2, RM_MAGIC_LEN));
     close(fd);
     return r;
 }
@@ -1266,7 +1664,8 @@ int pnp_is_remote_package(const char *path)
 int pnp_remote_cli(int argc, char **argv)
 {
     enum { O_IDENTITY = 400, O_FP, O_TRUST, O_KEYGEN, O_TO, O_INFO, O_ID, O_FOR, O_EXPIRES, O_INDEF, O_PROTECT, O_KDF,
-           O_PASSFILE, O_SIZE, O_SIGN, O_VERIFY, O_EXPORT, O_TEXT };
+           O_PASSFILE, O_SIZE, O_SIGN, O_VERIFY, O_EXPORT, O_TEXT, O_DROP, O_RETIRE, O_DAYS, O_START, O_GRACE, O_KEYS,
+           O_REPLY, O_FORGET };
     static const struct option lo[] = {
         {"remote-identity", required_argument, NULL, O_IDENTITY}, {"fingerprint", no_argument, NULL, O_FP},
         {"trust", no_argument, NULL, O_TRUST},       {"remote-keygen", required_argument, NULL, O_KEYGEN},
@@ -1277,6 +1676,10 @@ int pnp_remote_cli(int argc, char **argv)
         {"passphrase-file", required_argument, NULL, O_PASSFILE}, {"size", required_argument, NULL, O_SIZE},
         {"remote-sign", required_argument, NULL, O_SIGN}, {"remote-verify", required_argument, NULL, O_VERIFY},
         {"export-identity", required_argument, NULL, O_EXPORT}, {"text", no_argument, NULL, O_TEXT},
+        {"remote-drop", required_argument, NULL, O_DROP}, {"retire-drop", required_argument, NULL, O_RETIRE},
+        {"days", required_argument, NULL, O_DAYS},   {"start", required_argument, NULL, O_START},
+        {"grace", required_argument, NULL, O_GRACE}, {"keys", required_argument, NULL, O_KEYS},
+        {"reply", required_argument, NULL, O_REPLY}, {"forget-identity", no_argument, NULL, O_FORGET},
         {"output", required_argument, NULL, 'o'},    {"force", no_argument, NULL, 'f'},
         {"quiet", no_argument, NULL, 'q'},           {"verbose", no_argument, NULL, 'v'},
         {NULL, 0, NULL, 0},
@@ -1292,7 +1695,7 @@ int pnp_remote_cli(int argc, char **argv)
         char *end;
         switch (c) {
         case O_IDENTITY: case O_FP: case O_TRUST: case O_KEYGEN: case O_TO: case O_INFO: case O_SIGN: case O_VERIFY:
-        case O_EXPORT:
+        case O_EXPORT: case O_DROP: case O_RETIRE:
             if (cmd) {
                 say("one command at a time");
                 return 2;
@@ -1311,6 +1714,45 @@ int pnp_remote_cli(int argc, char **argv)
             o.expires_set = 1;
             break;
         case O_INDEF: o.indefinite = 1; break;
+        case O_DAYS: case O_GRACE: case O_REPLY: {
+            long lo2 = c == O_DAYS ? 1 : c == O_GRACE ? 0 : 1, hi = c == O_DAYS ? RM_DROP_DAYS_MAX : c == O_GRACE
+                                                                                                   ? RM_GRACE_MAX
+                                                                                                   : RM_MAX_KEYS;
+            errno = 0;
+            long v = strtol(optarg, &end, 10);
+            if (errno || *end || end == optarg || v < lo2 || v > hi) {
+                say("--%s takes a number from %ld to %ld", c == O_DAYS ? "days" : c == O_GRACE ? "grace" : "reply", lo2,
+                    hi);
+                return 2;
+            }
+            if (c == O_DAYS)
+                o.days = v, o.days_set = 1;
+            else if (c == O_GRACE)
+                o.grace = v, o.grace_set = 1;
+            else
+                o.reply = v;
+            break;
+        }
+        case O_START:
+            if (grp_parse_day(optarg, &o.start) < 0) {
+                say("--start takes a date, YYYY-MM-DD");
+                return 2;
+            }
+            o.start_set = 1;
+            break;
+        case O_KEYS: {
+            errno = 0;
+            o.keys_from = strtol(optarg, &end, 10);
+            o.keys_to = o.keys_from;
+            if (!errno && *end == '-')
+                o.keys_to = strtol(end + 1, &end, 10);
+            if (errno || *end || o.keys_from < 1 || o.keys_to < o.keys_from || o.keys_to > RM_MAX_KEYS) {
+                say("--keys takes a key number, or a range like 3-7");
+                return 2;
+            }
+            break;
+        }
+        case O_FORGET: o.forget = 1; break;
         case O_TEXT: o.text = 1; break;
         case O_PROTECT: o.po.on = 1; break;
         case O_KDF:
@@ -1361,6 +1803,23 @@ int pnp_remote_cli(int argc, char **argv)
         say("--text goes with --remote-sign");
         return 2;
     }
+    if ((o.days_set || o.start_set || o.grace_set) && cmd != O_DROP) {
+        say("--days, --start and --grace go with --remote-drop");
+        return 2;
+    }
+    if (o.keys_from && cmd != O_RETIRE) {
+        say("--keys goes with --retire-drop");
+        return 2;
+    }
+    if ((o.reply || o.forget) && cmd != O_TO) {
+        say("--reply and --forget-identity go with --to (and a drop bundle)");
+        return 2;
+    }
+    if (o.forget && o.identity) {
+        say("--forget-identity is for the new identity --to makes when you give no --identity");
+        return 2;
+    }
+    pnp_remote_sweep(quiet);
     int nargs = argc - optind;
     switch (cmd) {
     case O_IDENTITY:
@@ -1410,6 +1869,20 @@ int pnp_remote_cli(int argc, char **argv)
             return 2;
         }
         return cmd_export(cmdarg, &o);
+    case O_DROP:
+        errno = 0;
+        count = strtol(cmdarg, NULL, 10);
+        if (count < 1 || count > RM_MAX_KEYS || nargs) {
+            say("--remote-drop N: N keys, from 1 to %d", RM_MAX_KEYS);
+            return 2;
+        }
+        return cmd_drop(count, &o);
+    case O_RETIRE:
+        if (nargs) {
+            say("--retire-drop FILE.pnp-drop.key [--keys N|N-M]");
+            return 2;
+        }
+        return cmd_retire(cmdarg, &o);
     }
     return 2;
 }

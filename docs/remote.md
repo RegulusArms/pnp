@@ -18,7 +18,7 @@ pnp names each way of protecting a file by the kind of security it gives, not by
 | --- | --- | --- |
 | PNP Native | Pads exchanged in person: one-time pad + one-time MAC. The reason pnp exists. | INFORMATION-THEORETIC CONFIDENTIALITY |
 | PNP Protected | `--protect`: a memory-hard KDF over a passphrase, an extra lock on a Native key. | COMPUTATIONAL SECURITY |
-| PNP Remote | Three key encapsulations combined, single-use keys, signed packages. | COMPUTATIONAL SECURITY |
+| PNP Remote | Three key encapsulations combined, single-use keys, signed packages. Drop bundles: keys anyone may send with, one per period. | COMPUTATIONAL SECURITY |
 
 Native's guarantee holds when the pad is uniformly random, at least as long as the file, never reused, kept secret
 in transit and in storage, and the computers at both ends aren't compromised.
@@ -87,6 +87,7 @@ an attacker nothing). So each sacrifice PNP Remote makes names the attack it mak
 | Each key generated from its own randomness (its own code, its own lattice) | No precomputation shared across keys |
 | An unstructured lattice (FrodoKEM) beside a structured one (ML-KEM) | A hedge against attacks that use ring or module structure |
 | Hash-based signatures (SLH-DSA) | Forging needs a break of the hash function, not of any number-theoretic problem |
+| Drop keys rotated every period (a week by default), private halves destroyed after it | Limits what one stolen or broken drop key opens to one period's packages (a drop key gives up single use, see below) |
 
 Costs that would fall only on the user (slow key generation for its own sake, cipher cascades on the file itself)
 are left out.
@@ -196,6 +197,68 @@ then type `yes` after comparing the fingerprint) or `pnp --trust FILE` on the sa
 `--trust` and `--remote-keygen --for` take the text form wherever they take a `.pnp-id.pub` file. Text is easy to
 swap in transit, so the fingerprint comparison over another channel matters as much as ever.
 
+## Drop bundles: anyone may send, without saying who they are
+
+A paired bundle needs the two people to know each other first: it's made **for** one correspondent. A **drop
+bundle** is for people who have never been in touch. A journalist, say, publishes one: whoever trusts the
+journalist's identity can send a file with it, and nothing outside the encryption says who sent it. A drop bundle
+doesn't decide how files travel (a web page, a mailbox, a drive): pnp works on files only.
+
+**Drop keys, reused within a period.** A drop bundle holds N keys, each for a period of days (7 by default): key 1
+for the first period, key 2 for the next, and so on. Everyone sending in a period uses that period's key. Reusing
+an encapsulation key is what the three KEMs are built for: each is designed to be IND-CCA2 secure, which means
+many messages to one key stay secret. What reuse gives up is **forward secrecy within the period**: whoever takes
+the private drop bundle before a key is destroyed can read every package sent with that key. So keys are rotated,
+and each key's private half is destroyed a grace period after its days end (7 days by default, for packages that
+arrive late), at the first pnp run after that (pnp records the private drop bundles made on that computer, in
+`$XDG_STATE_HOME/pnp/drops`), or earlier with `--retire-drop`. A package for a destroyed key can't be read.
+
+The other way, a separate single-use key for each sender, fails here. Strangers can't coordinate, so two of them
+can pick the same key, and the second package is then lost without its sender ever knowing.
+
+**Making one.** `pnp --remote-drop N --identity MY.pnp-id [--days D] [--start YYYY-MM-DD] [--grace G]` writes
+`NAME-drop-START-TAG.pnp-drop` (public: publish it) and the same name with `.key` (private: keep it; `--protect`
+locks it). The public drop bundle carries the owner's public identity and is signed by it.
+
+**Sending.** `pnp --to NAME-drop-....pnp-drop FILE...`, with the owner's identity trusted first (`pnp --trust`,
+after checking the fingerprint against a second source: a printed card, a column, a profile). pnp takes the key for
+today. With no `--identity`, it makes a **new identity for this package** and signs with it:
+
+- kept beside the package as `FILE.pnp.sender.pnp-id`, so the sender can show later that they sent it (by signing
+  something with it, `--remote-sign`), or
+- not kept, with `--forget-identity`, so nothing links the sender to the package.
+
+`--identity MY.pnp-id` signs with an existing identity instead (the owner then sees its name and fingerprint).
+`--reply N` adds a **reply bundle**: a paired bundle of N keys, owned by the signing identity and made for the drop's
+owner, which travels inside the package. The sender keeps its private half (`FILE.pnp.reply.pnp-bundle.key`), so the
+owner can answer without ever learning who the sender is.
+
+**What's in a drop package.** The same header as a remote package (bundle ID, key number, the three ciphertexts,
+the container size) and the same combiner, cipher and container. Inside the container, before the files: the
+sender's public identity and the reply bundle. After the container: the sender's SLH-DSA signature, **encrypted**,
+then the integrity tag over everything. Nothing in the clear names the sender, and the signature can't be tested
+against a suspected sender's public key without decrypting first. The signature covers the header and everything
+decrypted, so it belongs to this one package: the owner can't re-encrypt the signed contents to someone else as if
+they had been sent to them (docs/research.md, Davis 2001).
+
+**Receiving.** `pnp -d FILE.pnp` finds the private drop bundle (`-k`, beside the package, the current folder; the
+interactive mode also looks on the code cylinder), decrypts, checks the tag, then checks the signature against the
+identity inside. Only when all pass is anything written: the file (or folder), the sender's public identity as
+`FILE.from.pnp-id.pub`, and the reply bundle as `FILE.reply.pnp-bundle` if there was one. pnp says who signed: a
+trusted identity by name, otherwise "an identity you don't trust" with its name and fingerprint (anyone can pick
+any name). The drop key isn't destroyed: others may still send with it. To answer, the owner trusts the sender's
+identity (`pnp --trust FILE.from.pnp-id.pub`: the fingerprint pnp showed is the evidence, since there's no one to
+compare it with) and sends with the reply bundle: `pnp --to FILE.reply.pnp-bundle --identity MY.pnp-id ANSWER`.
+
+**Retiring keys early.** `pnp --retire-drop NAME.pnp-drop.key [--keys N | N-M]` destroys keys now (all live keys
+by default), for example when the computer holding the private drop bundle may have been compromised. Senders still
+have the public drop bundle, which stays validly signed, so the owner has to tell them: publish a new drop bundle,
+and say which keys are retired (`pnp --remote-sign --text` makes a signed statement). pnp doesn't read such
+statements yet: a format it could check before sending is planned (TODO.md).
+
+[An example of a journalist's drop page](https://pnp.regulusarms.com/drop-example.html) shows how the pieces fit:
+the identity and its fingerprint, the current drop bundle, and a signed statement.
+
 ## Commands
 
 ```
@@ -213,6 +276,11 @@ pnp --remote-sign FILE --identity MY.pnp-id --text      # FILE.pnp-rsig.txt, a s
 pnp --remote-verify SIGNATURE [FILE]                    # a .pnp-rsig and its file, or a signed message (- : pasted)
 pnp --export-identity MY.pnp-id.pub [-o FILE]           # the public identity as text
 pnp --trust -                                           # paste someone's identity text, then type yes
+pnp --remote-drop N --identity MY.pnp-id [--days D] [--start DATE] [--grace G] [--protect]
+                                                        # a drop bundle: NAME-drop-START-TAG.pnp-drop (+ .key)
+pnp --to DROP.pnp-drop [--identity MY.pnp-id | --forget-identity] [--reply N] FILE...
+                                                        # a drop package (signed by a new identity unless --identity)
+pnp --retire-drop NAME.pnp-drop.key [--keys N|N-M]      # destroy drop keys now
 ```
 
 In the interactive mode, **R** opens the remote screen: send the file under the cursor (or the files selected with
@@ -223,9 +291,14 @@ message or a shared identity is shown on a screen with three ways to take it: `c
 clipboard (the OSC 52 escape sequence: xterm, kitty, WezTerm, foot, iTerm2, Windows Terminal and others; some
 terminals refuse it, then nothing happens), `w` saves it to a file, and `p` prints it on the plain screen to select
 with the mouse. Enter on a remote package decrypts it after the warning screen; Enter on a signature or a signed
-message checks it; Enter on an identity (a file or its text) or a bundle shows its fingerprint or details.
+message checks it; Enter on an identity (a file or its text) or a bundle shows its fingerprint or details. The
+remote screen also makes drop bundles and retires drop keys; sending with a drop bundle asks whom to sign as (a new
+identity, kept or not, or one of yours) and whether to include a reply bundle.
 
 ## What it rests on
+
+[remote-design.md](remote-design.md) explains, with the maths, how each layer below holds up as computational
+security degrades.
 
 - The three KEMs: Classic McEliece 8192128 (random binary Goppa codes), FrodoKEM-1344-SHAKE (plain Learning With
   Errors) and ML-KEM-1024 (Module-LWE, FIPS 203). Secrecy holds while at least one of them stays unbroken and the
@@ -238,6 +311,9 @@ message checks it; Enter on an identity (a file or its text) or a bundle shows i
 - Trust: the fingerprint comparison. A swapped `.pub` file that you trust without comparing defeats everything.
 - Single use: the sender's record and the recipient's slot destruction. Copying a private bundle before a slot is
   destroyed keeps that key alive in the copy.
+- Drop keys: IND-CCA2 security of the three KEMs (reuse within a period), destruction on time (it happens at a pnp
+  run on the computer that made the drop bundle, so a copy elsewhere keeps the keys), and the owner's identity
+  checked against a second source before sending.
 - Every computer involved behaves honestly while pnp runs (docs/threat-model.md).
 
 The implementations are pnp's own, in C with libc only, and agree byte for byte with OpenSSL 3.5 (SLH-DSA, ML-KEM)

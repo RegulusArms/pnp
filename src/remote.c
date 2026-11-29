@@ -5,7 +5,12 @@
  * public key). Every secret and every ciphertext and key goes in, so recovering it needs all three KEMs broken.
  * The body is ChaCha20 (nonce 0: each key encrypts one package), encrypt-then-MAC with pnp's Wegman-Carter MAC
  * (mac.c) over header || ciphertext, its tag XORed with the tag pad. The sender signs SHA3-512 of everything
- * before the signature with SLH-DSA; the bundle's owner signs the bundle the same way. */
+ * before the signature with SLH-DSA; the bundle's owner signs the bundle the same way.
+ *
+ * Drop packages (remote.h) use the same combiner and cipher, but the sender's public key travels inside the
+ * encryption: the sender signs SHA3-512(header || the decrypted container) and the signature is encrypted after the
+ * container, under the MAC. Signing the header (bundle ID, key index and all three ciphertexts) ties the signature
+ * to this one package, so the recipient can't re-encrypt the signed contents to someone else as if sent to them. */
 #define _GNU_SOURCE
 #include "remote.h"
 
@@ -26,6 +31,8 @@
 #define CHUNK ((size_t)1 << 20)
 static const char CTX_BUNDLE[] = "PNP Remote bundle v1";
 static const char CTX_PKG[] = "PNP Remote package v1";
+static const char CTX_DROP_BUNDLE[] = "PNP Remote drop bundle v1";
+static const char CTX_DROP_PKG[] = "PNP Remote drop package v1";
 
 static void put32(uint8_t *p, uint32_t v)
 {
@@ -313,43 +320,27 @@ static void mce_rnd(void *ctx, uint8_t *out, size_t n)
     }
 }
 
-int rm_bundle_make(const char *pub_path, const char *priv_path, const struct rm_id *owner,
-                   const uint8_t for_fp[RM_FP_LEN], uint32_t count, int32_t expires, const struct pnp_protect *pp,
-                   const uint8_t *key, int force, struct pnp_rng *rng, void (*progress)(uint32_t done, uint32_t n),
-                   char *err, size_t errlen)
+/* Both kinds of bundle once their headers are filled in (hdr's ID is filled here, and copied to khdr at 8):
+ * count key sets into both files, the public one signed by owner with context ctx. */
+static int make_bundle(const char *pub_path, const char *priv_path, uint8_t hdr[RM_BUNDLE_HDR],
+                       uint8_t khdr[RM_BKEY_HDR + PNP_PROTECT_LEN], const char *ctx, const struct rm_id *owner,
+                       uint32_t count, const struct pnp_protect *pp, const uint8_t *key, int force,
+                       struct pnp_rng *rng, void (*progress)(uint32_t done, uint32_t n), char *err, size_t errlen)
 {
-    if (!owner->has_sk || count < 1 || count > RM_MAX_KEYS) {
-        snprintf(err, errlen, "a bundle holds 1 to %d keys and needs the owner's private identity", RM_MAX_KEYS);
-        return -1;
-    }
     struct pnp_out pub, priv;
     int pub_open = 0, priv_open = 0, ret = -1;
     uint8_t *pk = malloc(RM_SET_PUB), *slot = malloc(RM_SLOT), *sig = malloc(PNP_SLH_SIG);
-    uint8_t hdr[RM_BUNDLE_HDR], khdr[RM_BKEY_HDR + PNP_PROTECT_LEN], digest[64], seed[112], addrnd[PNP_SLH_N];
+    uint8_t digest[64], seed[112], addrnd[PNP_SLH_N];
     struct pnp_keccak hs;
+    memset(seed, 0, sizeof seed);
     if (!pk || !slot || !sig) {
         snprintf(err, errlen, "out of memory");
         goto out;
     }
-    memset(hdr, 0, sizeof hdr);
-    memcpy(hdr, RM_MAGIC_BUNDLE, RM_MAGIC_LEN);
     if (pnp_rng_fill(rng, hdr + 8, RM_ID_LEN, err, errlen) < 0)
         goto out;
-    put32(hdr + 24, (uint32_t)grp_today(0));
-    put32(hdr + 28, (uint32_t)expires);
-    put32(hdr + 32, count);
-    memcpy(hdr + 36, owner->pk, PNP_SLH_PK);
-    hdr[100] = (uint8_t)strlen(owner->label);
-    memcpy(hdr + 101, owner->label, strlen(owner->label));
-    memcpy(hdr + 165, for_fp, RM_FP_LEN);
-
-    size_t klen = RM_BKEY_HDR + (pp ? PNP_PROTECT_LEN : 0);
-    memset(khdr, 0, sizeof khdr);
-    memcpy(khdr, pp ? RM_MAGIC_BKEY_P : RM_MAGIC_BKEY, RM_MAGIC_LEN);
     memcpy(khdr + 8, hdr + 8, RM_ID_LEN);
-    put32(khdr + 24, count);
-    put32(khdr + 28, (uint32_t)expires);
-    memcpy(khdr + 32, for_fp, RM_FP_LEN);
+    size_t klen = RM_BKEY_HDR + (pp ? PNP_PROTECT_LEN : 0);
     if (pp)
         pnp_protect_encode(pp, khdr + RM_BKEY_HDR);
 
@@ -360,8 +351,8 @@ int rm_bundle_make(const char *pub_path, const char *priv_path, const struct rm_
         goto out;
     pub_open = 1;
     sha3_512_init(&hs);
-    pnp_keccak_absorb(&hs, hdr, sizeof hdr);
-    if (pnp_write_all(pub.fd, hdr, sizeof hdr) < 0 || pnp_write_all(priv.fd, khdr, klen) < 0)
+    pnp_keccak_absorb(&hs, hdr, RM_BUNDLE_HDR);
+    if (pnp_write_all(pub.fd, hdr, RM_BUNDLE_HDR) < 0 || pnp_write_all(priv.fd, khdr, klen) < 0)
         goto werr;
     memset(slot, 0, count < RM_SLOT ? count : RM_SLOT); /* the state bytes: all unused */
     for (uint32_t done = 0; done < count;) {
@@ -403,7 +394,7 @@ int rm_bundle_make(const char *pub_path, const char *priv_path, const struct rm_
     pnp_keccak_squeeze(&hs, digest, sizeof digest);
     if (pnp_rng_fill(rng, addrnd, sizeof addrnd, err, errlen) < 0)
         goto out;
-    pnp_slh_sign(sig, digest, sizeof digest, (const uint8_t *)CTX_BUNDLE, sizeof CTX_BUNDLE - 1, owner->sk, addrnd);
+    pnp_slh_sign(sig, digest, sizeof digest, (const uint8_t *)ctx, strlen(ctx), owner->sk, addrnd);
     if (pnp_write_all(pub.fd, sig, PNP_SLH_SIG) < 0)
         goto werr;
     if (pnp_out_commit(&priv, force, err, errlen) < 0)
@@ -430,6 +421,77 @@ out:
     return ret;
 }
 
+int rm_bundle_make(const char *pub_path, const char *priv_path, const struct rm_id *owner,
+                   const uint8_t for_fp[RM_FP_LEN], uint32_t count, int32_t expires, const struct pnp_protect *pp,
+                   const uint8_t *key, int force, struct pnp_rng *rng, void (*progress)(uint32_t done, uint32_t n),
+                   char *err, size_t errlen)
+{
+    if (!owner->has_sk || count < 1 || count > RM_MAX_KEYS) {
+        snprintf(err, errlen, "a bundle holds 1 to %d keys and needs the owner's private identity", RM_MAX_KEYS);
+        return -1;
+    }
+    uint8_t hdr[RM_BUNDLE_HDR], khdr[RM_BKEY_HDR + PNP_PROTECT_LEN];
+    memset(hdr, 0, sizeof hdr);
+    memcpy(hdr, RM_MAGIC_BUNDLE, RM_MAGIC_LEN);
+    put32(hdr + 24, (uint32_t)grp_today(0));
+    put32(hdr + 28, (uint32_t)expires);
+    put32(hdr + 32, count);
+    memcpy(hdr + 36, owner->pk, PNP_SLH_PK);
+    hdr[100] = (uint8_t)strlen(owner->label);
+    memcpy(hdr + 101, owner->label, strlen(owner->label));
+    memcpy(hdr + 165, for_fp, RM_FP_LEN);
+    memset(khdr, 0, sizeof khdr);
+    memcpy(khdr, pp ? RM_MAGIC_BKEY_P : RM_MAGIC_BKEY, RM_MAGIC_LEN);
+    put32(khdr + 24, count);
+    put32(khdr + 28, (uint32_t)expires);
+    memcpy(khdr + 32, for_fp, RM_FP_LEN);
+    return make_bundle(pub_path, priv_path, hdr, khdr, CTX_BUNDLE, owner, count, pp, key, force, rng, progress, err,
+                       errlen);
+}
+
+/* drop bundle header offsets (remote.h): public */
+enum { DB_CREATED = 24, DB_START = 28, DB_DAYS = 32, DB_COUNT = 36, DB_PK = 40, DB_LABEL = 104, DB_GRACE = 169 };
+/* private */
+enum { DK_COUNT = 24, DK_START = 28, DK_DAYS = 32, DK_GRACE = 36 };
+
+void rm_drop_window(int32_t start, uint32_t days, uint32_t idx, int32_t *first, int32_t *last)
+{
+    *first = start + (int32_t)(idx * days);
+    *last = *first + (int32_t)days - 1;
+}
+
+int rm_drop_make(const char *pub_path, const char *priv_path, const struct rm_id *owner, uint32_t count,
+                 int32_t start, uint32_t days, uint32_t grace, const struct pnp_protect *pp, const uint8_t *key,
+                 int force, struct pnp_rng *rng, void (*progress)(uint32_t done, uint32_t n), char *err,
+                 size_t errlen)
+{
+    if (!owner->has_sk || count < 1 || count > RM_MAX_KEYS || days < 1 || days > RM_DROP_DAYS_MAX ||
+        grace > RM_GRACE_MAX || start < 0) {
+        snprintf(err, errlen, "a drop bundle holds 1 to %d keys of 1 to %d days each, kept up to %d days after, "
+                 "and needs the owner's private identity", RM_MAX_KEYS, RM_DROP_DAYS_MAX, RM_GRACE_MAX);
+        return -1;
+    }
+    uint8_t hdr[RM_BUNDLE_HDR], khdr[RM_BKEY_HDR + PNP_PROTECT_LEN];
+    memset(hdr, 0, sizeof hdr);
+    memcpy(hdr, RM_MAGIC_DROP, RM_MAGIC_LEN);
+    put32(hdr + DB_CREATED, (uint32_t)grp_today(0));
+    put32(hdr + DB_START, (uint32_t)start);
+    put32(hdr + DB_DAYS, days);
+    put32(hdr + DB_COUNT, count);
+    memcpy(hdr + DB_PK, owner->pk, PNP_SLH_PK);
+    hdr[DB_LABEL] = (uint8_t)strlen(owner->label);
+    memcpy(hdr + DB_LABEL + 1, owner->label, strlen(owner->label));
+    put32(hdr + DB_GRACE, grace);
+    memset(khdr, 0, sizeof khdr);
+    memcpy(khdr, pp ? RM_MAGIC_DKEY_P : RM_MAGIC_DKEY, RM_MAGIC_LEN);
+    put32(khdr + DK_COUNT, count);
+    put32(khdr + DK_START, (uint32_t)start);
+    put32(khdr + DK_DAYS, days);
+    put32(khdr + DK_GRACE, grace);
+    return make_bundle(pub_path, priv_path, hdr, khdr, CTX_DROP_BUNDLE, owner, count, pp, key, force, rng, progress,
+                       err, errlen);
+}
+
 int rm_bundle_read(const char *path, struct rm_bundle *b, char *err, size_t errlen)
 {
     uint8_t hdr[RM_BUNDLE_HDR], digest[64];
@@ -439,31 +501,49 @@ int rm_bundle_read(const char *path, struct rm_bundle *b, char *err, size_t errl
     if (fd < 0)
         return fail(err, errlen, "can't open", path);
     struct stat st;
-    if (fstat(fd, &st) < 0 || pread_full(fd, hdr, sizeof hdr, 0) < 0 || memcmp(hdr, RM_MAGIC_BUNDLE, RM_MAGIC_LEN)) {
+    if (fstat(fd, &st) < 0 || pread_full(fd, hdr, sizeof hdr, 0) < 0 ||
+        (memcmp(hdr, RM_MAGIC_BUNDLE, RM_MAGIC_LEN) && memcmp(hdr, RM_MAGIC_DROP, RM_MAGIC_LEN))) {
         snprintf(err, errlen, "%s isn't a pnp key bundle", path);
         goto out;
     }
     memset(b, 0, sizeof *b);
     memcpy(b->id, hdr + 8, RM_ID_LEN);
-    b->created = (int32_t)get32(hdr + 24);
-    b->expires = (int32_t)get32(hdr + 28);
-    b->count = get32(hdr + 32);
-    memcpy(b->owner_pk, hdr + 36, PNP_SLH_PK);
-    if (b->count < 1 || b->count > RM_MAX_KEYS || hdr[100] == 0 || hdr[100] > RM_LABEL_MAX ||
-        memchr(hdr + 101, 0, hdr[100]) || (uint64_t)st.st_size != bundle_size(b->count)) {
+    b->drop = !memcmp(hdr, RM_MAGIC_DROP, RM_MAGIC_LEN);
+    const uint8_t *label = hdr + (b->drop ? DB_LABEL : 100);
+    if (b->drop) {
+        b->created = (int32_t)get32(hdr + DB_CREATED);
+        b->start = (int32_t)get32(hdr + DB_START);
+        b->days = get32(hdr + DB_DAYS);
+        b->count = get32(hdr + DB_COUNT);
+        b->grace = get32(hdr + DB_GRACE);
+        memcpy(b->owner_pk, hdr + DB_PK, PNP_SLH_PK);
+    } else {
+        b->created = (int32_t)get32(hdr + 24);
+        b->expires = (int32_t)get32(hdr + 28);
+        b->count = get32(hdr + 32);
+        memcpy(b->owner_pk, hdr + 36, PNP_SLH_PK);
+        memcpy(b->for_fp, hdr + 165, RM_FP_LEN);
+    }
+    if (b->count < 1 || b->count > RM_MAX_KEYS || label[0] == 0 || label[0] > RM_LABEL_MAX ||
+        memchr(label + 1, 0, label[0]) || (uint64_t)st.st_size != bundle_size(b->count) ||
+        (b->drop && (b->days < 1 || b->days > RM_DROP_DAYS_MAX || b->grace > RM_GRACE_MAX || b->start < 0 ||
+                     b->start > 2932896))) {
         snprintf(err, errlen, "%s: a damaged or incomplete bundle", path);
         goto out;
     }
-    memcpy(b->owner_label, hdr + 101, hdr[100]);
-    memcpy(b->for_fp, hdr + 165, RM_FP_LEN);
+    memcpy(b->owner_label, label + 1, label[0]);
+    if (b->drop) {
+        int32_t first;
+        rm_drop_window(b->start, b->days, b->count - 1, &first, &b->expires);
+    }
     sig = malloc(PNP_SLH_SIG);
     uint64_t signed_len = (uint64_t)st.st_size - PNP_SLH_SIG;
     if (!sig || hash_prefix(fd, signed_len, digest) < 0 || pread_full(fd, sig, PNP_SLH_SIG, signed_len) < 0) {
         fail(err, errlen, "can't read", path);
         goto out;
     }
-    if (!pnp_slh_verify(sig, PNP_SLH_SIG, digest, sizeof digest, (const uint8_t *)CTX_BUNDLE, sizeof CTX_BUNDLE - 1,
-                        b->owner_pk)) {
+    const char *ctx = b->drop ? CTX_DROP_BUNDLE : CTX_BUNDLE;
+    if (!pnp_slh_verify(sig, PNP_SLH_SIG, digest, sizeof digest, (const uint8_t *)ctx, strlen(ctx), b->owner_pk)) {
         snprintf(err, errlen, "%s: its owner's signature doesn't match (damaged or altered)", path);
         goto out;
     }
@@ -487,17 +567,28 @@ int rm_bkey_read(const char *path, struct rm_bkey *k, uint8_t *states, size_t st
         snprintf(err, errlen, "%s isn't a pnp private bundle", path);
         goto out;
     }
-    if (!memcmp(hdr, RM_MAGIC_BKEY_P, RM_MAGIC_LEN))
-        k->prot = 1;
-    else if (memcmp(hdr, RM_MAGIC_BKEY, RM_MAGIC_LEN)) {
+    k->prot = !memcmp(hdr, RM_MAGIC_BKEY_P, RM_MAGIC_LEN) || !memcmp(hdr, RM_MAGIC_DKEY_P, RM_MAGIC_LEN);
+    k->drop = !memcmp(hdr, RM_MAGIC_DKEY, RM_MAGIC_LEN) || !memcmp(hdr, RM_MAGIC_DKEY_P, RM_MAGIC_LEN);
+    if (!k->prot && !k->drop && memcmp(hdr, RM_MAGIC_BKEY, RM_MAGIC_LEN)) {
         snprintf(err, errlen, "%s isn't a pnp private bundle", path);
         goto out;
     }
     memcpy(k->id, hdr + 8, RM_ID_LEN);
     k->count = get32(hdr + 24);
-    k->expires = (int32_t)get32(hdr + 28);
-    memcpy(k->for_fp, hdr + 32, RM_FP_LEN);
+    if (k->drop) {
+        k->start = (int32_t)get32(hdr + DK_START);
+        k->days = get32(hdr + DK_DAYS);
+        k->grace = get32(hdr + DK_GRACE);
+        int32_t first;
+        if (k->days >= 1 && k->days <= RM_DROP_DAYS_MAX && k->count <= RM_MAX_KEYS)
+            rm_drop_window(k->start, k->days, k->count ? k->count - 1 : 0, &first, &k->expires);
+    } else {
+        k->expires = (int32_t)get32(hdr + 28);
+        memcpy(k->for_fp, hdr + 32, RM_FP_LEN);
+    }
     if (k->count < 1 || k->count > RM_MAX_KEYS ||
+        (k->drop && (k->days < 1 || k->days > RM_DROP_DAYS_MAX || k->grace > RM_GRACE_MAX || k->start < 0 ||
+                     k->start > 2932896)) ||
         (uint64_t)st.st_size != bkey_slots_at(k->count, k->prot) + (uint64_t)k->count * RM_SLOT) {
         snprintf(err, errlen, "%s: a damaged or incomplete private bundle", path);
         goto out;
@@ -612,7 +703,8 @@ int rm_list_parse(const uint8_t *b, size_t have, struct rm_list *l, char *err, s
     return 1;
 }
 
-/* the bytes that follow the container's length field: the list (several files only), then each file in turn */
+/* the bytes that follow the container's length field: a drop package's sender block and reply bundle, then the
+ * list (several files only), then each file in turn */
 struct src {
     int nin, cur;
     const int *fds;
@@ -621,6 +713,10 @@ struct src {
     uint64_t left; /* still to read from file cur */
     const uint8_t *list;
     size_t llen, lpos;
+    const uint8_t *pre; /* the sender block */
+    size_t plen, ppos;
+    int rfd;            /* the reply bundle */
+    uint64_t rleft;
 };
 
 /* fills want bytes: 0, or -1 with err (a file shorter than when it was measured) */
@@ -628,6 +724,24 @@ static int src_read(struct src *s, uint8_t *buf, size_t want, char *err, size_t 
 {
     size_t got = 0;
     while (got < want) {
+        if (s->ppos < s->plen) {
+            size_t k = want - got < s->plen - s->ppos ? want - got : s->plen - s->ppos;
+            memcpy(buf + got, s->pre + s->ppos, k);
+            s->ppos += k, got += k;
+            continue;
+        }
+        if (s->rleft) {
+            size_t k = want - got < s->rleft ? want - got : (size_t)s->rleft;
+            ssize_t r = read(s->rfd, buf + got, k);
+            if (r < 0 && errno == EINTR)
+                continue;
+            if (r <= 0) {
+                snprintf(err, errlen, "can't read the reply bundle (or it got shorter)");
+                return -1;
+            }
+            got += (size_t)r, s->rleft -= (uint64_t)r;
+            continue;
+        }
         if (s->lpos < s->llen) {
             size_t k = want - got < s->llen - s->lpos ? want - got : s->llen - s->lpos;
             memcpy(buf + got, s->list + s->lpos, k);
@@ -657,11 +771,42 @@ static int src_read(struct src *s, uint8_t *buf, size_t want, char *err, size_t 
     return 0;
 }
 
-int rm_pkg_encrypt(const char *const *in_paths, int nin, const char *out_path, const char *bundle_path,
-                   const struct rm_bundle *b, uint32_t idx, const struct rm_id *sender, uint64_t size, int force,
-                   struct pnp_rng *rng, char *err, size_t errlen)
+/* a drop package's sender block (remote.h) */
+static void sender_block(uint8_t b[RM_SENDER_LEN], const struct rm_id *id, uint64_t reply_len)
 {
-    int bfd = -1, out_open = 0, ret = -1;
+    memset(b, 0, RM_SENDER_LEN);
+    memcpy(b, id->pk, PNP_SLH_PK);
+    b[PNP_SLH_PK] = (uint8_t)strlen(id->label);
+    memcpy(b + PNP_SLH_PK + 1, id->label, strlen(id->label));
+    put64(b + PNP_SLH_PK + 1 + RM_LABEL_MAX, reply_len);
+}
+
+int rm_sender_parse(const uint8_t b[RM_SENDER_LEN], struct rm_id *id, uint64_t *reply_len, char *err,
+                    size_t errlen)
+{
+    memset(id, 0, sizeof *id);
+    const uint8_t *l = b + PNP_SLH_PK;
+    if (l[0] == 0 || l[0] > RM_LABEL_MAX || memchr(l + 1, 0, l[0])) {
+        snprintf(err, errlen, "damaged package (the sender's name)");
+        return -1;
+    }
+    memcpy(id->pk, b, PNP_SLH_PK);
+    memcpy(id->label, l + 1, l[0]);
+    *reply_len = get64(l + 1 + RM_LABEL_MAX);
+    if (*reply_len && (*reply_len < 200 + RM_SET_PUB + PNP_SLH_SIG || *reply_len > RM_REPLY_MAX)) {
+        snprintf(err, errlen, "damaged package (the reply bundle's length)");
+        return -1;
+    }
+    return 0;
+}
+
+int rm_pkg_encrypt(const char *const *in_paths, int nin, const char *out_path, const char *bundle_path,
+                   const struct rm_bundle *b, uint32_t idx, const struct rm_id *sender, const char *reply_path,
+                   uint64_t size, int force, struct pnp_rng *rng, char *err, size_t errlen)
+{
+    int bfd = -1, out_open = 0, ret = -1, rfd = -1;
+    uint64_t rlen = 0;
+    uint8_t pre[RM_SENDER_LEN];
     int fds[RM_FILES_MAX];
     uint64_t sizes[RM_FILES_MAX];
     uint8_t *list = NULL;
@@ -734,13 +879,35 @@ int rm_pkg_encrypt(const char *const *in_paths, int nin, const char *out_path, c
         }
         len += llen;
     }
-    uint64_t n = size ? size : auto_size(len);
-    if (n < len + 24 || n > RM_PKG_MAX_N) {
-        snprintf(err, errlen, "%s doesn't fit: a remote package holds at most n - 24 bytes, n at most 256 GiB",
-                 nin > 1 ? "the files" : in_paths[0]);
+    if (b->drop) { /* the sender block, and the reply bundle */
+        if (reply_path) {
+            struct stat st;
+            rfd = open(reply_path, O_RDONLY | O_CLOEXEC);
+            if (rfd < 0 || fstat(rfd, &st) < 0) {
+                fail(err, errlen, "can't open", reply_path);
+                goto out;
+            }
+            rlen = (uint64_t)st.st_size;
+        }
+        sender_block(pre, sender, rlen);
+#ifdef PNP_TEST
+        if (getenv("PNP_TEST_WRONG_SIGNER")) /* test hook: the identity inside isn't the one that signs */
+            pre[0] ^= 1;
+#endif
+        len += RM_SENDER_LEN + rlen;
+    } else if (reply_path) {
+        snprintf(err, errlen, "a reply bundle goes only in a drop package");
         goto out;
     }
-    struct src src = {nin, 0, fds, sizes, in_paths, sizes[0], list, llen, 0};
+    uint64_t maxn = b->drop ? RM_DPKG_MAX_N : RM_PKG_MAX_N;
+    uint64_t n = size ? size : auto_size(len);
+    if (n < len + 24 || n > maxn) {
+        snprintf(err, errlen, "%s doesn't fit: a remote package holds at most n - 24 bytes, n at most %s",
+                 nin > 1 ? "the files" : in_paths[0], b->drop ? "128 GiB in a drop package" : "256 GiB");
+        goto out;
+    }
+    struct src src = {nin, 0, fds, sizes, in_paths, sizes[0], list, llen, 0, b->drop ? pre : NULL,
+                      b->drop ? RM_SENDER_LEN : 0, 0, rfd, rlen};
     /* the key set */
     bfd = open(bundle_path, O_RDONLY | O_CLOEXEC);
     if (bfd < 0 || pread_full(bfd, pk, RM_SET_PUB, RM_BUNDLE_HDR + (uint64_t)idx * RM_SET_PUB) < 0) {
@@ -752,7 +919,8 @@ int rm_pkg_encrypt(const char *const *in_paths, int nin, const char *out_path, c
     pnp_sha3_256(pkh + 32, fr_pk, PNP_FRODO_PK);
     pnp_sha3_256(pkh + 64, ml_pk, PNP_MLKEM_PK);
     /* the header, with the three encapsulations */
-    memcpy(hdr, nin > 1 ? RM_MAGIC_PKG2 : RM_MAGIC_PKG, RM_MAGIC_LEN);
+    memcpy(hdr, b->drop ? (nin > 1 ? RM_MAGIC_DPKG2 : RM_MAGIC_DPKG) : nin > 1 ? RM_MAGIC_PKG2 : RM_MAGIC_PKG,
+           RM_MAGIC_LEN);
     memcpy(hdr + 8, b->id, RM_ID_LEN);
     put32(hdr + 24, idx);
     uint8_t *ct_mce = hdr + 28, *ct_fr = ct_mce + PNP_MCE_CT, *ct_ml = ct_fr + PNP_FRODO_CT;
@@ -800,25 +968,43 @@ int rm_pkg_encrypt(const char *const *in_paths, int nin, const char *out_path, c
             p += want, copied += want;
         }
         memset(buf + p, 0, m - p); /* padding */
+        if (b->drop) /* a drop package's signature covers the decrypted container */
+            pnp_keccak_absorb(&hs, buf, m);
         pnp_chacha20_xor(&cc, buf, m);
         pnp_mac_feed(&mac, buf, m);
-        pnp_keccak_absorb(&hs, buf, m);
+        if (!b->drop) /* a remote package's, everything as written */
+            pnp_keccak_absorb(&hs, buf, m);
         if (pnp_write_all(o.fd, buf, m) < 0)
             goto werr;
         done += m;
     }
-    pnp_mac_final(&mac, tag);
-    for (int i = 0; i < 16; i++)
-        tag[i] ^= keys[64 + i];
-    pnp_keccak_absorb(&hs, tag, sizeof tag);
-    if (pnp_write_all(o.fd, tag, sizeof tag) < 0)
-        goto werr;
-    pnp_keccak_squeeze(&hs, digest, sizeof digest);
-    if (pnp_rng_fill(rng, rnd, PNP_SLH_N, err, errlen) < 0)
-        goto out;
-    pnp_slh_sign(sig, digest, sizeof digest, (const uint8_t *)CTX_PKG, sizeof CTX_PKG - 1, sender->sk, rnd);
-    if (pnp_write_all(o.fd, sig, PNP_SLH_SIG) < 0)
-        goto werr;
+    if (b->drop) { /* the signature, encrypted, then the tag over it all */
+        pnp_keccak_squeeze(&hs, digest, sizeof digest);
+        if (pnp_rng_fill(rng, rnd, PNP_SLH_N, err, errlen) < 0)
+            goto out;
+        pnp_slh_sign(sig, digest, sizeof digest, (const uint8_t *)CTX_DROP_PKG, sizeof CTX_DROP_PKG - 1, sender->sk,
+                     rnd);
+        pnp_chacha20_xor(&cc, sig, PNP_SLH_SIG);
+        pnp_mac_feed(&mac, sig, PNP_SLH_SIG);
+        pnp_mac_final(&mac, tag);
+        for (int i = 0; i < 16; i++)
+            tag[i] ^= keys[64 + i];
+        if (pnp_write_all(o.fd, sig, PNP_SLH_SIG) < 0 || pnp_write_all(o.fd, tag, sizeof tag) < 0)
+            goto werr;
+    } else {
+        pnp_mac_final(&mac, tag);
+        for (int i = 0; i < 16; i++)
+            tag[i] ^= keys[64 + i];
+        pnp_keccak_absorb(&hs, tag, sizeof tag);
+        if (pnp_write_all(o.fd, tag, sizeof tag) < 0)
+            goto werr;
+        pnp_keccak_squeeze(&hs, digest, sizeof digest);
+        if (pnp_rng_fill(rng, rnd, PNP_SLH_N, err, errlen) < 0)
+            goto out;
+        pnp_slh_sign(sig, digest, sizeof digest, (const uint8_t *)CTX_PKG, sizeof CTX_PKG - 1, sender->sk, rnd);
+        if (pnp_write_all(o.fd, sig, PNP_SLH_SIG) < 0)
+            goto werr;
+    }
     if (pnp_out_commit(&o, force, err, errlen) < 0)
         goto out;
     ret = 0;
@@ -833,6 +1019,8 @@ out:
             close(fds[i]);
     if (bfd >= 0)
         close(bfd);
+    if (rfd >= 0)
+        close(rfd);
     if (buf)
         explicit_bzero(buf, CHUNK);
     free(list);
@@ -855,7 +1043,8 @@ int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen)
         return fail(err, errlen, "can't open", path);
     struct stat st;
     int ok = fstat(fd, &st) == 0 && pread_full(fd, h, sizeof h, 0) == 0 &&
-             (!memcmp(h, RM_MAGIC_PKG, RM_MAGIC_LEN) || !memcmp(h, RM_MAGIC_PKG2, RM_MAGIC_LEN)) &&
+             (!memcmp(h, RM_MAGIC_PKG, RM_MAGIC_LEN) || !memcmp(h, RM_MAGIC_PKG2, RM_MAGIC_LEN) ||
+              !memcmp(h, RM_MAGIC_DPKG, RM_MAGIC_LEN) || !memcmp(h, RM_MAGIC_DPKG2, RM_MAGIC_LEN)) &&
              pread_full(fd, nb, 8, RM_PKG_HDR - 8) == 0;
     close(fd);
     if (!ok) {
@@ -863,22 +1052,23 @@ int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen)
         return -1;
     }
     memcpy(p->bundle_id, h + 8, RM_ID_LEN);
-    p->multi = !memcmp(h, RM_MAGIC_PKG2, RM_MAGIC_LEN);
+    p->multi = !memcmp(h, RM_MAGIC_PKG2, RM_MAGIC_LEN) || !memcmp(h, RM_MAGIC_DPKG2, RM_MAGIC_LEN);
+    p->drop = !memcmp(h, RM_MAGIC_DPKG, RM_MAGIC_LEN) || !memcmp(h, RM_MAGIC_DPKG2, RM_MAGIC_LEN);
     p->idx = get32(h + 24);
     p->n = get64(nb);
-    if (p->n < RM_PKG_MIN_N || p->n > RM_PKG_MAX_N || (uint64_t)st.st_size != RM_PKG_HDR + p->n + PNP_SLH_SIG) {
+    if (p->n < RM_PKG_MIN_N || p->n > (p->drop ? RM_DPKG_MAX_N : RM_PKG_MAX_N) ||
+        (uint64_t)st.st_size != RM_PKG_HDR + p->n + PNP_SLH_SIG) {
         snprintf(err, errlen, "%s: a damaged or incomplete remote package", path);
         return -1;
     }
     return 0;
 }
 
-/* overwrites slot idx of the private bundle with zeros, then marks it spent; each step fsynced */
-static int destroy_slot(const char *path, const struct rm_bkey *k, uint32_t idx, char *err, size_t errlen)
+int rm_bkey_destroy(const char *path, const struct rm_bkey *k, uint32_t idx, char *err, size_t errlen)
 {
     int fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0)
-        return fail(err, errlen, "the key was used but couldn't be destroyed: can't open", path);
+        return fail(err, errlen, "the key couldn't be destroyed: can't open", path);
     uint8_t *z = calloc(1, RM_SLOT), one = 1;
     uint64_t base = bkey_slots_at(k->count, k->prot);
     int ok = z && pwrite(fd, z, RM_SLOT, (off_t)(base + (uint64_t)idx * RM_SLOT)) == (ssize_t)RM_SLOT &&
@@ -886,8 +1076,31 @@ static int destroy_slot(const char *path, const struct rm_bkey *k, uint32_t idx,
     free(z);
     close(fd);
     if (!ok)
-        return fail(err, errlen, "the key was used but couldn't be destroyed in", path);
+        return fail(err, errlen, "the key couldn't be destroyed in", path);
     return 0;
+}
+
+int rm_drop_sweep(const char *path, int32_t today, char *err, size_t errlen)
+{
+    struct rm_bkey k;
+    uint8_t states[RM_MAX_KEYS];
+    if (rm_bkey_read(path, &k, states, sizeof states, err, errlen) < 0)
+        return -1;
+    if (!k.drop) {
+        snprintf(err, errlen, "%s isn't a private drop bundle", path);
+        return -1;
+    }
+    int n = 0;
+    for (uint32_t i = 0; i < k.count; i++) {
+        int32_t first, last;
+        rm_drop_window(k.start, k.days, i, &first, &last);
+        if (states[i] == 0 && today > last + (int32_t)k.grace) {
+            if (rm_bkey_destroy(path, &k, i, err, errlen) < 0)
+                return -1;
+            n++;
+        }
+    }
+    return n;
 }
 
 /* Where a PNPRC002 package's contents go: the list is gathered first, then each file is written in turn into a
@@ -1046,11 +1259,64 @@ static int ms_commit(struct msink *m, const char *out_path, int force, char *err
     return 0;
 }
 
-int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t sender_pk[PNP_SLH_PK],
-                   const uint8_t *key, const char *out_path, int force, int verify, char **files, char *err,
+/* A drop package's sender block and reply bundle, at the start of its contents: gathered, then the reply bundle
+ * written to its part file (when not verifying) */
+struct dsink {
+    int verify, ropen;
+    uint8_t sb[RM_SENDER_LEN];
+    size_t have;
+    uint64_t rlen, rleft;
+    struct rm_id sender;
+    struct pnp_out ro;
+    const char *reply_path;
+};
+
+/* takes what it needs of d (k bytes) into the sender block and reply bundle; *used: how many. total: the contents'
+ * length. 0, or -1 with err. */
+static int ds_feed(struct dsink *s, const uint8_t *d, size_t k, uint64_t total, size_t *used, char *err,
                    size_t errlen)
 {
+    *used = 0;
+    if (s->have < RM_SENDER_LEN) {
+        size_t take = k < RM_SENDER_LEN - s->have ? k : RM_SENDER_LEN - s->have;
+        memcpy(s->sb + s->have, d, take);
+        s->have += take, *used += take, d += take, k -= take;
+        if (s->have < RM_SENDER_LEN)
+            return 0;
+        if (rm_sender_parse(s->sb, &s->sender, &s->rlen, err, errlen) < 0)
+            return -1;
+        if (s->rlen > total - RM_SENDER_LEN) {
+            snprintf(err, errlen, "damaged package (a reply bundle longer than its contents)");
+            return -1;
+        }
+        s->rleft = s->rlen;
+        if (s->rlen && !s->verify) {
+            if (!s->reply_path) {
+                snprintf(err, errlen, "the package holds a reply bundle, but there's nowhere to put it");
+                return -1;
+            }
+            if (pnp_out_open(&s->ro, s->reply_path, 0644, err, errlen) < 0)
+                return -1;
+            s->ropen = 1;
+        }
+    }
+    size_t w = k < s->rleft ? k : (size_t)s->rleft;
+    if (w && s->ropen && pnp_write_all(s->ro.fd, d, w) < 0)
+        return fail(err, errlen, "can't write", s->reply_path);
+    s->rleft -= w, *used += w;
+    return 0;
+}
+
+int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t sender_pk[PNP_SLH_PK],
+                   const uint8_t *key, const char *out_path, int force, int verify, char **files,
+                   struct rm_drop_info *di, char *err, size_t errlen)
+{
     struct msink ms = {verify, -1, -1, NULL, NULL, 0, {0, NULL, NULL, 0}, 0, 0, 0};
+    struct dsink ds;
+    memset(&ds, 0, sizeof ds);
+    ds.verify = verify;
+    struct pnp_keccak hs;
+    pnp_keccak_init(&hs, PNP_SHA3_512_RATE, 0x06);
     if (files)
         *files = NULL;
     int fd = -1, kfd = -1, out_open = 0, ret = -1;
@@ -1069,16 +1335,24 @@ int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t se
     }
     if (rm_pkg_peek(pkg_path, &p, err, errlen) < 0)
         goto out;
+    if (p.drop != (di != NULL) || (!p.drop && !sender_pk)) {
+        snprintf(err, errlen, "%s: %s", pkg_path, p.drop ? "a drop package, but no drop bundle to open it"
+                                                         : "a remote package, but no sender to check it against");
+        goto out;
+    }
+    ds.reply_path = p.drop ? di->reply_path : NULL;
     fd = open(pkg_path, O_RDONLY | O_CLOEXEC);
     uint64_t signed_len = RM_PKG_HDR + p.n;
-    /* the sender's signature first: nothing else is done for a package the expected sender didn't sign */
-    if (fd < 0 || hash_prefix(fd, signed_len, digest) < 0 || pread_full(fd, sig, PNP_SLH_SIG, signed_len) < 0 ||
+    /* a remote package: the sender's signature first, so nothing else is done for a package the expected sender
+     * didn't sign. A drop package's sender is inside: its signature is checked once decrypted (below). */
+    if (fd < 0 || (!p.drop && (hash_prefix(fd, signed_len, digest) < 0 ||
+                               pread_full(fd, sig, PNP_SLH_SIG, signed_len) < 0)) ||
         pread_full(fd, hdr, RM_PKG_HDR, 0) < 0) {
         fail(err, errlen, "can't read", pkg_path);
         goto out;
     }
-    if (!pnp_slh_verify(sig, PNP_SLH_SIG, digest, sizeof digest, (const uint8_t *)CTX_PKG, sizeof CTX_PKG - 1,
-                        sender_pk)) {
+    if (!p.drop && !pnp_slh_verify(sig, PNP_SLH_SIG, digest, sizeof digest, (const uint8_t *)CTX_PKG,
+                                   sizeof CTX_PKG - 1, sender_pk)) {
         snprintf(err, errlen, "%s isn't signed by the identity its bundle was made for (forged, altered or "
                  "damaged); nothing was decrypted", pkg_path);
         goto out;
@@ -1086,9 +1360,34 @@ int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t se
     /* the slot */
     if (rm_bkey_read(bkey_path, &k, NULL, 0, err, errlen) < 0)
         goto out;
-    if (memcmp(k.id, p.bundle_id, RM_ID_LEN) || p.idx >= k.count) {
+    if (memcmp(k.id, p.bundle_id, RM_ID_LEN) || p.idx >= k.count || k.drop != p.drop) {
         snprintf(err, errlen, "%s isn't the private bundle for %s", bkey_path, pkg_path);
         goto out;
+    }
+    if (p.drop) { /* a drop key whose time is over (window + grace) is destroyed, not used */
+        rm_drop_window(k.start, k.days, p.idx, &di->first, &di->last);
+        char day[16];
+        grp_day_str(di->last, day);
+        uint8_t st0 = 1;
+        int kf = open(bkey_path, O_RDONLY | O_CLOEXEC);
+        if (kf >= 0) {
+            if (pread_full(kf, &st0, 1, bkey_slots_at(k.count, k.prot) - k.count + p.idx) < 0)
+                st0 = 1;
+            close(kf);
+        }
+        if (grp_today(0) > di->last + (int32_t)k.grace) {
+            char e2[512] = "";
+            if (st0 == 0 && rm_bkey_destroy(bkey_path, &k, p.idx, e2, sizeof e2) < 0) {
+                snprintf(err, errlen, "%s: drop key %u's time is over (its window ended %s, kept %u days after), but "
+                         "it couldn't be destroyed: %s", pkg_path, (unsigned)p.idx + 1, day, (unsigned)k.grace, e2);
+                goto out;
+            }
+            snprintf(err, errlen, "%s: drop key %u's time is over (its window ended %s, kept %u days after): %s",
+                     pkg_path, (unsigned)p.idx + 1, day, (unsigned)k.grace,
+                     st0 == 0 ? "it has now been destroyed, and the package can't be read"
+                              : "it was destroyed, and the package can't be read");
+            goto out;
+        }
     }
     if (k.prot && !key) {
         snprintf(err, errlen, "%s is protected with a passphrase", bkey_path);
@@ -1102,8 +1401,12 @@ int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t se
         goto out;
     }
     if (state != 0) {
-        snprintf(err, errlen, "key %u of this bundle was already used and destroyed: each key opens one package "
-                 "(was the bundle given to two senders, or is this package a copy?)", (unsigned)p.idx + 1);
+        if (p.drop)
+            snprintf(err, errlen, "drop key %u of this bundle was retired or destroyed: the package can't be read",
+                     (unsigned)p.idx + 1);
+        else
+            snprintf(err, errlen, "key %u of this bundle was already used and destroyed: each key opens one package "
+                     "(was the bundle given to two senders, or is this package a copy?)", (unsigned)p.idx + 1);
         goto out;
     }
     if (k.prot) {
@@ -1159,6 +1462,7 @@ int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t se
     pnp_chacha20_init(&cc, keys, nonce);
     pnp_mac_init(&mac, keys + 32);
     pnp_mac_feed(&mac, hdr, sizeof hdr);
+    pnp_keccak_absorb(&hs, hdr, sizeof hdr);
     uint64_t body = p.n - 16, done = 0, len = 0, written = 0;
     while (done < body) {
         size_t m = body - done < CHUNK ? (size_t)(body - done) : CHUNK, start = 0;
@@ -1168,11 +1472,13 @@ int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t se
         }
         pnp_mac_feed(&mac, buf, m);
         pnp_chacha20_xor(&cc, buf, m);
+        if (p.drop)
+            pnp_keccak_absorb(&hs, buf, m);
         if (done == 0) {
             len = get64(buf);
             if (len > p.n - 24)
                 len = 0; /* forged: the tag check below fails; nothing is written meanwhile */
-            if (p.multi && len == 0) {
+            if ((p.multi && len == 0) || (p.drop && len < RM_SENDER_LEN)) {
                 snprintf(err, errlen, "%s: damaged package (no contents); nothing was written and the key was kept",
                          pkg_path);
                 goto out;
@@ -1180,18 +1486,36 @@ int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t se
             start = 8;
         }
         size_t w = written < len ? (size_t)(len - written < m - start ? len - written : m - start) : 0;
+        const uint8_t *d = buf + start;
+        written += w;
+        if (p.drop && (ds.have < RM_SENDER_LEN || ds.rleft)) { /* the sender block and reply bundle come first */
+            size_t used;
+            if (ds_feed(&ds, d, w, len, &used, err, errlen) < 0)
+                goto out;
+            d += used, w -= used;
+        }
+        uint64_t total = p.drop ? len - RM_SENDER_LEN - ds.rlen : len; /* the files' part of the contents */
         if (w && p.multi) {
-            if (ms_feed(&ms, buf + start, w, len, err, errlen) < 0)
-                goto out; /* the signature passed, so the sender made it so; nothing is placed */
-        } else if (w && !verify && pnp_write_all(o.fd, buf + start, w) < 0) {
+            if (ms_feed(&ms, d, w, total, err, errlen) < 0)
+                goto out; /* the sender made it so (a remote package's signature passed); nothing is placed */
+        } else if (w && !verify && pnp_write_all(o.fd, d, w) < 0) {
             fail(err, errlen, "can't write", out_path);
             goto out;
         }
-        written += w;
         done += m;
     }
+    uint64_t tag_at = RM_PKG_HDR + body;
+    if (p.drop) { /* the encrypted signature, under the MAC */
+        if (pread_full(fd, sig, PNP_SLH_SIG, tag_at) < 0) {
+            fail(err, errlen, "can't read", pkg_path);
+            goto out;
+        }
+        pnp_mac_feed(&mac, sig, PNP_SLH_SIG);
+        pnp_chacha20_xor(&cc, sig, PNP_SLH_SIG);
+        tag_at += PNP_SLH_SIG;
+    }
     pnp_mac_final(&mac, want);
-    if (pread_full(fd, tag, 16, RM_PKG_HDR + body) < 0) {
+    if (pread_full(fd, tag, 16, tag_at) < 0) {
         fail(err, errlen, "can't read", pkg_path);
         goto out;
     }
@@ -1202,7 +1526,22 @@ int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t se
                  "written and the key was kept", pkg_path);
         goto out;
     }
-    char warn[512] = "";
+    if (p.drop) { /* the sender inside, and their signature over the header and everything decrypted */
+        if (ds.have < RM_SENDER_LEN || ds.rleft) {
+            snprintf(err, errlen, "%s: damaged package (its sender block is cut short)", pkg_path);
+            goto out;
+        }
+        pnp_keccak_squeeze(&hs, digest, sizeof digest);
+        if (!pnp_slh_verify(sig, PNP_SLH_SIG, digest, sizeof digest, (const uint8_t *)CTX_DROP_PKG,
+                            sizeof CTX_DROP_PKG - 1, ds.sender.pk)) {
+            snprintf(err, errlen, "%s: the signature inside doesn't match the identity inside (forged or damaged); "
+                     "nothing was written", pkg_path);
+            goto out;
+        }
+        di->sender = ds.sender;
+        di->has_reply = ds.rlen != 0;
+    }
+    char warn[1600] = "";
     if (p.multi) {
         if (!ms.l.count) {
             snprintf(err, errlen, "%s: damaged package (its list of files is missing)", pkg_path);
@@ -1235,13 +1574,23 @@ int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t se
             goto out;
         pnp_sync_dir(out_path);
     }
+    if (p.drop && !verify) { /* the side files: the sender's public identity, and the reply bundle */
+        char e2[1024] = "";
+        if (rm_id_write_pub(&ds.sender, di->sender_path, force, e2, sizeof e2) < 0 ||
+            (ds.ropen && pnp_out_commit(&ds.ro, force, e2, sizeof e2) < 0))
+            snprintf(warn + strlen(warn), sizeof warn - strlen(warn), "%sdecrypted, but a side file couldn't be "
+                     "written: %s", warn[0] ? "; " : "", e2);
+    }
     ret = 0;
     snprintf(err, errlen, "%s", warn);
-    if (!verify && destroy_slot(bkey_path, &k, p.idx, err, errlen) < 0)
+    if (!verify && !p.drop && rm_bkey_destroy(bkey_path, &k, p.idx, err, errlen) < 0)
         ret = 0; /* decrypted; err says the key couldn't be destroyed */
 out:
     if (out_open)
         pnp_out_discard(&o);
+    if (ds.ropen)
+        pnp_out_discard(&ds.ro);
+    pnp_keccak_wipe(&hs);
     ms_discard(&ms);
     rm_list_free(&ms.l);
     free(ms.list);

@@ -192,7 +192,7 @@ and its key to /media/you/KEYS/report.pdf.pnp.key
 - **PNP Remote** (see [PNP Remote](#pnp-remote-for-people-who-cant-meet)): **`R`** opens the remote screen (send
   the file under the cursor, or the files selected with Space in one package, with a key bundle; make an identity,
   trust one, make a bundle, sign the file, write a message and sign it, check a pasted signed message, share your
-  identity as text). A signed message or identity can be copied to the terminal's clipboard (`c`), saved (`w`) or
+  identity as text, make a drop bundle, retire drop keys). A signed message or identity can be copied to the terminal's clipboard (`c`), saved (`w`) or
   shown to select (`p`). Enter on a remote package decrypts it after a flashing warning screen whose default is
   "No, go back"; Enter on a signature checks it.
 - **Pairs and groups** (see [Pairs and groups](#pairs-and-groups)):
@@ -298,6 +298,9 @@ pnp --export-identity Alice.pnp-id.pub          # Alice's public identity as tex
 pnp --trust -                                   # Bob pastes it, compares the fingerprint, types yes
 pnp --remote-sign note.txt --text --identity Alice.pnp-id   # note.txt.pnp-rsig.txt: a signed message to paste
 pnp --remote-verify note.txt.pnp-rsig.txt       # Bob: checked against Alice's identity, the message printed
+pnp --remote-drop 13 --identity Bob.pnp-id      # Bob-drop-DATE-XXXX.pnp-drop: 13 weekly keys anyone may send with
+pnp --to Bob-drop-DATE-XXXX.pnp-drop tip.pdf    # a stranger: signed by a new identity, nothing in the clear says who
+pnp -d tip.pdf.pnp                              # Bob: decrypted; the signer shown as an unknown identity
 ```
 
 - **Three key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024): codes and lattices,
@@ -310,6 +313,11 @@ pnp --remote-verify note.txt.pnp-rsig.txt       # Bob: checked against Alice's i
 - **Fingerprints compared by people**, never trusted automatically. Carrying the `.pub` file on a pad from a
   meeting is the strongest way.
 - **Size hidden** like a Native container (powers of two, at least 1 MiB).
+- **Drop bundles** for strangers: one key per period (a week by default) that anyone who trusts the owner may send
+  with, signed by a new identity carried inside the encryption, with an optional reply bundle. A drop key gives up
+  forward secrecy for its lifetime, so it is destroyed a grace period after its days end
+  ([docs/remote.md](docs/remote.md#drop-bundles-anyone-may-send-without-saying-who-they-are);
+  [an example drop page](https://pnp.regulusarms.com/drop-example.html)).
 
 ## Options
 
@@ -347,6 +355,9 @@ pnp --remote-verify note.txt.pnp-rsig.txt       # Bob: checked against Alice's i
 | `--to BUNDLE --identity MY.pnp-id FILE...`, `--bundle-info FILE` | Encrypt and sign a remote package with the next key of a bundle (several files go in one package, decrypted into a new folder); show a bundle's owner, recipient, expiry and keys left. Decrypt with `-d` as usual |
 | `--remote-sign FILE --identity MY.pnp-id [--text]`, `--remote-verify SIG [FILE]` | Sign a file (a detached `.pnp-rsig`) or a message (a signed message as text); check either against your trusted identities |
 | `--export-identity ID`, `--trust -` | A public identity as text to share; trust one from pasted text (after comparing its fingerprint) |
+| `--remote-drop N --identity MY.pnp-id` | A drop bundle: `N` keys anyone who trusts you may send with, one per period (`--days D`, default 7; `--start DATE`; `--grace G`, default 7) |
+| `--to DROP.pnp-drop FILE...` | Send with a drop bundle, signed by a new identity (kept beside the package unless `--forget-identity`; or `--identity`); `--reply N` puts a reply bundle inside |
+| `--retire-drop NAME.pnp-drop.key [--keys N\|N-M]` | Destroy drop keys now |
 | `-V`, `--version` | Print the version |
 
 On a terminal, pnp shows a progress line for each file (and for `--protect`'s passphrase hashing): how far along
@@ -517,7 +528,8 @@ MIT. See [LICENSE](LICENSE).
 | [docs/workflow.md](docs/workflow.md) | What to use when, and why: every feature as a short story, from encrypting a file to the meeting, kill cards and PNP Remote |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 | [docs/group.md](docs/group.md) | Pairs and groups: seals, signatures and messages for people who meet in person, the meeting, kill notices, limits |
-| [docs/remote.md](docs/remote.md) | PNP Remote, for people who can't meet: the computational mode, its three worlds, identities, bundles and packages |
+| [docs/remote.md](docs/remote.md) | PNP Remote, for people who can't meet: the computational mode, its three worlds, identities, bundles, packages and drop bundles |
+| [docs/remote-design.md](docs/remote-design.md) | Why PNP Remote is built the way it is: six layers, the maths behind each, and what survives better attacks, quantum computers, the collapse of one family of hard problems, or P = NP |
 | [docs/research.md](docs/research.md) | Every paper and standard pnp relies on, and exactly what was taken from each |
 | [docs/code-cylinder.md](docs/code-cylinder.md) | Setting up an encrypted key drive (an external hard disk) to carry with you, and why pnp relies on physical security |
 | [docs/format.md](docs/format.md) | The file formats (containers, ranges and keys, format 002, key shares, keys locked with a passphrase, PNP Remote's files), and how to decrypt without pnp |

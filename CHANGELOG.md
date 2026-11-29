@@ -4,6 +4,22 @@ What changed in each version of pnp, newest first.
 
 ## 0.1.1-alpha.2
 
+- **Drop bundles** (PNP Remote, computationally secure only; docs/remote.md): let people who have never been in
+  touch send you files without saying who they are.
+  - `pnp --remote-drop N --identity MY.pnp-id` makes a drop bundle (`.pnp-drop`, to publish, and its `.key`): `N`
+    keys, one per period (`--days`, default 7, from `--start`). Everyone sending in a period uses that period's key,
+    so a drop key gives up forward secrecy for its lifetime; its private half is destroyed `--grace` days (default
+    7) after its days end, at the first pnp run after that, or now with `--retire-drop FILE.key [--keys N|N-M]`.
+  - `pnp --to DROP.pnp-drop FILE...` sends with today's key. With no `--identity`, the package is signed by a new
+    identity made for it, kept beside the package (to show later that you sent it) unless `--forget-identity`.
+    `--reply N` puts a reply bundle inside, so the owner can answer without learning who you are.
+  - Drop packages (`PNPRA001`/`002`) carry the sender's identity and signature inside the encryption: nothing in the
+    clear names the sender. `pnp -d` checks the tag, then the signature, and writes the file, the sender's public
+    identity and any reply bundle; it names a trusted signer, or shows an unknown one's fingerprint.
+  - In the interactive mode (`R`): make a drop bundle, retire drop keys, send with a drop bundle (choosing whom to
+    sign as and whether to include a reply bundle); Enter on a drop package decrypts it.
+- **Fixed:** in the interactive mode, Enter on a remote package holding several files (`PNPRC002`) now decrypts it
+  (it was listed as an unknown file). `-q` now quiets a remote decrypt's notes, as it does elsewhere.
 - **Several files in one remote package:** `pnp --to BUNDLE --identity MY.pnp-id A B C` puts them all in one
   package (`A+2.pnp`, or `-o`), using one key; their names and sizes are inside, encrypted (format PNPRC002).
   `pnp -d` makes a new folder named after the package, placed only after every check passes (an existing folder is
@@ -21,6 +37,8 @@ What changed in each version of pnp, newest first.
     signed message, trust a pasted identity, share your identity as text. Signed messages and identities can be
     copied to the terminal's clipboard (`c`, where the terminal allows it), saved (`w`) or shown to select (`p`).
     Enter on a signature or signed message checks it.
+- **Site:** [an example drop page](https://pnp.regulusarms.com/drop-example.html): how a journalist's disclosure
+  page could look with drop bundles (identity, current drop bundle, signed drop statement).
 
 ## 0.1.1-alpha.1
 

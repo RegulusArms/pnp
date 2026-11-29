@@ -7,6 +7,10 @@ RD="$T/remote"
 rm -rf "$RD" && mkdir -p "$RD"/{a,b,c}
 as() { local who=$1; shift; (cd "$RD/$who" && XDG_STATE_HOME="$RD/$who/state" "$PNP" "$@"); }
 size_of() { stat -c %s "$1"; }
+flip_byte() { # $1 file, $2 offset: the byte there inverted (always a change, whatever it was)
+    local b; b=$(od -An -tu1 -j "$2" -N 1 "$1" | tr -d " ")
+    printf "\\$(printf %03o $((255 - b)))" | dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
 SET=1380912  # one key set: McEliece 1357824 + FrodoKEM 21520 + ML-KEM 1568
 SLOT=64056   # its slot: 3 public-key hashes (96) + 17704 + 43088 + 3168
 SIG=29792    # an SLH-DSA-SHAKE-256s signature
@@ -188,6 +192,93 @@ check 'as b -q -d -f two.pnp 2>"$T/err" && grep -q "now two.old-1" "$T/err" && [
        cmp -s "$RD/b/two/big.bin" "$RD/a/big.bin"' \
     "-f moves the existing folder aside (FOLDER.old-1), never deleting it"
 
+# ---- drop bundles: anyone who trusts the owner can send, without saying who they are (docs/remote.md)
+# Bob publishes a drop bundle; Carol sends anonymously (a new identity), Alice signs with her own and asks for
+# replies. Both use the same key (the week's); Bob reads both, and the key stays until its time is over.
+check '! as b -q --remote-drop 2 2>"$T/err" && grep -q "needs --identity" "$T/err"' "--remote-drop needs the owner's identity"
+check 'as b --remote-drop 2 --identity Bob.pnp-id 2>"$T/err" && DB=$(ls "$RD/b"/Bob-drop-$(date -u +%Y-%m-%d)-*.pnp-drop) &&
+       [[ $(head -c 8 "$DB") == PNPRD001 && $(head -c 8 "$DB.key") == PNPRK001 && $(stat -c %a "$DB.key") == 600 ]] &&
+       [[ $(size_of "$DB") == $((200 + 2 * SET + SIG)) && $(size_of "$DB.key") == $((64 + 2 + 2 * SLOT)) ]] &&
+       grep -q "no forward secrecy within a key.s lifetime" "$T/err" && grep -qxF "$DB.key" "$RD/b/state/pnp/drops"' \
+    "--remote-drop 2: a public drop bundle (PNPRD001) and a private one (PNPRK001, 600), recorded for expiry, with the reuse note"
+DB=$(ls "$RD/b"/Bob-drop-*.pnp-drop) && DBN=$(basename "$DB")
+cp "$DB" "$RD/a/" && cp "$DB" "$RD/c/"
+check 'as c --bundle-info "$DBN" >"$T/out" && grep -q "public drop bundle" "$T/out" && grep -q "owner: Bob" "$T/out" &&
+       grep -q "owner.s fingerprint: $(cat "$RD/b/fp")" "$T/out" && grep -q "keys: 2, 7 days each" "$T/out" &&
+       grep -q "today: key 1 ($(date -u +%Y-%m-%d) to $(date -u -d "+6 days" +%Y-%m-%d))" "$T/out" &&
+       as b --bundle-info "$DB.key" | grep -q "live: 2, destroyed or retired: 0"' \
+    "--bundle-info on a drop bundle: owner, fingerprint, keys, today's key; the owner's view counts live keys"
+echo "from someone Bob doesn't know" >"$RD/c/tip" && echo "from Alice, who wants an answer" >"$RD/a/tip2"
+check 'as c --to "$DBN" tip 2>"$T/err" && grep -q "drop key 1 of 2" "$T/err" && grep -q "signing as anonymous" "$T/err" &&
+       [[ $(head -c 8 "$RD/c/tip.pnp") == PNPRA001 && $(size_of "$RD/c/tip.pnp") == $((PKG_HDR + (1 << 20) + SIG)) ]] &&
+       [[ $(head -c 8 "$RD/c/tip.pnp.sender.pnp-id") == PNPIS001 && $(stat -c %a "$RD/c/tip.pnp.sender.pnp-id") == 600 ]] &&
+       ! grep -qa anonymous "$RD/c/tip.pnp"' \
+    "--to a drop bundle without --identity: a drop package (PNPRA001) signed by a new identity, kept beside it (600), its name not in the clear"
+check 'as a -q --to "$DBN" --identity Alice.pnp-id --reply 1 tip2 2>/dev/null &&
+       [[ $(head -c 8 "$RD/a/tip2.pnp") == PNPRA001 && $(size_of "$RD/a/tip2.pnp") == $((PKG_HDR + (2 << 20) + SIG)) ]] &&
+       [[ $(head -c 8 "$RD/a/tip2.pnp.reply.pnp-bundle.key") == PNPRS001 && ! -e "$RD/a/tip2.pnp.reply.pnp-bundle" ]] &&
+       [[ ! -e "$RD/a/tip2.pnp.sender.pnp-id" ]] && ! grep -qa Alice "$RD/a/tip2.pnp"' \
+    "--to a drop bundle with --identity and --reply 1: the reply bundle inside (its private half kept), Alice's name not in the clear"
+check '! as c -q --to "$BAN" --identity Carol.pnp-id --reply 1 tip 2>"$T/err" && grep -q "go with a drop bundle" "$T/err" &&
+       ! as c -q --to "$DBN" --identity Carol.pnp-id --forget-identity tip 2>"$T/err" && grep -q "forget-identity is for" "$T/err"' \
+    "--reply and --forget-identity are for drop bundles, and --forget-identity for a new identity"
+check 'as c -q --to "$DBN" --forget-identity -o tip3.pnp tip 2>/dev/null && [[ -f "$RD/c/tip3.pnp" && ! -e "$RD/c/tip3.pnp.sender.pnp-id" ]]' \
+    "--forget-identity: the new identity isn't kept"
+cp "$RD/c/tip.pnp" "$RD/a/tip2.pnp" "$RD/b/"
+check 'as b --verify tip.pnp 2>"$T/err" && grep -q "checks out" "$T/err" && [[ ! -e "$RD/b/tip" && ! -e "$RD/b/tip.from.pnp-id.pub" ]]' \
+    "--verify on a drop package checks it and writes nothing"
+check 'as b -d tip.pnp 2>"$T/err" && cmp -s "$RD/b/tip" "$RD/c/tip" &&
+       grep -q "signed by an identity you don.t trust, named \"anonymous\"" "$T/err" &&
+       grep -q "$(as c --fingerprint tip.pnp.sender.pnp-id | sed "s/.*: //")" "$T/err" &&
+       [[ $(as b --fingerprint tip.from.pnp-id.pub | sed "s/.*: //") == $(as c --fingerprint tip.pnp.sender.pnp-id | sed "s/.*: //") ]] &&
+       as b --bundle-info "$DB.key" | grep -q "live: 2"' \
+    "-d on a drop package: decrypted, the signer shown as an untrusted identity with its fingerprint, its public identity written; the key stays"
+check 'as b -d tip2.pnp 2>"$T/err" && cmp -s "$RD/b/tip2" "$RD/a/tip2" && grep -q "signed by Alice, a trusted identity" "$T/err" &&
+       [[ $(head -c 8 "$RD/b/tip2.reply.pnp-bundle") == PNPRB001 ]] && as b --bundle-info tip2.reply.pnp-bundle | grep -q "owner: Alice"' \
+    "a second sender, the same drop key: decrypted too; a trusted signer is named, and the reply bundle written"
+echo "Thanks, Alice" >"$RD/b/answer"
+check 'as b -q --to tip2.reply.pnp-bundle --identity Bob.pnp-id answer 2>/dev/null && cp "$RD/b/answer.pnp" "$RD/a/" &&
+       as a -q -d -k tip2.pnp.reply.pnp-bundle.key answer.pnp 2>/dev/null && cmp -s "$RD/a/answer" "$RD/b/answer"' \
+    "the reply bundle works: Bob answers, Alice reads it with the private half she kept"
+cp "$RD/b/tip.pnp" "$RD/b/badtip.pnp"
+flip_byte "$RD/b/badtip.pnp" $((PKG_HDR + 3000))
+check '! as b -q -d badtip.pnp 2>"$T/err" && grep -q "integrity check failed" "$T/err" && [[ ! -e "$RD/b/badtip" ]] &&
+       [[ ! -e "$RD/b/badtip.from.pnp-id.pub" ]]' \
+    "a changed byte in a drop package fails the integrity check: nothing written"
+check 'PNP_TEST_WRONG_SIGNER=1 as c -q --forget-identity --to "$DBN" -o forged.pnp tip 2>/dev/null && cp "$RD/c/forged.pnp" "$RD/b/" &&
+       ! as b -q -d forged.pnp 2>"$T/err" && grep -q "signature inside doesn.t match the identity inside" "$T/err" &&
+       [[ ! -e "$RD/b/forged" && ! -e "$RD/b/forged.from.pnp-id.pub" ]]' \
+    "a drop package whose signature doesn't match the identity inside is refused: nothing written"
+check 'mkdir -p "$RD/b/other" && ! as b -q -d -o other/x -k "$BA.key" tip.pnp 2>"$T/err" && grep -q "no private drop bundle" "$T/err"' \
+    "a drop package doesn't open with a paired bundle's key"
+# the days: today's key, the next week's, after the last; a key destroyed when its time is over (days + grace)
+check 'PNP_TEST_NOW=$(date -u -d "+7 days" +%Y-%m-%d) as c --to "$DBN" -o wk2.pnp tip 2>"$T/err" &&
+       grep -q "drop key 2 of 2" "$T/err" && cp "$RD/c/wk2.pnp" "$RD/b/"' "a week later, senders use the drop bundle's second key"
+check '! PNP_TEST_NOW=$(date -u -d "+14 days" +%Y-%m-%d) as c -q --to "$DBN" -o late.pnp tip 2>"$T/err" &&
+       grep -q "last key ended on $(date -u -d "+13 days" +%Y-%m-%d)" "$T/err" && [[ ! -e "$RD/c/late.pnp" ]]' \
+    "after the last key's days, the drop bundle is refused"
+check 'as b -q --remote-drop 1 --identity Bob.pnp-id --start $(date -u -d "+30 days" +%Y-%m-%d) -o "$RD/b" 2>/dev/null &&
+       DF=$(ls -t "$RD/b"/Bob-drop-*.pnp-drop | head -1) && cp "$DF" "$RD/c/" &&
+       ! as c -q --to "$(basename "$DF")" -o early.pnp tip 2>"$T/err" && grep -q "can.t be used yet" "$T/err"' \
+    "--start: a drop bundle can't be used before its first key's day"
+check '! as b -q --remote-drop 2 --identity Bob.pnp-id --start $(date -u -d "-40 days" +%Y-%m-%d) 2>"$T/err" &&
+       grep -q "every key.s time would already be over" "$T/err"' \
+    "--start so far back that every key's time is over is refused (before any key is made)"
+check 'PNP_TEST_NOW=$(date -u -d "+13 days" +%Y-%m-%d) as b --bundle-info "$DB.key" 2>"$T/err" | grep -q "live: 2" &&
+       PNP_TEST_NOW=$(date -u -d "+14 days" +%Y-%m-%d) as b --bundle-info "$DB.key" 2>"$T/err" >"$T/out" &&
+       grep -q "destroyed 1 drop key in $DB.key" "$T/err" && grep -q "live: 1, destroyed or retired: 1" "$T/out" &&
+       [[ $(od -An -v -tx1 -j $((64 + 2)) -N $SLOT "$DB.key" | tr -d " \n" | tr -d 0) == "" ]]' \
+    "a drop key is destroyed at the first run after its days + 7 days of grace (its slot zeroed), not before"
+check '! PNP_TEST_NOW=$(date -u -d "+14 days" +%Y-%m-%d) as b -q -d -o again tip.pnp 2>"$T/err" &&
+       grep -q "time is over.*it was destroyed, and the package can.t be read" "$T/err" && [[ ! -e "$RD/b/again" ]]' \
+    "a package for a destroyed drop key can't be read"
+check 'as b -q -d -o wk2out wk2.pnp 2>/dev/null && cmp -s "$RD/b/wk2out" "$RD/c/tip" &&
+       as b --retire-drop "$DB.key" --keys 2 2>"$T/err" && grep -q "destroyed 1 drop key (2 to 2)" "$T/err" &&
+       ! as b -q -d -o wk2again wk2.pnp 2>"$T/err" && grep -q "retired or destroyed" "$T/err"' \
+    "--retire-drop --keys 2 destroys a live key early: its packages can't be read any more"
+check '! as b -q --retire-drop "$BA.key" 2>"$T/err" && grep -q "isn.t a private drop bundle" "$T/err"' \
+    "--retire-drop refuses a paired bundle's private half"
+
 # ---- signatures: a file (detached .pnp-rsig), a message in text (to paste anywhere); identities as text
 RSIG=29942 # the signature block: 150-byte header + SLH-DSA signature
 head -c 70000 /dev/urandom >"$RD/a/doc"
@@ -348,3 +439,25 @@ rtui "$RD/m" "$DS" 'G k R\r\r\r\rj\r\nq' # f2 selected, up, f1 selected, R, Send
 check '[[ $(head -c 8 "$RD/m/f1+1.pnp") == PNPRC002 ]] && cp "$RD/m/f1+1.pnp" "$RD/b/" && as b -q -d f1+1.pnp 2>/dev/null &&
        cmp -s "$RD/b/f1+1/f1" "$RD/m/f1" && cmp -s "$RD/b/f1+1/f2" "$RD/m/f2"' \
     "interactive: files selected with Space, then R, Send: one package holding them all"
+
+# interactive drop bundles: make one (R, Make a drop bundle), send with it as a new identity, read it (Enter),
+# retire its keys (R, Retire drop keys)
+mkdir -p "$RD/dd" "$RD/src" && cp "$RD/d/Dana.pnp-id" "$RD/dd/"
+# (Backspace as Ctrl-H: keys typed ahead pass the kernel's line editing first, where DEL is the erase character)
+rtui "$RD/dd" "$DS" 'Rjjjjjjjj\r\r\010\0101\r\r\r\r\r\nqq' # R, Make a drop bundle, identity, 1 key, defaults, no lock
+DD=$(ls "$RD/dd"/Dana-drop-*.pnp-drop 2>/dev/null)
+check '[[ -n "$DD" && $(head -c 8 "$DD") == PNPRD001 && $(head -c 8 "$DD.key") == PNPRK001 ]] && grep -q "Make a drop bundle" "$T/tui.out" &&
+       as d --bundle-info "$DD" | grep -q "keys: 1, 7 days each"' \
+    "interactive: R, Make a drop bundle makes the public and private drop bundle"
+cp "$RD/d/Dana.pnp-id.pub" "$DD" "$RD/src/" && echo yes | XDG_STATE_HOME="$RD/srcstate" "$PNP" -q --trust "$RD/src/Dana.pnp-id.pub" 2>/dev/null
+echo "an interactive tip" >"$RD/src/tip.txt"
+rtui "$RD/src" "$RD/srcstate" 'GR\r\r\r\r\rj\r\nqq' # tip.txt, R, Send, the drop bundle, new identity kept, no reply, size, continue
+check '[[ $(head -c 8 "$RD/src/tip.txt.pnp") == PNPRA001 && -f "$RD/src/tip.txt.pnp.sender.pnp-id" ]]' \
+    "interactive: Send with a drop bundle, as a new identity kept beside the package"
+cp "$RD/src/tip.txt.pnp" "$RD/dd/"
+rtui "$RD/dd" "$DS" 'G\rj\r\nq' # tip.txt.pnp, Enter, continue on the warning
+check 'cmp -s "$RD/dd/tip.txt" "$RD/src/tip.txt" && grep -q "named \"anonymous\"" "$T/tui.out" && [[ -f "$RD/dd/tip.txt.from.pnp-id.pub" ]]' \
+    "interactive: Enter on a drop package decrypts it with the private drop bundle in the folder"
+rtui "$RD/dd" "$DS" 'Rjjjjjjjjj\r\r\rj\r\nqq' # R, Retire drop keys, the bundle, every key, yes
+check 'as d --bundle-info "$DD.key" | grep -q "live: 0, destroyed or retired: 1"' \
+    "interactive: R, Retire drop keys destroys them"

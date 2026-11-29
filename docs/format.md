@@ -428,6 +428,65 @@ ss_ML-KEM || header (bytes 0 to 23,507) || SHA3-256 of the three public keys). T
 bits cleared, as for a Native MAC key. ChaCha20 runs with nonce 0 from block 0 (each key encrypts one package). The
 tag is pnp's MAC over the header and the encrypted bytes (23,508 + n - 16 bytes from the start).
 
+**Drop bundle, public** (`*.pnp-drop`): a 200-byte header, then N key sets as in a key bundle, then the owner's
+signature. Key i (from 0) is for days start + i x D to start + (i + 1) x D - 1.
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 8 | `PNPRD001` |
+| 8 | 16 | bundle ID (random) |
+| 24 | 4 | created (days) |
+| 28 | 4 | start: key 0's first day (days) |
+| 32 | 4 | D, each key's days (1-366) |
+| 36 | 4 | N, the number of keys (1-1000) |
+| 40 | 64 | the owner's public key |
+| 104 | 1 + 64 | the owner's label (length, then label) |
+| 169 | 4 | grace: the days each key's private half is kept after its days end (0-365) |
+| 173 | 27 | reserved (0) |
+| 200 | N x 1,380,912 | key sets |
+| end - 29,792 | 29,792 | SLH-DSA signature, context "PNP Remote drop bundle v1", of SHA3-512 of everything before it |
+
+**Drop bundle, private** (`*.pnp-drop.key`, 0600): as a private key bundle, with its own header.
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 8 | `PNPRK001` (`PNPRL001`: locked) |
+| 8 | 16 | bundle ID |
+| 24 | 4 | N |
+| 28 | 4 | start (days) |
+| 32 | 4 | D |
+| 36 | 4 | grace (days) |
+| 40 | 24 | reserved (0) |
+| 64 | 52 | locked only: the protection block |
+| then | N | state bytes: 0 live, 1 destroyed (its slot is zeros) |
+| then | N x 64,056 | slots, as in a private key bundle |
+
+A key is destroyed (slot zeroed, then its state byte set, each synced) at the first run after its last day + grace,
+or with `--retire-drop`; decrypting never destroys one.
+
+**Drop package** (`FILE.pnp`; `PNPRA001`, or `PNPRA002` with several files): the remote package's header (bytes
+0 to 23,507, with this magic) and key combiner; n at most 128 GiB. After the header:
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 23,508 | n - 16 | ChaCha20 of: the contents' length (8), the contents, zeros |
+| 23,492 + n | 29,792 | the sender's SLH-DSA signature, under the same ChaCha20 stream (continuing) |
+| 53,284 + n | 16 | the tag over the header and everything encrypted (23,508 + n - 16 + 29,792 bytes), XORed with the tag pad |
+
+The contents start with the sender block, then the reply bundle, then the file (`PNPRA001`) or the list of files and
+the files (`PNPRA002`, as in a remote package with several files):
+
+| Offset (in the contents) | Length | Field |
+| --- | --- | --- |
+| 0 | 64 | the sender's public key |
+| 64 | 1 + 64 | the sender's label (length, then label) |
+| 129 | 8 | R, the reply bundle's length (0: none) |
+| 137 | R | a public key bundle, made by the sender for the drop's owner |
+
+The signature has the context "PNP Remote drop package v1" and signs SHA3-512 of the header followed by the n - 16
+decrypted bytes (length field, contents and zeros). The decrypting side checks the tag first, then the signature
+against the public key in the sender block.
+
 **Remote signature** (`FILE.pnp-rsig`, 29,942 bytes; also the block inside a signed message):
 
 | Offset | Length | Field |

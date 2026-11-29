@@ -1,6 +1,6 @@
 /* PNP Remote's command line (rcli.c): --remote-identity, --fingerprint, --trust, --remote-keygen, --to,
- * --bundle-info, --remote-sign, --remote-verify, --export-identity; and decrypting a remote package, which
- * pnp_decrypt hands over when it sees one. */
+ * --bundle-info, --remote-sign, --remote-verify, --export-identity, --remote-drop, --retire-drop; and decrypting a
+ * remote or drop package, which pnp_decrypt hands over when it sees one. */
 #ifndef PNP_RCLI_H
 #define PNP_RCLI_H
 
@@ -21,6 +21,9 @@ int pnp_remote_sign_text(const char *id_path, const char *text, size_t len, char
 int pnp_remote_verify_text(const char *text, size_t len);
 int pnp_remote_export_text(const char *id_path, char **armored);
 int pnp_remote_trust_text(const char *text, size_t len);
+/* destroys the keys of the drop bundles made here whose time is over (every run calls it; q: say nothing unless
+ * something fails) */
+void pnp_remote_sweep(int q);
 /* the interactive mode calls this first: no Landlock fence (it goes on browsing afterwards) */
 void pnp_remote_interactive(void);
 /* the warning shown before every remote encrypt and decrypt, line by line (NULL-terminated), and printing it */
