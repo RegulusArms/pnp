@@ -2,6 +2,11 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.5
+
+- Tests: the interactive paste checks wait for the screen's byte count correctly (alpha.3's version never saw it
+  and waited out every piece).
+
 ## 0.1.1-alpha.4
 
 - Build: CI's Ubuntu containers install packages from GitHub's Azure mirror of the Ubuntu archive.

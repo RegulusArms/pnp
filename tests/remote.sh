@@ -409,12 +409,16 @@ rtui_paste() { # $1: folder, $2: whose state, $3: keys before (printf format), $
     rm -f "$T/tui.out" "$T/keys.fifo" && mkfifo "$T/keys.fifo"
     { printf "$3"
       for _ in $(seq 600); do grep -q "Paste the whole text" "$T/tui.out" 2>/dev/null && break; sleep 0.05; done
-      local size sent=0
+      # The count is drawn right after a style escape ("\033[2m1024 bytes"), so it's matched after any non-digit.
+      # If a count never shows up, the rest isn't sent: the check then fails within pnp's timeout, not after one
+      # wait per piece.
+      local size sent=0 got
       size=$(stat -c %s "$4")
       while (( sent < size )); do
           tail -c +$((sent + 1)) "$4" | head -c 1024
-          sent=$(( sent + 1024 < size ? sent + 1024 : size ))
-          for _ in $(seq 600); do grep -q " $sent bytes" "$T/tui.out" 2>/dev/null && break; sleep 0.05; done
+          sent=$(( sent + 1024 < size ? sent + 1024 : size )) got=
+          for _ in $(seq 600); do grep -aqE "(^|[^0-9])$sent bytes" "$T/tui.out" 2>/dev/null && got=1 && break; sleep 0.05; done
+          [[ $got ]] || break
       done
       printf "$5"; } >"$T/keys.fifo" &
     (cd "$1" && TERM=xterm XDG_STATE_HOME="$2" PNP_TEST_MEDIA="$RD/media" timeout 120 script -fqec "$PNP" \
