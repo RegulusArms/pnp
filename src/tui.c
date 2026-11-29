@@ -1284,7 +1284,7 @@ static void add_hidden(const char *cover)
                          "key", skip, 1 + hid.n);
     if (!f)
         return;
-    const char *items[MAX_DEST];
+    const char *items[MAX_DEST] = {0};
     char labels[MAX_DEST][PATH_MAX + 64];
     for (int i = 1; i < ndest; i++)
         items[i - 1] = dest_label(i, labels[i - 1], sizeof labels[i - 1]);
@@ -1713,7 +1713,7 @@ static int run_encrypt(int nsel)
         ho.path[h] = hid.path[h], ho.key_out[h] = hid.key[h];
     struct format_opts fo = {ep.fmt2 ? 2 : 3, ep.fmt2 ? 0 : SIZES[ep.size], !ep.fmt2 && ep.padded, &ho};
     if (dc.on) {
-        char *outs[MAX_SHARES], *checks[MAX_CAND];
+        char *outs[MAX_SHARES] = {0}, *checks[MAX_CAND] = {0};
         int nouts = 0, nc = 0;
         for (int s = 0; s < (ep.shares ? ep.shares : 1); s++) {
             int d = ep.shares ? ep.share_dest[s] : ep.key_dest;

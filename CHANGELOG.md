@@ -2,6 +2,11 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.8
+
+- Build fix: the static-analysis step (cppcheck, scan-build) passes again; encrypting a container now checks its
+  range count explicitly.
+
 ## 0.1.1-alpha.7
 
 - **Hidden files** (`--hide H --hidden-key-out HKEY`, up to 8; docs/hidden.md): more files in the same container,

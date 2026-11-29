@@ -1040,6 +1040,10 @@ static int encrypt_container(struct range *rs, int k, uint64_t n, int padded, co
 {
     int order[MAX_RANGES], ret;
     uint64_t gap[MAX_RANGES], pos, total = n;
+    if (k < 1 || k > MAX_RANGES) { /* the file's own range is always there; never more than MAX_RANGES */
+        say("internal error: %d ranges in a container", k);
+        return ENC_SAID;
+    }
     /* the offsets from the sources too: where a range sits must be as unpredictable as its contents */
     if (place_ranges(rng, n, rs, k, order, gap, err, errlen) < 0)
         return ENC_RNG;
