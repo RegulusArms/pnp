@@ -27,6 +27,8 @@
 #include "protect.h"
 #include "rcli.h"
 #include "remote.h"
+#include "rsign.h"
+#include "fileio.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -277,11 +279,18 @@ static void rule(void)
 
 /* ---- the keyboard */
 
+static int unread = -1; /* a byte read ahead and given back (the editor's Esc handling): the next one read */
+
 /* one byte from the terminal for pnp_key_decode (keys.c) */
 static int stdin_byte(void *ctx, int wait_ms)
 {
     (void)ctx;
     unsigned char c;
+    if (unread >= 0) {
+        int u = unread;
+        unread = -1;
+        return u;
+    }
     if (wait_ms >= 0) {
         struct pollfd pf = {STDIN_FILENO, POLLIN, 0};
         if (poll(&pf, 1, wait_ms) <= 0)
@@ -301,7 +310,7 @@ static int read_key(void) { return pnp_key_decode(stdin_byte, NULL); }
 enum { H_NONE, H_CT, H_KEY, H_SHARE };
 
 /* PNP Remote's files (rcli.c), told apart by their magics: none of them is ever a Native ciphertext or key */
-enum { R_NONE, R_PKG, R_ID_PUB, R_ID_PRIV, R_BUNDLE, R_BKEY };
+enum { R_NONE, R_PKG, R_ID_PUB, R_ID_PRIV, R_BUNDLE, R_BKEY, R_RSIG, R_RTEXT, R_IDTEXT, R_DROP, R_DKEY };
 
 struct hdr {
     int kind, prot, num, count;
@@ -323,12 +332,21 @@ static void peek(const char *path, struct hdr *h)
     ssize_t n = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? read(fd, b, sizeof b) : -1;
     close(fd);
     if (n >= RM_MAGIC_LEN) {
-        h->rkind = !memcmp(b, RM_MAGIC_PKG, RM_MAGIC_LEN)        ? R_PKG
+        h->rkind = !memcmp(b, RM_MAGIC_PKG, RM_MAGIC_LEN) || !memcmp(b, RM_MAGIC_PKG2, RM_MAGIC_LEN) ||
+                           !memcmp(b, RM_MAGIC_DPKG, RM_MAGIC_LEN) || !memcmp(b, RM_MAGIC_DPKG2, RM_MAGIC_LEN)
+                       ? R_PKG
                    : !memcmp(b, RM_MAGIC_ID_PUB, RM_MAGIC_LEN)   ? R_ID_PUB
                    : !memcmp(b, RM_MAGIC_ID_PRIV, RM_MAGIC_LEN) || !memcmp(b, RM_MAGIC_ID_PRIV_P, RM_MAGIC_LEN) ? R_ID_PRIV
                    : !memcmp(b, RM_MAGIC_BUNDLE, RM_MAGIC_LEN)   ? R_BUNDLE
                    : !memcmp(b, RM_MAGIC_BKEY, RM_MAGIC_LEN) || !memcmp(b, RM_MAGIC_BKEY_P, RM_MAGIC_LEN) ? R_BKEY
+                   : !memcmp(b, RS_MAGIC, RM_MAGIC_LEN)          ? R_RSIG
+                   : !memcmp(b, RM_MAGIC_DROP, RM_MAGIC_LEN)     ? R_DROP
+                   : !memcmp(b, RM_MAGIC_DKEY, RM_MAGIC_LEN) || !memcmp(b, RM_MAGIC_DKEY_P, RM_MAGIC_LEN) ? R_DKEY
                                                                   : R_NONE;
+        if (!h->rkind) { /* the text forms (rsign.c): a signed message, a public identity */
+            int t = rs_text_kind((const char *)b, (size_t)n);
+            h->rkind = t == RS_T_MESSAGE ? R_RTEXT : t == RS_T_ID ? R_IDTEXT : R_NONE;
+        }
         if (h->rkind)
             return;
     }
@@ -727,7 +745,8 @@ static void load_dir(void)
             en->dir = S_ISDIR(st.st_mode);
             en->size = st.st_size;
             if (S_ISREG(st.st_mode) && (ends_with(name, ".pnp") || strstr(name, ".key") || strstr(name, ".pnp-id") ||
-                                       strstr(name, ".pnp-bundle")))
+                                       strstr(name, ".pnp-bundle") || strstr(name, ".pnp-rsig") ||
+                                       strstr(name, ".pnp-drop")))
                 peek(name, &en->h);
         }
         nents++;
@@ -851,6 +870,21 @@ static void detail(const struct entry *e)
         endl();
         cell(S_DIM, "s: seal, sign or send a file  p: pairs and groups", -1);
         endl();
+    } else if (e->h.rkind) {
+        static const char *const what[] = {
+            "", "A remote package (computational). Enter: decrypt it with your private bundle",
+            "Someone's public identity (computational). Enter: its fingerprint, or trust it",
+            "Your private identity: keep it to yourself. Enter: its fingerprint",
+            "A key bundle (public). Enter: its details", "A key bundle (private): keep it. Enter: its details",
+            "A remote signature of a file (computational). Enter: check it",
+            "A signed message (computational). Enter: check it and read it",
+            "A public identity as text (computational). Enter: its fingerprint, or trust it",
+            "A drop bundle: anyone can send its owner files with it. Enter: its details",
+            "A drop bundle (private): keep it, it opens what's sent. Enter: its details"};
+        cell(NULL, what[e->h.rkind], -1);
+        endl();
+        cell(S_DIM, "R: PNP Remote (send, sign, share your identity)", -1);
+        endl();
     } else if (e->h.kind == H_KEY || e->h.kind == H_SHARE) {
         cell(c_yellow(), "A pnp key. It belongs on your code cylinder, apart from its .pnp file.", -1);
         endl(), endl();
@@ -925,7 +959,9 @@ static void draw_browser(void)
             snprintf(info, sizeof info, "key share %d of %d", e->h.num, e->h.count);
         } else if (e->h.rkind) {
             static const char *const rk[] = {"", "remote package (computational)", "identity (public)",
-                                             "identity (private)", "key bundle (public)", "key bundle (private)"};
+                                             "identity (private)", "key bundle (public)", "key bundle (private)",
+                                             "remote signature", "signed message (text)", "identity (public, text)",
+                                             "drop bundle (public)", "drop bundle (private)"};
             style = e->h.rkind == R_PKG ? c_cyan() : c_yellow();
             snprintf(info, sizeof info, "%s", rk[e->h.rkind]);
         } else {
@@ -2090,18 +2126,27 @@ static int run_remote(const char *what, int argc, char **argv)
 }
 
 /* the files in the current folder whose header is of kind rkind: one chosen (malloc'd), or NULL */
+#define R_ID_ANYPUB 100 /* for pick_remote_file: a public identity, as a file or as text */
+#define R_ANYBUNDLE 101 /* a bundle made for you, or a drop bundle */
+
 static char *pick_remote_file(const char *title, const char *intro, int rkind)
 {
     const char *items[64];
     int n = 0;
     for (int i = 0; i < nents && n < 64; i++)
-        if (!ents[i].dir && ents[i].h.rkind == rkind)
+        if (!ents[i].dir && (ents[i].h.rkind == rkind ||
+                             (rkind == R_ID_ANYPUB && (ents[i].h.rkind == R_ID_PUB || ents[i].h.rkind == R_IDTEXT)) ||
+                             (rkind == R_ANYBUNDLE && (ents[i].h.rkind == R_BUNDLE || ents[i].h.rkind == R_DROP))))
             items[n++] = ents[i].name;
     if (!n) {
         static const char *const what[] = {"", "remote packages", "public identities (.pnp-id.pub)",
                                            "private identities (.pnp-id)", "key bundles (.pnp-bundle)",
-                                           "private key bundles"};
-        set_status(c_yellow(), "No %s in this folder", what[rkind]);
+                                           "private key bundles", "remote signatures", "signed messages",
+                                           "public identities as text", "drop bundles (.pnp-drop)",
+                                           "private drop bundles (.pnp-drop.key)"};
+        set_status(c_yellow(), "No %s in this folder", rkind == R_ID_ANYPUB    ? "public identities"
+                                                       : rkind == R_ANYBUNDLE ? "key bundles or drop bundles"
+                                                                              : what[rkind]);
         return NULL;
     }
     int c = menu(title, intro, items, n);
@@ -2121,7 +2166,7 @@ static int find_bundle_key(const char *pkg, char *out, size_t len)
         DIR *dp = opendir(dir);
         struct dirent *e;
         while (dp && (e = readdir(dp))) {
-            if (!ends_with(e->d_name, ".pnp-bundle.key"))
+            if (!ends_with(e->d_name, ".pnp-bundle.key") && !ends_with(e->d_name, ".pnp-drop.key"))
                 continue;
             snprintf(out, len, "%s/%s", dir, e->d_name);
             if (rm_bkey_read(out, &k, NULL, 0, err, sizeof err) == 0 && !memcmp(k.id, p.bundle_id, RM_ID_LEN)) {
@@ -2155,16 +2200,523 @@ static void remote_decrypt(const char *name)
     refresh_all();
 }
 
+/* ---- typing or pasting text (a message to sign, a signed message or an identity to check) */
+
+struct ed {
+    char *b;
+    size_t n, cap, cur, max;
+};
+
+static int ed_insert(struct ed *e, const char *s, size_t k)
+{
+    if (e->n + k > e->max)
+        return -1;
+    if (e->n + k + 1 > e->cap) {
+        size_t cap = e->cap ? e->cap * 2 : 4096;
+        while (cap < e->n + k + 1)
+            cap *= 2;
+        char *q = realloc(e->b, cap);
+        if (!q)
+            return -1;
+        e->b = q, e->cap = cap;
+    }
+    memmove(e->b + e->cur + k, e->b + e->cur, e->n - e->cur);
+    memcpy(e->b + e->cur, s, k);
+    e->n += k, e->cur += k;
+    e->b[e->n] = 0;
+    return 0;
+}
+
+/* the start of the UTF-8 character before p, and of the one after */
+static size_t u8_prev(const char *b, size_t p)
+{
+    while (p > 0 && (b[--p] & 0xc0) == 0x80)
+        ;
+    return p;
+}
+static size_t u8_next(const char *b, size_t n, size_t p)
+{
+    if (p < n)
+        for (p++; p < n && (b[p] & 0xc0) == 0x80; p++)
+            ;
+    return p;
+}
+
+/* the screen rows the text wraps into, width w: where each starts and ends (the end excludes a "\n") */
+static size_t ed_rows(const struct ed *e, int w, size_t **start, size_t **end)
+{
+    size_t nr = 0, cap = 64;
+    *start = malloc(cap * sizeof **start), *end = malloc(cap * sizeof **end);
+    if (!*start || !*end)
+        return 0;
+    for (size_t p = 0;;) {
+        size_t q = p;
+        int c = 0;
+        while (q < e->n && e->b[q] != '\n' && c < w)
+            q = u8_next(e->b, e->n, q), c++;
+        if (nr == cap) { /* out of memory: the rows so far */
+            size_t *a = realloc(*start, 2 * cap * sizeof *a);
+            if (!a)
+                break;
+            *start = a;
+            size_t *z = realloc(*end, 2 * cap * sizeof *z);
+            if (!z)
+                break;
+            *end = z, cap *= 2;
+        }
+        (*start)[nr] = p, (*end)[nr] = q, nr++;
+        if (q < e->n && e->b[q] == '\n')
+            p = q + 1;
+        else if (q < e->n)
+            p = q; /* wrapped: the next row goes on from here */
+        else
+            break;
+    }
+    return nr;
+}
+
+static size_t ed_row_of(const size_t *start, size_t nr, size_t pos)
+{
+    size_t r = 0;
+    for (size_t i = 0; i < nr; i++)
+        if (start[i] <= pos)
+            r = i;
+    return r;
+}
+
+/* draws text from a to b (bytes) in style: its width in characters */
+static int ed_piece(const char *style, const char *a, size_t len)
+{
+    char buf[1024];
+    int w = 0;
+    size_t k = len < sizeof buf - 1 ? len : sizeof buf - 1;
+    if (k) /* an empty editor has no buffer yet: memcpy from NULL is undefined even for 0 bytes */
+        memcpy(buf, a, k);
+    buf[k] = 0;
+    for (size_t i = 0; i < k; i++)
+        w += (buf[i] & 0xc0) != 0x80;
+    if (w)
+        cell(style, buf, w);
+    return w;
+}
+
+static void ed_draw(const char *title, const char *intro, const struct ed *e, size_t *vtop, int paste)
+{
+    begin_screen();
+    header(title);
+    cell(NULL, intro, -1);
+    endl();
+    rule();
+    int h = rows - row - 3;
+    if (h < 1)
+        h = 1;
+    size_t *start, *end, nr = ed_rows(e, cols > 1 ? cols - 1 : 1, &start, &end);
+    size_t cr = ed_row_of(start, nr, e->cur);
+    if (cr < *vtop)
+        *vtop = cr;
+    if (cr >= *vtop + (size_t)h)
+        *vtop = cr - (size_t)h + 1;
+    for (int i = 0; i < h; i++) {
+        size_t r = *vtop + (size_t)i;
+        if (r < nr) {
+            if (r == cr) {
+                ed_piece(NULL, e->b + start[r], e->cur - start[r]);
+                size_t nx = e->cur < end[r] ? u8_next(e->b, e->n, e->cur) : e->cur;
+                if (nx > e->cur)
+                    ed_piece(S_REV, e->b + e->cur, nx - e->cur);
+                else
+                    cell(S_REV, " ", 1);
+                ed_piece(NULL, e->b + nx, end[r] - nx);
+            } else {
+                ed_piece(NULL, e->b + start[r], end[r] - start[r]);
+            }
+        }
+        endl();
+    }
+    free(start);
+    free(end);
+    rule();
+    if (status[0])
+        cell(status_style, status, -1);
+    else
+        cellf(S_DIM, -1, "%zu bytes", e->n);
+    endl();
+    cell(S_DIM, paste ? "Paste the text, then Esc to check it  (arrows move, Backspace deletes)"
+                      : "Esc when you're done (sign it, keep writing, or throw it away)  Enter new line  arrows move",
+         -1);
+    end_screen();
+}
+
+/* a byte source for pnp_key_decode that first gives back bytes already read (an Esc and what followed it) */
+struct pushback {
+    int c[2], n, i;
+};
+static int pushback_byte(void *ctx, int wait_ms)
+{
+    struct pushback *p = ctx;
+    if (p->i < p->n)
+        return p->c[p->i++];
+    return stdin_byte(NULL, wait_ms);
+}
+
+/* The editor: e (kept across calls) is edited until the person chooses done_label (1) or leaves (0). The screen is
+ * redrawn only when no more input is waiting, so a pasted signed message (40 KB) goes in at once instead of a
+ * redraw per byte. A pasted "\r\n" is one line break. */
+static int editor(const char *title, const char *intro, const char *done_label, struct ed *e, int paste)
+{
+    size_t vtop = 0;
+    int last = 0;
+    status[0] = 0;
+    for (;;) {
+        struct pollfd pf = {STDIN_FILENO, POLLIN, 0};
+        if (unread < 0 && poll(&pf, 1, 0) <= 0)
+            ed_draw(title, intro, e, &vtop, paste);
+        int c = stdin_byte(NULL, -1);
+        if (c == PNP_KEY_EINTR) {
+            if (pnp_stop)
+                return 0;
+            continue;
+        }
+        if (c == PNP_KEY_EOF)
+            return 0;
+        int prev = last;
+        last = c;
+        if (c == '\n' && prev == '\r')
+            continue;
+        int k = c;
+        if (c == 27) {
+            /* Esc alone finishes; Esc [ or Esc O starts an arrow key's sequence. Anything else after the Esc is kept
+             * as the next key (pnp_key_decode would swallow it), so Esc then Enter typed quickly both count. */
+            int s0 = stdin_byte(NULL, 50);
+            if (s0 == '[' || s0 == 'O') {
+                struct pushback pb = {{27, s0}, 2, 0};
+                k = pnp_key_decode(pushback_byte, &pb);
+            } else {
+                k = K_ESC;
+                unread = s0 >= 0 ? s0 : -1;
+            }
+        } else if (c == '\r' || c == '\n') {
+            k = K_ENTER;
+        } else if (c == 127 || c == 8) {
+            k = K_BKSP;
+        } else if (c == 3 || c == 4) {
+            k = K_ESC;
+        }
+        status[0] = 0;
+        size_t *start, *end, nr;
+        switch (k) {
+        case K_ENTER:
+            if (ed_insert(e, "\n", 1) < 0)
+                set_status(c_red(), "That's as long as it can be");
+            break;
+        case K_BKSP:
+            if (e->cur) {
+                size_t p = u8_prev(e->b, e->cur);
+                memmove(e->b + p, e->b + e->cur, e->n - e->cur);
+                e->n -= e->cur - p, e->cur = p;
+                e->b[e->n] = 0;
+            }
+            break;
+        case K_LEFT: e->cur = e->b ? u8_prev(e->b, e->cur) : 0; break;
+        case K_RIGHT: e->cur = e->b ? u8_next(e->b, e->n, e->cur) : 0; break;
+        case K_UP: case K_DOWN: case K_PGUP: case K_PGDN: case K_HOME: case K_END:
+            if (!e->b)
+                break;
+            nr = ed_rows(e, cols > 1 ? cols - 1 : 1, &start, &end);
+            if (nr) {
+                size_t r = ed_row_of(start, nr, e->cur), col_ = 0, step = k == K_PGUP || k == K_PGDN ? 10 : 1;
+                for (size_t p = start[r]; p < e->cur; p = u8_next(e->b, e->n, p))
+                    col_++;
+                if (k == K_HOME)
+                    e->cur = start[r];
+                else if (k == K_END)
+                    e->cur = end[r];
+                else {
+                    size_t t = k == K_UP || k == K_PGUP ? (r > step ? r - step : 0) : (r + step < nr ? r + step : nr - 1);
+                    size_t p = start[t];
+                    for (size_t i = 0; i < col_ && p < end[t]; i++)
+                        p = u8_next(e->b, e->n, p);
+                    e->cur = p;
+                }
+            }
+            free(start);
+            free(end);
+            break;
+        case K_ESC: {
+            if (!e->n)
+                return 0;
+            const char *items[] = {done_label, paste ? "Keep editing" : "Keep writing", "Throw it away"};
+            int ch = menu(title, NULL, items, 3);
+            if (ch == 0)
+                return 1;
+            if (ch == 2)
+                return 0;
+            break;
+        }
+        default:
+            if (k == '\t') /* a tab as four spaces: the screen shows no tabs */
+                k = ' ', ed_insert(e, "   ", 3);
+            if (k >= 32 && k < 256 && k != 127) {
+                char ch = (char)k;
+                if (ed_insert(e, &ch, 1) < 0)
+                    set_status(c_red(), "That's as long as it can be");
+            }
+        }
+    }
+}
+
+/* ---- showing text to copy: a signed message, a public identity */
+
+/* hands text to the terminal's clipboard (OSC 52: xterm, kitty, WezTerm, foot, iTerm2, Windows Terminal...) */
+static void osc52(const char *text)
+{
+    char *b = rs_b64((const uint8_t *)text, strlen(text));
+    if (!b)
+        return;
+    adds("\033]52;c;");
+    adds(b);
+    adds("\a");
+    flush_screen();
+    free(b);
+}
+
+static int save_text(const char *path, const char *text)
+{
+    char err[1024];
+    struct pnp_out o;
+    if (pnp_out_open(&o, path, 0644, err, sizeof err) < 0) {
+        set_status(c_red(), "%s", err);
+        return -1;
+    }
+    int r = -1;
+    if (pnp_write_all(o.fd, text, strlen(text)) < 0)
+        set_status(c_red(), "can't write %s: %s", path, strerror(errno));
+    else if (pnp_out_commit(&o, 0, err, sizeof err) < 0)
+        set_status(c_red(), "%s", err);
+    else
+        r = 0;
+    pnp_out_discard(&o);
+    return r;
+}
+
+static void show_text(const char *title, const char *intro, const char *text, const char *default_name)
+{
+    size_t vtop = 0, nl = 0;
+    for (const char *p = text; *p; p++)
+        nl += *p == '\n';
+    status[0] = 0;
+    for (;;) {
+        begin_screen();
+        header(title);
+        cell(NULL, intro, -1);
+        endl();
+        rule();
+        int h = rows - row - 3;
+        if (h < 1)
+            h = 1;
+        const char *p = text;
+        for (size_t i = 0; i < vtop && *p; i++)
+            p = strchr(p, '\n') ? strchr(p, '\n') + 1 : p + strlen(p);
+        for (int i = 0; i < h; i++) {
+            const char *q = *p ? strchr(p, '\n') : NULL;
+            size_t l = q ? (size_t)(q - p) : strlen(p);
+            char line[1024];
+            snprintf(line, sizeof line, "%.*s", (int)(l < sizeof line - 1 ? l : sizeof line - 1), p);
+            cell(NULL, line, -1);
+            endl();
+            p += l + (q != NULL);
+        }
+        rule();
+        if (status[0])
+            cell(status_style, status, -1);
+        else
+            cellf(S_DIM, -1, "%zu lines, %zu bytes", nl, strlen(text));
+        endl();
+        cell(S_DIM, "c copy (terminal clipboard)  w save to a file  p show on the plain screen to select  "
+                    "Up/Down scroll  Esc back", -1);
+        end_screen();
+        int k = read_key();
+        if (pnp_stop || k == K_QUIT || k == K_ESC || k == 'q' || k == K_LEFT)
+            return;
+        status[0] = 0;
+        size_t maxtop = nl > (size_t)h ? nl - (size_t)h : 0;
+        if (k == K_UP || k == 'k')
+            vtop = vtop ? vtop - 1 : 0;
+        else if (k == K_DOWN || k == 'j')
+            vtop = vtop < maxtop ? vtop + 1 : maxtop;
+        else if (k == K_PGUP)
+            vtop = vtop > (size_t)h ? vtop - (size_t)h : 0;
+        else if (k == K_PGDN)
+            vtop = vtop + (size_t)h < maxtop ? vtop + (size_t)h : maxtop;
+        else if (k == 'c') {
+            osc52(text);
+            set_status(c_green(), "Handed to your terminal's clipboard (OSC 52). Nothing pasted? Your terminal doesn't "
+                                  "allow it: use w or p");
+        } else if (k == 'w') {
+            char name[PATH_MAX];
+            snprintf(name, sizeof name, "%s", default_name);
+            if (input_line_t("Save to a file", "File name (in this folder, or a path):",
+                             "Enter to save, Esc to cancel. An existing file is never replaced.", name, sizeof name) &&
+                save_text(name, text) == 0) {
+                set_status(c_green(), "Saved %s", name);
+                refresh_all();
+            }
+        } else if (k == 'p') {
+            term_leave();
+            fputs("\n", stdout);
+            fputs(text, stdout);
+            fflush(stdout);
+            if (!pnp_stop)
+                wait_enter("\nSelect the text above (from its -----BEGIN line to its -----END line), copy it, then "
+                           "press Enter to go back.");
+            term_enter();
+        }
+    }
+}
+
+/* ---- PNP Remote signatures and text forms */
+
+/* off the full screen: checks a pasted signed message, or trusts a pasted identity (fingerprint, then yes) */
+static void remote_paste(void)
+{
+    struct ed e = {NULL, 0, 0, 0, 4 * RS_TEXT_MAX};
+    if (editor("Paste a signed message, or someone's public identity",
+               "Paste the whole text, from its -----BEGIN line to its -----END line", "Check it", &e, 1)) {
+        int id = strstr(e.b, "-----BEGIN PNP PUBLIC IDENTITY-----") && !strstr(e.b, "-----BEGIN PNP SIGNED MESSAGE-----");
+        term_leave();
+        printf("pnp: %s\n\n", id ? "trusting an identity: compare the fingerprint, then type yes"
+                                 : "checking a signed message");
+        fflush(stdout);
+        if (id)
+            pnp_remote_trust_text(e.b, e.n);
+        else
+            pnp_remote_verify_text(e.b, e.n);
+        fflush(stdout);
+        if (!pnp_stop)
+            wait_enter("\nPress Enter to go back.");
+        term_enter();
+        refresh_all();
+    }
+    free(e.b);
+}
+
+/* write a message, sign it with a private identity, then show the signed message to copy or save */
+static void remote_write_sign(void)
+{
+    int have = 0;
+    for (int i = 0; i < nents; i++)
+        have += !ents[i].dir && ents[i].h.rkind == R_ID_PRIV;
+    if (!have) {
+        set_status(c_yellow(), "No private identity (.pnp-id) in this folder: make one first (Make my identity)");
+        return;
+    }
+    struct ed e = {NULL, 0, 0, 0, RS_TEXT_MAX};
+    while (editor("Write a message to sign",
+                  "Signed with your remote identity: whoever trusts it can check it's from you (computational)",
+                  "Sign it", &e, 0)) {
+        char *id = pick_remote_file("Sign it as which identity?", "Your private identity", R_ID_PRIV), *armored = NULL;
+        if (!id)
+            continue;
+        term_leave();
+        printf("pnp: signing your message\n\n");
+        fflush(stdout);
+        int r = pnp_remote_sign_text(id, e.b, e.n, &armored);
+        if (r && !pnp_stop)
+            wait_enter("\nPress Enter to go back to your message.");
+        term_enter();
+        free(id);
+        if (r == 0) {
+            show_text("Your signed message", "Copy it into an email, a chat or a document: anyone who trusts your "
+                      "identity can check it (pnp, R, Check a signed message)", armored, "message.pnp-rsig.txt");
+            free(armored);
+            break;
+        }
+    }
+    if (e.b)
+        explicit_bzero(e.b, e.cap);
+    free(e.b);
+}
+
+/* a public identity as text, to copy or save */
+static void remote_share(void)
+{
+    char *pub = pick_remote_file("Share which identity?", "Your public identity (.pnp-id.pub)", R_ID_PUB), *t = NULL;
+    if (!pub)
+        return;
+    term_leave();
+    int r = pnp_remote_export_text(pub, &t);
+    if (r && !pnp_stop)
+        wait_enter("\nPress Enter to go back.");
+    term_enter();
+    if (r == 0) {
+        char name[PATH_MAX];
+        snprintf(name, sizeof name, "%s", pub);
+        if (ends_with(name, ".pub"))
+            name[strlen(name) - 4] = 0;
+        strncat(name, ".txt", sizeof name - strlen(name) - 1);
+        show_text("Your public identity, as text",
+                  "Share it anywhere; each correspondent must still compare its fingerprint with you another way",
+                  t, name);
+    }
+    free(t);
+    free(pub);
+}
+
+static void remote_sign_file(const struct entry *e)
+{
+    char *id = pick_remote_file("Sign it as which identity?", "Your private identity", R_ID_PRIV);
+    if (!id)
+        return;
+    char name[256];
+    snprintf(name, sizeof name, "%s", e->name);
+    char *argv[] = {"pnp", "--remote-sign", name, "--identity", id, NULL};
+    run_remote("signing a file (PNP Remote)", 5, argv);
+    free(id);
+}
+
+/* sends the selected files (Space), or else the file under the cursor (e) */
 static void remote_send(const struct entry *e)
 {
-    char *bundle = pick_remote_file("Send with which key bundle?", "A bundle your correspondent made for you", R_BUNDLE);
+    int nsel = 0;
+    for (int i = 0; i < nents; i++)
+        nsel += ents[i].sel && is_plain(&ents[i]);
+    char *bundle = pick_remote_file("Send with which key bundle?",
+                                    "A bundle your correspondent made for you, or someone's drop bundle", R_ANYBUNDLE);
     if (!bundle)
         return;
-    char *id = pick_remote_file("Sign it as which identity?", "Your private identity (every package is signed)",
-                                R_ID_PRIV);
-    if (!id) {
-        free(bundle);
-        return;
+    struct hdr bh;
+    peek(bundle, &bh);
+    char *id = NULL, reply[8] = "";
+    int anon = -1; /* a drop bundle: 0 a new identity, kept; 1 a new one, not kept; 2 one of yours */
+    if (bh.rkind == R_DROP) {
+        const char *who[] = {"A new identity for this package, kept beside it (to show later that you sent it)",
+                             "A new identity for this package, not kept (nothing links you to it)",
+                             "One of my identities in this folder (the owner sees its name and fingerprint)"};
+        anon = menu("Sign it as whom?", "Nothing outside the encryption says who sent it; inside, a signature does",
+                    who, 3);
+        if (anon < 0) {
+            free(bundle);
+            return;
+        }
+        const char *rp[] = {"No reply bundle", "Include a reply bundle (keys the owner can answer you with)"};
+        int r = menu("Can the owner answer?", "A reply bundle goes inside the package; you keep its private half",
+                     rp, 2);
+        if (r < 0 || (r == 1 && !input_line_t("Reply bundle", "Keys in it (each lets the owner send you one answer):",
+                                               "Type a number from 1 to 1000, Enter to use it, Esc to cancel.", reply,
+                                               sizeof reply))) {
+            free(bundle);
+            return;
+        }
+        if (r == 0)
+            reply[0] = 0;
+    }
+    if (anon < 0 || anon == 2) {
+        id = pick_remote_file("Sign it as which identity?", "Your private identity (every package is signed)",
+                              R_ID_PRIV);
+        if (!id) {
+            free(bundle);
+            return;
+        }
     }
     const char *sizes[] = {"Container size: automatic (the next power of two, at least 1 MiB)",
                            "Container size: type one (the same for every file hides even the size bucket)"};
@@ -2175,17 +2727,37 @@ static void remote_send(const struct entry *e)
         sc = -1;
     char what[PATH_MAX + 64], name[256];
     snprintf(name, sizeof name, "%s", e->name);
-    snprintf(what, sizeof what, "send %s with %s", name, bundle);
+    if (nsel > 1)
+        snprintf(what, sizeof what, "send %d files in one package with %s", nsel, bundle);
+    else
+        snprintf(what, sizeof what, "send %s with %s", name, bundle);
     pnp_clean(what);
-    if (sc >= 0 && remote_warning_screen(what)) {
-        char *argv[] = {"pnp", "--to", bundle, "--identity", id, name, NULL, NULL, NULL};
-        if (sc == 1) {
-            argv[5] = "--size", argv[6] = size, argv[7] = name;
-            run_remote("sending (PNP Remote)", 8, argv);
+    char **argv = calloc((size_t)nents + 10, sizeof *argv);
+    if (argv && sc >= 0 && remote_warning_screen(what)) {
+        int n = 0;
+        argv[n++] = "pnp", argv[n++] = "--to", argv[n++] = bundle;
+        if (id)
+            argv[n++] = "--identity", argv[n++] = id;
+        if (anon == 1)
+            argv[n++] = "--forget-identity";
+        if (reply[0])
+            argv[n++] = "--reply", argv[n++] = reply;
+        if (sc == 1)
+            argv[n++] = "--size", argv[n++] = size;
+        argv[n++] = "--";
+        if (nsel) {
+            for (int i = 0; i < nents; i++)
+                if (ents[i].sel && is_plain(&ents[i]))
+                    argv[n++] = ents[i].name;
         } else {
-            run_remote("sending (PNP Remote)", 6, argv);
+            argv[n++] = name;
         }
+        argv[n] = NULL;
+        run_remote("sending (PNP Remote)", n, argv);
+        for (int i = 0; i < nents; i++)
+            ents[i].sel = 0;
     }
+    free(argv);
     free(bundle);
     free(id);
 }
@@ -2214,7 +2786,14 @@ static void remote_identity(void)
 
 static void remote_trust(void)
 {
-    char *pub = pick_remote_file("Trust whose identity?", "A public identity (.pnp-id.pub) someone gave you", R_ID_PUB);
+    const char *how[] = {"A public identity someone gave you, in this folder (.pnp-id.pub or its text)",
+                         "Paste the text of their public identity"};
+    int c = menu("Trust whose identity?", "Then compare its fingerprint with its owner over another channel", how, 2);
+    if (c == 1)
+        remote_paste();
+    if (c != 0)
+        return;
+    char *pub = pick_remote_file("Trust whose identity?", "A public identity someone gave you", R_ID_ANYPUB);
     if (!pub)
         return;
     char *argv[] = {"pnp", "--trust", pub, NULL};
@@ -2229,7 +2808,7 @@ static void remote_bundle(void)
     if (!mine)
         return;
     char *theirs = pick_remote_file("For whom?", "Their public identity (trusted already): one bundle per person",
-                                    R_ID_PUB);
+                                    R_ID_ANYPUB);
     char count[8] = "10", days[8] = "";
     int exp = -1, lock = -1;
     if (theirs && input_line_t("How many keys?", "Keys in the bundle (each opens one package; about 1.4 MB each):",
@@ -2261,24 +2840,118 @@ static void remote_bundle(void)
     free(theirs);
 }
 
+/* a drop bundle: keys anyone who trusts your identity can send with, one per period */
+static void remote_drop_make(void)
+{
+    char *mine = pick_remote_file("Your identity (the drop bundle's owner)?",
+                                  "Your private identity: it signs the drop bundle", R_ID_PRIV);
+    if (!mine)
+        return;
+    char count[8] = "13", days[8] = "7", start[16], grace[8] = "7";
+    grp_day_str(grp_today(0), start);
+    int lock = -1;
+    if (input_line_t("How many keys?", "Keys in the drop bundle (one for each period; about 1.4 MB each):",
+                     "Type a number from 1 to 1000, Enter to use it, Esc to cancel.", count, sizeof count) &&
+        input_line_t("Days per key", "Each key is for this many days (everyone sending in them uses it):",
+                     "Type a number from 1 to 366, Enter, or Esc.", days, sizeof days) &&
+        input_line_t("First day", "The first key's first day, YYYY-MM-DD:",
+                     "Type a date (today's is filled in), Enter, or Esc.", start, sizeof start) &&
+        input_line_t("Kept after", "Days each key's private half is kept after its days end (for late packages):",
+                     "Type a number from 0 to 365, Enter, or Esc.", grace, sizeof grace))
+        lock = ask_lock("the private drop bundle");
+    if (lock >= 0) {
+        char *argv[16];
+        int n = 0;
+        argv[n++] = "pnp", argv[n++] = "--remote-drop", argv[n++] = count, argv[n++] = "--identity", argv[n++] = mine;
+        argv[n++] = "--days", argv[n++] = days, argv[n++] = "--grace", argv[n++] = grace;
+        argv[n++] = "--start", argv[n++] = start;
+        if (lock)
+            argv[n++] = "--protect";
+        argv[n] = NULL;
+        run_remote("making a drop bundle", n, argv);
+    }
+    free(mine);
+}
+
+/* destroys drop keys before their time (a compromise, or a bundle replaced) */
+static void remote_retire(void)
+{
+    char *dk = pick_remote_file("Retire keys of which drop bundle?", "Your private drop bundle (.pnp-drop.key)",
+                                R_DKEY);
+    if (!dk)
+        return;
+    const char *which[] = {"Every key still live", "Some keys (type their numbers)"};
+    int w = menu("Which keys?", "Packages sent with a retired key can never be read", which, 2);
+    char nums[16] = "";
+    if (w == 1 && !input_line_t("Keys to retire", "A key number, or a range like 3-7:",
+                                "Type it, Enter to use it, Esc to cancel.", nums, sizeof nums))
+        w = -1;
+    const char *sure[] = {"No, go back", "Yes, destroy them now"};
+    if (w >= 0 && menu("Destroy them?", "Their private halves are overwritten: this can't be undone", sure, 2) == 1) {
+        char *argv[] = {"pnp", "--retire-drop", dk, w == 1 ? "--keys" : NULL, nums, NULL};
+        run_remote("retiring drop keys", w == 1 ? 5 : 3, argv);
+    }
+    free(dk);
+}
+
 /* R: PNP Remote, for people who can't meet */
 static void remote_screen(const struct entry *e)
 {
-    char send[300];
-    int can_send = e && !e->dir && is_plain(e);
-    snprintf(send, sizeof send, can_send ? "Send %s with a key bundle" : "Send a file with a key bundle (choose the file "
-                                                                         "in the list first)",
-             can_send ? e->name : "");
+    char send[400];
+    int can_send = e && !e->dir && is_plain(e), nsel = 0;
+    for (int i = 0; i < nents; i++)
+        nsel += ents[i].sel && is_plain(&ents[i]);
+    if (nsel > 1)
+        snprintf(send, sizeof send, "Send the %d selected files in one package with a key bundle", nsel);
+    else if (nsel == 1)
+        can_send = 1, snprintf(send, sizeof send, "Send the selected file with a key bundle");
+    else
+        snprintf(send, sizeof send, can_send ? "Send %s with a key bundle (Space selects several files)"
+                                             : "Send files with a key bundle (choose them in the list first)",
+                 can_send ? e->name : "");
+    if (nsel > 1)
+        can_send = 1;
     pnp_clean(send);
-    const char *items[] = {send, "Make my identity", "Trust someone's identity (.pnp-id.pub)",
-                           "Make a key bundle for someone", "Back"};
+    char sign[300];
+    snprintf(sign, sizeof sign, can_send ? "Sign %s (a signature file beside it)" : "Sign a file (choose the file in "
+                                                                                    "the list first)",
+             can_send ? e->name : "");
+    pnp_clean(sign);
+    const char *items[] = {send, "Make my identity", "Trust someone's identity (a file, or pasted text)",
+                           "Make a key bundle for someone", sign, "Write a message and sign it",
+                           "Check a signed message (paste it)", "Share my public identity as text",
+                           "Make a drop bundle (anyone can send to me, without saying who they are)",
+                           "Retire drop keys early", "Back"};
     int pos = 0;
     for (;;) {
         int c = menu_at("PNP Remote: for people who can't meet",
-                        "COMPUTATIONAL SECURITY only, never part of the P = NP claim. Meet first when you can.", items, 5,
+                        "COMPUTATIONAL SECURITY only, never part of the P = NP claim. Meet first when you can.", items, 11,
                         &pos);
-        if (c < 0 || c == 4)
+        if (c < 0 || c == 10)
             return;
+        if (c == 8 || c == 9) {
+            if (c == 8)
+                remote_drop_make();
+            else
+                remote_retire();
+            continue;
+        }
+        if (c == 4 && !can_send) {
+            set_status(c_yellow(), "Go back, move to the file to sign, then press R again");
+            continue;
+        }
+        if (c == 4) {
+            remote_sign_file(e);
+            return;
+        }
+        if (c == 5)
+            remote_write_sign();
+        else if (c == 6)
+            remote_paste();
+        else if (c == 7)
+            remote_share();
+        if (c >= 5)
+            continue;
         if (c == 0 && !can_send)
             set_status(c_yellow(), "Go back, move to the file to send, then press R again");
         else if (c == 0) {
@@ -2301,7 +2974,10 @@ static int remote_file(const struct entry *e)
     char *name = (char *)e->name;
     if (e->h.rkind == R_PKG) {
         remote_decrypt(name);
-    } else if (e->h.rkind == R_ID_PUB) {
+    } else if (e->h.rkind == R_RSIG || e->h.rkind == R_RTEXT) {
+        char *argv[] = {"pnp", "--remote-verify", name, NULL};
+        run_remote(e->h.rkind == R_RSIG ? "checking a signature" : "checking a signed message", 3, argv);
+    } else if (e->h.rkind == R_ID_PUB || e->h.rkind == R_IDTEXT) {
         const char *items[] = {"Show its fingerprint", "Trust it (after comparing the fingerprint)", "Back"};
         int c = menu(name, "A public identity", items, 3);
         char *argv[] = {"pnp", c == 1 ? "--trust" : "--fingerprint", name, NULL};
@@ -2390,6 +3066,7 @@ int pnp_tui(void)
     refresh_all();
     pnp_group_interactive();
     pnp_remote_interactive();
+    pnp_remote_sweep(1); /* drop keys whose time is over (rcli.c); quietly: the screen is about to be taken over */
     term_enter();
     for (int quit = 0; !quit && !pnp_stop;) {
         draw_browser();

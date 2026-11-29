@@ -48,8 +48,8 @@ ALL_CFLAGS := $(WARN) $(HARDEN) $(REPRO) -pthread $(CFLAGS) -DPNP_VERSION='"$(VE
 # -lm: the signature scheme's parameter calculator (uss.c: lgamma, exp, log), part of glibc
 ALL_LDFLAGS := $(HARDEN_LD) -pthread $(LDFLAGS) -lm
 
-REMOTE_SRC := src/remote.c src/rcli.c src/keccak.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c
-REMOTE_HDR := src/remote.h src/rcli.h src/keccak.h src/slhdsa.h src/frodo.h src/mlkem.h src/mceliece.h
+REMOTE_SRC := src/remote.c src/rsign.c src/rcli.c src/keccak.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c
+REMOTE_HDR := src/remote.h src/rsign.h src/rcli.h src/keccak.h src/slhdsa.h src/frodo.h src/mlkem.h src/mceliece.h
 GROUP_SRC := src/group.c src/courier.c src/uss.c src/meeting.c src/gmsg.c src/kill.c src/gcli.c src/gmeet.c
 SRC := src/main.c src/tui.c src/keys.c src/format.c src/sandbox.c src/progress.c src/rng.c src/fileio.c src/mac.c src/protect.c src/kdf.c src/blake2b.c src/chacha20.c $(GROUP_SRC) $(REMOTE_SRC)
 HDR := src/group.h src/courier.h src/uss.h src/meeting.h src/gmsg.h src/kill.h src/gcli.h src/pnp.h src/sandbox.h src/keys.h src/progress.h src/format.h src/rng.h src/fileio.h src/mac.h src/protect.h src/kdf.h src/blake2b.h src/chacha20.h $(REMOTE_HDR) build/wordlist.h
@@ -107,7 +107,7 @@ FUZZ_SRC_verify := $(SRC)
 FUZZ_SRC_group := src/group.c src/uss.c src/mac.c src/blake2b.c src/fileio.c
 FUZZ_SRC_kill := src/kill.c src/gmsg.c src/uss.c src/group.c src/mac.c src/blake2b.c src/fileio.c
 FUZZ_SRC_courier := src/courier.c src/blake2b.c src/fileio.c
-FUZZ_SRC_remote := src/remote.c src/keccak.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c src/fileio.c src/group.c \
+FUZZ_SRC_remote := src/remote.c src/rsign.c src/keccak.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c src/fileio.c src/group.c \
 	src/uss.c src/mac.c src/blake2b.c src/chacha20.c src/protect.c src/kdf.c src/rng.c
 FUZZ_FLAGS := -DPNP_FUZZ -DPNP_TEST -Dmain=pnp_cli_main -Isrc -Ibuild
 FUZZ_SECONDS ?= 60

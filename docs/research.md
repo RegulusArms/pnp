@@ -117,7 +117,11 @@ https://www.usenix.org/legacy/events/usenix01/full_papers/davis/davis_html/index
     ciphertext to any text at all.
 - **Checked:** §§1-4.3 were read verbatim. §5 ("Repair Options") hasn't been read in full yet (still to pin), so
   nothing here relies on it.
-- **Where:** src/gmsg.c (the frame: names inside the signature and the encryption), docs/group.md.
+- **Where:** src/gmsg.c (the frame: names inside the signature and the encryption), docs/group.md. Also PNP
+  Remote's drop packages (src/remote.c, docs/remote.md): the sender's identity goes inside the encryption (eqn 19),
+  and the signature covers the package header (the recipient's bundle ID, key number and ciphertexts), the
+  public-key counterpart of signing the recipient's name (§3.2), so surreptitious forwarding (§1.1) breaks the
+  signature.
 
 ### Boneh, Corrigan-Gibbs and Schechter 2016: Balloon hashing
 
@@ -166,7 +170,8 @@ re-reading each against the code is listed in TODO.md.
     domain bytes 0x06 (SHA3) and 0x1F (SHAKE); rates 168 (SHAKE128), 136 (SHAKE256, SHA3-256), 72 (SHA3-512).
   - Checked: Python's hashlib on 52 vectors (every length around the rate boundaries, tests/pq_vectors.py) and
     SHA3-256("abc"). Not yet re-read against the document.
-  - Where: src/keccak.c, and everything below.
+  - Where: src/keccak.c, and everything below. docs/remote-design.md: the combiner and fingerprint formulas, and
+    about 2^128 quantum work against a 256-bit SHAKE256 output (from Grover, below).
 - **FIPS 205:** NIST, "Stateless Hash-Based Digital Signature Standard", FIPS PUB 205, August 2024.
   doi:10.6028/NIST.FIPS.205.
   - Used: SLH-DSA-SHAKE-256s (n = 32, h = 64, d = 8, h' = 8, a = 14, k = 22, lg w = 4, m = 47; signature 29,792
@@ -174,7 +179,28 @@ re-reading each against the code is listed in TODO.md.
     4-20 and pure signing and verifying with M' = 0 || |ctx| || ctx || M (22, 24). Pre-hash SLH-DSA isn't used.
   - Checked: OpenSSL 3.5.5's public keys and deterministic signatures, byte for byte (3 keys, messages and
     contexts). Not yet re-read against the document.
-  - Where: src/slhdsa.c (identities, bundle and package signatures).
+  - Where: src/slhdsa.c (identities, bundle and package signatures), src/rsign.c (file and message signatures:
+    pure signing with the context "PNP Remote signature v1" over a 150-byte header and SHA3-512 of the content; the
+    context string separates them from bundle and package signatures, as the M' construction above makes it part
+    of what is signed). docs/remote-design.md section 6: the hypertree, FORS and WOTS+ outline, the 2^64-signature
+    bound and NIST category 5 (from knowledge of the standard, still to pin).
+- **RFC 4880:** J. Callas, L. Donnerhacke, H. Finney, D. Shaw, R. Thayer, "OpenPGP Message Format", RFC 4880,
+  November 2007. https://www.rfc-editor.org/rfc/rfc4880.
+  - Used: the shape of the cleartext signature framework (section 7): the message as readable text between marker
+    lines, lines starting with "-" dash-escaped as "- ", then the signature in an armored block; trailing
+    whitespace not signed. From knowledge of the RFC, not re-read for this.
+  - pnp's changes: its own marker lines, no "Hash:" header, no CRLF conversion (lines are joined with LF), trailing
+    empty lines dropped too, base64 without OpenPGP's CRC-24 checksum (the signature itself catches any change),
+    and readable lines (signer, fingerprint, date) that must match the signature block exactly.
+  - Where: src/rsign.c (signed messages, public identities as text).
+- **RFC 4648:** S. Josefsson, "The Base16, Base32, and Base64 Data Encodings", RFC 4648, October 2006.
+  https://www.rfc-editor.org/rfc/rfc4648.
+  - Used: base64 (section 4: the alphabet A-Z a-z 0-9 + /, "=" padding); pnp's decoder refuses non-canonical
+    padding bits (section 3.5) so each text form has one spelling.
+  - Where: src/rsign.c, and tui.c's clipboard copy.
+- **xterm control sequences:** E. Moy, S. Gildea, T. Dickey, "XTerm Control Sequences", ctlseqs, OSC 52
+  ("Manipulate Selection Data": ESC ] 52 ; c ; base64 BEL sets the clipboard). https://invisible-island.net/xterm/ctlseqs/ctlseqs.html.
+  From knowledge of the document, not re-read for this. Where: src/tui.c (`c` on a signed message or identity).
 - **FIPS 203:** NIST, "Module-Lattice-Based Key-Encapsulation Mechanism Standard", FIPS PUB 203, August 2024.
   doi:10.6028/NIST.FIPS.203.
   - Used: ML-KEM-1024 (n = 256, q = 3329, k = 4, eta1 = eta2 = 2, du = 11, dv = 5); zeta = 17 and the NTT
@@ -183,20 +209,24 @@ re-reading each against the code is listed in TODO.md.
     checks (7.2, 7.3).
   - Checked: liboqs 0.16.0 (keys, ciphertexts, shared secrets, implicit rejection) and OpenSSL 3.5.5 (keys from
     the same seed; its ciphertexts decapsulate). Not yet re-read against the document.
-  - Where: src/mlkem.c.
+  - Where: src/mlkem.c. docs/remote-design.md section 3.3: the module-LWE equation, the parameters above and NIST
+    category 5.
 - **FrodoKEM:** E. Alkim, J. W. Bos, L. Ducas, P. Longa, I. Mironov, M. Naehrig, V. Nikolaenko, C. Peikert,
   A. Raghunathan, D. Stebila, "FrodoKEM: Learning With Errors Key Encapsulation", preliminary standardization
   proposal, 2023. https://frodokem.org.
   - Used: FrodoKEM-1344-SHAKE, the salted variant, as implemented in liboqs (below). The specification itself
     hasn't been read yet.
-  - Where: src/frodo.c.
+  - Where: src/frodo.c. docs/remote-design.md section 3.2: B = AS + E with n = 1344, q = 2^16, and NIST
+    category 5 (from knowledge of the proposal, still to pin).
 - **Classic McEliece:** M. R. Albrecht, D. J. Bernstein, T. Chou, C. Cid, J. Gilcher, T. Lange, V. Maram,
   I. von Maurich, R. Misoczki, R. Niederhagen, K. G. Paterson, E. Persichetti, C. Peters, P. Schwabe,
   N. Sendrier, J. Szefer, C. J. Tjhai, M. Tomlinson, W. Wang, "Classic McEliece: conservative code-based
   cryptography", NIST PQC round 4 submission, 2022. https://classic.mceliece.org.
   - Used: mceliece8192128 (the non-f variant), as implemented in PQClean's clean reference (below). The
     specification itself hasn't been read yet.
-  - Where: src/mceliece.c.
+  - Where: src/mceliece.c. docs/remote-design.md section 3.1: n = 8192, k = 6528, t = 128, GF(2^13), the
+    syndrome c = He^T, the 1,357,824-byte public key (from src/mceliece.h) and NIST category 5 (from knowledge of
+    the submission, still to pin).
 - **liboqs 0.16.0:** Open Quantum Safe, git 3ad27a39 (2026-11-24). https://github.com/open-quantum-safe/liboqs.
   Read line by line as the reference for two schemes, and the source of tests/oqs_vectors.h (tests/oqs_vectors.c
   feeds it fixed random bytes).
@@ -216,5 +246,61 @@ re-reading each against the code is listed in TODO.md.
     at most 100 key generation attempts; a bitonic sorting network; its own Gaussian elimination (the result is
     unique).
   - Where: src/frodo.c, src/mceliece.c, tests/oqs_vectors.c, tests/oqs_vectors.h.
+- **Drop keys: reusing an encapsulation key.** A drop bundle's key receives many packages (docs/remote.md). This
+  rests on each KEM being IND-CCA2 secure, which is the security goal FIPS 203 states for ML-KEM and the Classic
+  McEliece and FrodoKEM submissions claim for theirs (each through a Fujisaki-Okamoto-style transform with implicit
+  rejection). From knowledge of those documents, not re-read for this (still to pin, with the re-reading listed in
+  TODO.md). What pnp adds on top: a fresh encapsulation per package, so each package has its own ChaCha20 and MAC
+  keys from the combiner; keys rotated per period and destroyed after it. Where: src/remote.c, src/rcli.c,
+  docs/remote-design.md section 7.
 - **OpenSSL 3.5.5** (27 January 2026), the system library on the development machine: the source of the SLH-DSA
   and ML-KEM vectors in tests/pq_vectors.h (tests/pq_vectors.py).
+
+### Background for remote-design.md
+
+docs/remote-design.md explains why PNP Remote's layers hold up as computational security degrades. It leans on the
+results below. None of them sets a parameter or a line of code in pnp. Every citation (authors, title, venue,
+volume, pages, date, DOI) was checked against Crossref on 2026-11-29. What each paper is used for was checked only
+where an entry says so; the rest is from knowledge of the paper and still to pin.
+
+- **Berlekamp, McEliece and van Tilborg 1978:** E. R. Berlekamp, R. J. McEliece, H. C. A. van Tilborg, "On the
+  inherent intractability of certain coding problems" (correspondence), IEEE Transactions on Information Theory
+  24(3), pp. 384-386, May 1978. doi:10.1109/TIT.1978.1055873.
+  - Used: decoding a general binary linear code is NP-complete. Checked against the abstract. A worst-case result
+    only: it says nothing about the average case McEliece relies on.
+  - Where: docs/remote-design.md section 3.1.
+- **Prange 1962:** E. Prange, "The use of information sets in decoding cyclic codes", IRE Transactions on
+  Information Theory 8(5), pp. 5-9, September 1962. doi:10.1109/TIT.1962.1057777.
+  - Used: information-set decoding, the simplest generic attack on McEliece. The iteration count C(n,t)/C(n-k,t) is
+    the usual later analysis of Prange's method, not a formula quoted from the paper (still to pin).
+  - pnp's addition: the count evaluated for n = 8192, k = 6528, t = 128, about 2^300, and its square root, about
+    2^150, for Grover. An illustration, not Classic McEliece's security estimate.
+  - Where: docs/remote-design.md section 3.1.
+- **Faugère, Gauthier-Umaña, Otmani, Perret and Tillich 2011:** "A distinguisher for high rate McEliece
+  cryptosystems", IEEE Information Theory Workshop (ITW 2011), pp. 282-286, 2011. Journal version: "A Distinguisher
+  for High-Rate McEliece Cryptosystems", IEEE Transactions on Information Theory 59(10), pp. 6830-6844, October
+  2013. doi:10.1109/TIT.2013.2272036. Open copy: https://eprint.iacr.org/2010/331.
+  - Used: Goppa codes can be told apart from random codes only at rates close to 1, far from mceliece8192128's. The
+    title supports "high rate"; the exact range is still to pin.
+  - Where: docs/remote-design.md section 3.1.
+- **Grover 1996:** L. K. Grover, "A fast quantum mechanical algorithm for database search", Proceedings of the 28th
+  Annual ACM Symposium on Theory of Computing (STOC '96), pp. 212-219, 1996. doi:10.1145/237814.237866. Open copy:
+  https://arxiv.org/abs/quant-ph/9605043.
+  - Used: unstructured search in about sqrt(N) steps instead of N. Checked against the abstract. Hence 256-bit keys
+    and hash outputs keep about 128 bits against quantum search.
+  - Where: docs/remote-design.md sections 1, 3.1, 4, 5, 6 and 9.
+- **Shor 1997:** P. W. Shor, "Polynomial-time algorithms for prime factorization and discrete logarithms on a
+  quantum computer", SIAM Journal on Computing 26(5), pp. 1484-1509, October 1997.
+  doi:10.1137/S0097539795293172. Open copy: https://arxiv.org/abs/quant-ph/9508027.
+  - Used: factoring and discrete logarithms fall in polynomial time on a quantum computer, which is why RSA and
+    elliptic-curve schemes are left out of PNP Remote. Checked against the abstract.
+  - Where: docs/remote-design.md sections 1 and 3.
+- **Giacon, Heuer and Poettering 2018:** F. Giacon, F. Heuer, B. Poettering, "KEM combiners", Public-Key
+  Cryptography (PKC 2018), LNCS 10769, pp. 190-218, Springer, 2018. doi:10.1007/978-3-319-76578-5_7. Open copy:
+  https://eprint.iacr.org/2018/024.
+  - Used: XOR of the component keys alone doesn't keep a combined KEM secure against chosen-ciphertext attack;
+    hashing every component's key together with its ciphertext does, while any one component is secure. Not yet
+    read: still to pin, including the theorem, its model (random oracle or standard) and its bound.
+  - pnp's changes: its combiner also hashes SHA3-256 of each public key, the whole package header and a domain
+    string ("PNP Remote v1"), and takes 80 bytes of SHAKE256 output for three keys.
+  - Where: src/remote.c (combine), docs/remote.md, docs/remote-design.md section 4.

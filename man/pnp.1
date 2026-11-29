@@ -439,14 +439,22 @@ keys. It expires after a year, or after
 .B \-\-protect
 locks the private bundle with a passphrase.
 .TP
-.BI \-\-to " BUNDLE " \-\-identity " MY.pnp\-id " \fR[\fB\-\-size " N" \fR] " FILE"
+.BI \-\-to " BUNDLE " \-\-identity " MY.pnp\-id " \fR[\fB\-\-size " N" \fR] " FILE" \fR...
 Encrypts
 .I FILE
 to
 .IR FILE .pnp
 with the next unused key of a bundle made for you by someone you trust, and signs it. The key is recorded as used
 before anything is written, and never used again. A bundle made for someone else, expired, damaged or used up is
-refused.
+refused. Several files (up to 1000, names all different) go into one package,
+.IR FIRST + N .pnp
+(or
+.BR \-o ),
+with their names inside, encrypted; decrypting it makes a new folder named after the package (an existing one is
+refused, or with
+.B \-f
+moved aside to
+.IR FOLDER .old\-1).
 .TP
 .BI "\-d " FILE.pnp
 For a remote package: checks the sender's signature first (the identity the bundle was made for), then decrypts
@@ -460,12 +468,100 @@ checks without writing and keeps the key.
 .TP
 .BI \-\-bundle\-info " FILE"
 A bundle's owner, recipient, expiry and keys left (the sender's or the owner's view).
+.TP
+.BI \-\-remote\-sign " FILE " \-\-identity " MY.pnp\-id " \fR[\fB\-\-text\fR]
+Signs
+.I FILE
+with your identity (a few seconds): a detached signature,
+.IR FILE .pnp\-rsig
+(29,942 bytes). With
+.BR \-\-text ,
+.I FILE
+is a message (at most 1 MiB of text;
+.B \-
+reads standard input) and the result is a signed message,
+.IR FILE .pnp\-rsig.txt
+(standard output when reading standard input; or
+.BR \-o ),
+to paste into mail, chat or a document: the message, then the signature in base64 (about 41 KB in all). Trailing
+blanks, line endings and trailing empty lines aren't signed, so a message survives being mailed.
+.TP
+.BI \-\-remote\-verify " SIGNATURE " \fR[\fIFILE\fR]
+Checks a
+.I .pnp\-rsig
+against
+.I FILE
+(by default the signature's name without .pnp\-rsig), or a signed message (a file, or pasted with
+.BR \- ;
+text around it is ignored) and prints the message. It succeeds only for a valid signature from an identity you
+trust; a valid signature from an identity you don't trust is refused, with its fingerprint.
+.TP
+.BI \-\-export\-identity " ID"
+Prints a public identity (from the .pnp\-id.pub or the private .pnp\-id) as a few lines of text to share, or
+writes it to
+.BR \-o .
+.BR \-\-trust ,
+.B \-\-fingerprint
+and
+.B \-\-remote\-keygen \-\-for
+take this text wherever they take a .pnp\-id.pub file;
+.B \-\-trust \-
+reads it pasted, then the typed
+.BR yes .
+.TP
+.BI \-\-remote\-drop " N " \-\-identity " MY.pnp\-id"
+Makes a drop bundle:
+.IR NAME \-drop\- START \- TAG .pnp\-drop
+(publish it) and the same name with
+.I .key
+(keep it). Whoever trusts your identity can send you files with it, and nothing outside the encryption says who
+they are. It holds
+.I N
+keys (1\-1000), each for
+.BI \-\-days " D"
+days (default 7) from
+.BI \-\-start " YYYY\-MM\-DD"
+(default today); everyone sending in a key's days uses that key, so whoever takes the private drop bundle before a
+key is destroyed can read everything sent with it. Each key's private half is destroyed
+.BI \-\-grace " G"
+days (default 7, 0\-365) after its days end, at the first pnp run after that.
+.B \-\-protect
+locks the private drop bundle.
+.TP
+.BI \-\-to " DROP.pnp\-drop " \fR[\fB\-\-identity " MY.pnp\-id" \fR| \fB\-\-forget\-identity\fR] [\fB\-\-reply " N" \fR] " FILE" \fR...
+Sends with a drop bundle (its owner must be trusted), using the key for today. Without
+.BR \-\-identity ,
+the package is signed by a new identity made for it, kept as
+.IR FILE .pnp.sender.pnp\-id
+(to show later that you sent it) unless
+.BR \-\-forget\-identity .
+.BI \-\-reply " N"
+puts a bundle of
+.I N
+keys for the drop's owner inside the package, so they can answer; you keep its private half,
+.IR FILE .pnp.reply.pnp\-bundle.key .
+Decrypting a drop package (\fB\-d\fR, with the private drop bundle) checks the tag, then the signature against the
+identity inside; it writes the file,
+.IR FILE .from.pnp\-id.pub
+(the sender's public identity) and, if one came,
+.IR FILE .reply.pnp\-bundle .
+The drop key isn't destroyed.
+.TP
+.BI \-\-retire\-drop " NAME.pnp\-drop.key " \fR[\fB\-\-keys " N" \fR| \fIN\fB\-\fIM\fR]
+Destroys drop keys now (every live key unless
+.BR \-\-keys ).
+Packages sent with them can no longer be read.
 .PP
 In the interactive mode,
 .B R
-opens the remote screen (send the file under the cursor with a bundle, make an identity, trust one, make a
-bundle), and Enter on a remote package decrypts it after the warning screen; Enter on an identity or bundle shows
-its fingerprint or details.
+opens the remote screen: send the file under the cursor (or the files selected with Space, in one package) with a
+bundle, make an identity, trust one (a file or
+pasted text), make a bundle, sign the file under the cursor, write a message and sign it, check a pasted signed
+message, share your identity as text. A signed message or shared identity can be copied to the terminal's
+clipboard (c, OSC 52, where the terminal allows it), saved (w) or shown on the plain screen to select (p). Enter on
+a remote package decrypts it after the warning screen; Enter on a signature or signed message checks it; Enter on
+an identity or bundle shows its fingerprint or details. The remote screen also makes drop bundles and retires drop
+keys, and sending with a drop bundle asks whom to sign as and whether to include a reply bundle.
 .SH FILES
 .TP
 .I /dev/hwrng

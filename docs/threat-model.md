@@ -143,6 +143,12 @@ harvest now, decrypt later. On top of that it assumes:
   in place isn't guaranteed on flash or copy-on-write filesystems.
 - **One bundle per correspondent:** pnp refuses a bundle made for someone else, since two senders sharing one would
   collide on keys (the second package couldn't be decrypted).
+- **Drop bundles give up single use within a period:** everyone sending in a period uses that period's key, so
+  whoever takes the private drop bundle before a key is destroyed reads everything sent with it (no forward
+  secrecy within a key's lifetime). Destruction happens at a pnp run on the computer that made the drop bundle
+  (it keeps a list), so a copy elsewhere keeps its keys. The sender's anonymity covers the package: no name or key
+  in the clear, the signature encrypted. How the package travels, and what the files themselves give away, are
+  outside pnp. A retired drop bundle stays validly signed: senders learn of the retirement only from the owner.
 
 ## Where each defence lives
 
@@ -165,3 +171,4 @@ harvest now, decrypt later. On top of that it assumes:
 | Group file parsing | src/group.c | tests/fuzz/fuzz_group.c |
 | PNP Remote primitives (computational) | src/keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c | tests/test_pq.c (OpenSSL, liboqs and hashlib vectors) |
 | PNP Remote files, trust, single use | src/remote.c, rcli.c | tests/remote.sh, tests/fuzz/fuzz_remote.c |
+| Drop bundles: key windows, expiry, retirement, the sender inside | src/remote.c, rcli.c (pnp_remote_sweep) | tests/remote.sh (PNP_TEST_NOW, PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |

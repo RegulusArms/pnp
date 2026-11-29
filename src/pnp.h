@@ -49,6 +49,7 @@ void pnp_clean(char *s);
 struct pnp_rng;
 struct pnp_protect;
 void pnp_set_quiet(int q);
+int pnp_is_quiet(void);
 int pnp_rng_start(struct pnp_rng *rng, int verbose, const char *what);
 int pnp_protect_make(struct pnp_protect *pp, uint8_t key[32], const struct protect_opts *po, const char *what);
 int pnp_protect_open(const struct pnp_protect *pp, uint8_t key[32], const char *passfile, const char *what);

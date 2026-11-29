@@ -19,14 +19,15 @@ do with pnp, and why it works. Each story ends with the commands, and links to t
 | Step away from a group | [16. Leaving a group](#16-leaving-a-group) |
 | Renew a group's keys | [17. Meeting again](#17-meeting-again) |
 | Send files to someone you can't meet | [18. PNP Remote](#18-pnp-remote-for-people-who-cant-meet) |
+| Let strangers send you files without saying who they are | [19. A drop for strangers](#19-a-drop-for-strangers) |
 
 Two kinds of security appear below, and pnp always says which one you're getting:
 
 - **Information-theoretic**: secure however much computing power an attacker has, even if P = NP. This covers
   stories 1, 3, 5 and 9 to 17. It holds as long as its assumptions hold: the key is truly random, used once, and
   kept secret, and the computer doing the work is trustworthy ([threat-model.md](threat-model.md)).
-- **Computational**: secure only while certain problems stay hard to solve. Stories 4 and 18 are computational,
-  and pnp labels them that way every time.
+- **Computational**: secure only while certain problems stay hard to solve. Stories 4, 18 and 19 are
+  computational, and pnp labels them that way every time.
 
 ---
 
@@ -433,6 +434,13 @@ time.
    ```
    pnp -d memo.pdf.pnp                   # finds Sam-for-Rae-XXXX.pnp-bundle.key here, or give it with -k
    ```
+6. **A public statement.** Sam signs a short note for his readers, who already trust his identity (he published
+   its text with `pnp --export-identity Sam.pnp-id.pub`, and read the fingerprint out on air). The signed message
+   goes into the newsroom's post as text; anyone can check it with `pnp --remote-verify -` and a paste:
+   ```
+   pnp --remote-sign note.txt --text --identity Sam.pnp-id      # note.txt.pnp-rsig.txt
+   ```
+   In the interactive mode, `R`, **Write a message and sign it**, then `c` copies the signed message.
 
 **Why it's built this way:** each key combines three key encapsulations from unrelated kinds of hard problem
 (Classic McEliece, FrodoKEM, ML-KEM), so one mathematical breakthrough isn't enough. Each key opens one file and is
@@ -443,6 +451,58 @@ each file expensive to recover, not impossible.
 P = NP comes with a practical algorithm. A `.pub` file trusted without comparing its fingerprint lets whoever
 swapped it read and forge everything. If Sam and Rae ever do meet, they should switch to Part 2, or at least carry
 each other's `.pub` files home on a pad from that meeting ([remote.md](remote.md)).
+
+### 19. A drop for strangers
+
+> Sam wants tips from people he has never heard of, who won't tell him who they are. **Kit** has documents and
+> has never been in touch.
+
+A bundle made for Rae only works because Sam knew Rae first. For strangers, Sam publishes a **drop bundle**: keys
+anyone may send with, one key per week.
+
+1. **The drop bundle.** Sam makes a quarter's worth of weekly keys and publishes the public file next to his
+   identity's text and fingerprint (printed under his column too, so a reader can check it against a second
+   source):
+   ```
+   pnp --remote-drop 13 --identity Sam.pnp-id --start 2026-09-28       # Sam-drop-2026-09-28-XXXX.pnp-drop (+ .key)
+   ```
+2. **Trust.** Kit checks Sam's fingerprint against the printed one, then trusts it:
+   ```
+   pnp --trust -                          # paste Sam's identity text, compare, type yes
+   ```
+3. **Sending.** Kit sends with this week's key. pnp makes a new identity just for this package and signs with it;
+   nothing outside the encryption says who sent it. Kit asks for a way to be answered:
+   ```
+   pnp --to Sam-drop-2026-09-28-XXXX.pnp-drop --reply 3 files.zip     # files.zip.pnp
+   ```
+   Kit keeps `files.zip.pnp.sender.pnp-id` (to prove later that the package was theirs) and
+   `files.zip.pnp.reply.pnp-bundle.key` (to read Sam's answers), and delivers `files.zip.pnp` however suits them.
+4. **Receiving.** Sam decrypts. pnp checks the package, then the signature inside, and tells him it's from an
+   identity he doesn't know, with its fingerprint:
+   ```
+   pnp -d files.zip.pnp                   # files.zip, files.zip.from.pnp-id.pub, files.zip.reply.pnp-bundle
+   ```
+5. **Answering.** Sam trusts the identity that signed (the fingerprint pnp showed is all there is to go on) and
+   answers with the reply bundle Kit sent:
+   ```
+   pnp --trust files.zip.from.pnp-id.pub
+   pnp --to files.zip.reply.pnp-bundle --identity Sam.pnp-id questions.txt
+   ```
+6. **If the drop is compromised.** Sam destroys its keys at once and publishes a new drop bundle, with a signed
+   statement saying the old keys are retired:
+   ```
+   pnp --retire-drop Sam-drop-2026-09-28-XXXX.pnp-drop.key
+   ```
+   In the interactive mode, `R` has **Make a drop bundle** and **Retire drop keys early**.
+
+**Why it's built this way:** strangers can't share out single-use keys among themselves without clashing, so each
+week has one key that every sender uses (the three KEMs are designed for many messages to one key). Each key's
+private half is destroyed a week after its own week ends, so what one stolen key opens is about two weeks of tips.
+
+**What it can't do:** a drop key gives up forward secrecy for its lifetime: whoever takes Sam's private drop bundle
+before a key is destroyed reads everything sent with it that week. Kit's anonymity covers what's in the files pnp
+writes. Everything around them (how the package travels, what's in the documents themselves) is outside pnp. And
+it's computational, like story 18.
 
 ---
 

@@ -2,6 +2,65 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.6
+
+- Build: the package build uses the Azure mirror too (alpha.4's change missed it, because that job installs its tools
+  before the checkout).
+
+## 0.1.1-alpha.5
+
+- Tests: the interactive paste checks wait for the screen's byte count correctly (alpha.3's version never saw it
+  and waited out every piece).
+
+## 0.1.1-alpha.4
+
+- Build: CI's Ubuntu containers install packages from GitHub's Azure mirror of the Ubuntu archive.
+
+## 0.1.1-alpha.3
+
+- A failed send with `--reply` cleans up its half-made reply bundle only when both its paths are known (found by
+  clang's static analyser).
+- Tests: the interactive paste checks send the paste in pieces, so they pass with the older script(1) on Ubuntu
+  22.04.
+
+## 0.1.1-alpha.2
+
+- **Drop bundles** (PNP Remote, computationally secure only; docs/remote.md): let people who have never been in
+  touch send you files without saying who they are.
+  - `pnp --remote-drop N --identity MY.pnp-id` makes a drop bundle (`.pnp-drop`, to publish, and its `.key`): `N`
+    keys, one per period (`--days`, default 7, from `--start`). Everyone sending in a period uses that period's key,
+    so a drop key gives up forward secrecy for its lifetime; its private half is destroyed `--grace` days (default
+    7) after its days end, at the first pnp run after that, or now with `--retire-drop FILE.key [--keys N|N-M]`.
+  - `pnp --to DROP.pnp-drop FILE...` sends with today's key. With no `--identity`, the package is signed by a new
+    identity made for it, kept beside the package (to show later that you sent it) unless `--forget-identity`.
+    `--reply N` puts a reply bundle inside, so the owner can answer without learning who you are.
+  - Drop packages (`PNPRA001`/`002`) carry the sender's identity and signature inside the encryption: nothing in the
+    clear names the sender. `pnp -d` checks the tag, then the signature, and writes the file, the sender's public
+    identity and any reply bundle; it names a trusted signer, or shows an unknown one's fingerprint.
+  - In the interactive mode (`R`): make a drop bundle, retire drop keys, send with a drop bundle (choosing whom to
+    sign as and whether to include a reply bundle); Enter on a drop package decrypts it.
+- **Fixed:** in the interactive mode, Enter on a remote package holding several files (`PNPRC002`) now decrypts it
+  (it was listed as an unknown file). `-q` now quiets a remote decrypt's notes, as it does elsewhere.
+- **Several files in one remote package:** `pnp --to BUNDLE --identity MY.pnp-id A B C` puts them all in one
+  package (`A+2.pnp`, or `-o`), using one key; their names and sizes are inside, encrypted (format PNPRC002).
+  `pnp -d` makes a new folder named after the package, placed only after every check passes (an existing folder is
+  refused, or with `-f` moved aside, never deleted). One file makes the same package as before. In the interactive
+  mode, select files with Space, then `R`, Send.
+- **PNP Remote signatures** (computationally secure only, like all of PNP Remote; docs/remote.md):
+  - `--remote-sign FILE --identity MY.pnp-id`: a detached signature, `FILE.pnp-rsig`.
+  - `--remote-sign FILE --text`: a **signed message** as text, to paste into mail, chat or a document (about
+    41 KB: hash-based signatures are large). Line endings and trailing blanks changed on the way don't break it.
+  - `--remote-verify`: checks a `.pnp-rsig` against its file, or a signed message (from a file or pasted with `-`)
+    and prints the message. Only signatures from identities you trust check out.
+  - `--export-identity ID`: your public identity as a few lines of text to share. `--trust -` takes it pasted;
+    `--trust`, `--fingerprint` and `--remote-keygen --for` take the saved text too.
+  - In the interactive mode (`R`): sign the file under the cursor, **write a message and sign it**, check a pasted
+    signed message, trust a pasted identity, share your identity as text. Signed messages and identities can be
+    copied to the terminal's clipboard (`c`, where the terminal allows it), saved (`w`) or shown to select (`p`).
+    Enter on a signature or signed message checks it.
+- **Site:** [an example drop page](https://pnp.regulusarms.com/drop-example.html): how a journalist's disclosure
+  page could look with drop bundles (identity, current drop bundle, signed drop statement).
+
 ## 0.1.1-alpha.1
 
 - PNP Remote: an identity or key bundle whose name contains a zero byte is now refused as damaged. Before, such a
