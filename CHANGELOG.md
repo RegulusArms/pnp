@@ -2,6 +2,15 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.10
+
+- **pnp is now described as two experimental suites:** PNP Native, for a world where P = NP (information-theoretic),
+  and PNP Remote, for a world where computational security is degrading over time (computationally secure only). The
+  README, the install page, the package description and the man page say so; the threat model says which suite each
+  promise belongs to.
+- For developers: `tests/ci-local.sh` removes containers left from an earlier run before it starts, and all of its own
+  when it ends, whether the run passes, fails or is interrupted.
+
 ## 0.1.1-alpha.9
 
 - PNP Remote: reading a damaged private drop bundle with an out-of-range start date overflowed a date sum before the

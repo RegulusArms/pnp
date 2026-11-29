@@ -33,8 +33,8 @@ The first version is in 0.1.0-alpha.9 ([docs/group.md](docs/group.md)). Still to
 
 ## PNP Remote
 
-The computational mode for people who can't meet is in 0.1.1-alpha.0, with signatures, drop bundles and packages
-holding several files since 0.1.1-alpha.2 ([docs/remote.md](docs/remote.md)). Still to come:
+PNP Remote, the computational suite for people who can't meet, is in 0.1.1-alpha.0, with signatures, drop bundles and
+packages holding several files since 0.1.1-alpha.2 ([docs/remote.md](docs/remote.md)). Still to come:
 
 - [ ] **An experimental profile:** oversized, non-standard parameters (larger FrodoKEM and Classic McEliece
   instances), clearly labelled as having no validated security estimate.

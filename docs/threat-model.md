@@ -5,7 +5,11 @@ guarantee rests on" is the short version; this is the long one.
 
 ## What pnp promises
 
-For a file encrypted with an honest copy of pnp on a trustworthy computer:
+pnp holds two suites. The promises below are PNP Native's, the suite for a world where P = NP. PNP Remote, the suite
+for a world where computational security is degrading over time, promises less and only computationally: see
+[8. PNP Remote](#8-pnp-remote-docsremotemd-computational-only).
+
+For a file encrypted with an honest copy of pnp (PNP Native) on a trustworthy computer:
 
 1. **Secrecy.** Without the key, the ciphertext tells an attacker nothing about the file except its size bucket (a
    power of two, at least 1 MiB, or the `--size` chosen; with `--format 2`, its exact length), however much
@@ -21,7 +25,7 @@ For a file encrypted with an honest copy of pnp on a trustworthy computer:
    objective until real power-loss testing is done (TODO.md). ([recovery.md](recovery.md).)
 
 Secrecy and integrity are *information-theoretic*: they don't depend on any problem being hard to compute. That's
-the point of pnp. Everything below is about what they rest on.
+the point of PNP Native. Everything below is about what they rest on.
 
 ## Who pnp defends against
 

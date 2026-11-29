@@ -426,7 +426,7 @@ seen, pnp stops until you confirm with `--clock-ok`.
 > **Sam** runs a small newsroom. A whistleblower, **Rae**, lives on another continent, and they will never meet.
 
 Everything in Part 2 needs a meeting. Without one, the only option left is cryptography that rests on hard
-problems: **computational security**, which pnp keeps in a separate mode with its own files and a warning every
+problems: **computational security**, which pnp keeps in a separate suite with its own files and a warning every
 time.
 
 1. **Identities.** Each makes an identity (a signing key pair) and sends the other the public `.pub` file:

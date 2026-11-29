@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>pnp: install</title>
-<meta name="description" content="pnp: an experimental information-theoretic cryptography and communications suite, designed for a world beyond computational security. Install it from its apt repository.">
+<meta name="description" content="pnp: two experimental cryptography and communications suites, PNP Native for a world where P = NP and PNP Remote for a world where computational security is degrading over time. Install it from its apt repository.">
 <style>
   :root {
     --bg: #fbfbf9; --fg: #1d1f21; --muted: #5c6166; --line: #e2e2dc; --code-bg: #f1f1ec; --accent: #9a3412;
@@ -33,13 +33,21 @@
 <body>
 <main>
   <h1>pnp</h1>
-  <p class="tagline">An experimental information-theoretic cryptography and communications suite, designed for a world
-  beyond computational security.</p>
+  <p class="tagline">Two experimental cryptography and communications suites in one tool, one for each of two
+  futures.</p>
+  <ul>
+    <li><strong>PNP Native, for a world where P = NP.</strong> Information-theoretic: one-time pads exchanged in
+    person, one-time MACs, finite signing material and kill notices. Its security is a probability bound that no
+    amount of computing changes.</li>
+    <li><strong>PNP Remote, for a world where computational security is degrading over time.</strong> For people who
+    can't meet: three post-quantum key encapsulations combined and hash-based signatures, so that recovering a file
+    costs as much as possible. Computationally secure only.</li>
+  </ul>
 
-  <p>pnp encrypts any file with a key of truly random bytes as long as the file, read from your machine's hardware
-  random number generators. A one-time pad doesn't rely on any problem being hard to compute: as long as the key is
-  truly random, used once and kept secret, the file can't be read without it, however much computing power is
-  used.</p>
+  <p>At its core, PNP Native encrypts any file with a key of truly random bytes as long as the file, read from your
+  machine's hardware random number generators. A one-time pad doesn't rely on any problem being hard to compute: as
+  long as the key is truly random, used once and kept secret, its secrecy doesn't depend on how much computing power
+  an attacker has.</p>
 <pre>pnp                      # browse your files and encrypt or decrypt them step by step
 pnp photo.jpg            # writes photo.jpg.pnp and its key photo.jpg.pnp.key
 pnp -d photo.jpg.pnp     # gives back photo.jpg</pre>
@@ -78,7 +86,7 @@ sudo apt install pnp</pre>
   <h2>For people who can't meet</h2>
   <p>PNP Remote (<code>pnp --remote-identity</code>, <code>--remote-keygen</code>, <code>--to</code>) sends files to
   people you can't meet, with single-use keys that combine Classic McEliece, FrodoKEM and ML-KEM, and packages
-  signed with SLH-DSA. It is a separate, explicitly weaker mode: <strong>computationally secure only</strong>, never
+  signed with SLH-DSA. It is a separate, explicitly weaker suite: <strong>computationally secure only</strong>, never
   part of the P = NP guarantee, and an adversary may keep a package and decrypt it in the future. When you can
   meet, a pad removes the mathematical problem; when you can't, PNP Remote makes it as expensive as it can.</p>
   <p>Drop bundles (<code>pnp --remote-drop</code>) let a stranger send a file without any earlier contact, and
@@ -87,7 +95,7 @@ sudo apt install pnp</pre>
 
   <h2>If P = NP, build from source</h2>
   <div class="note">
-    <p>pnp's encryption doesn't depend on P &ne; NP. <strong>The way you get pnp does.</strong> This repository is
+    <p>PNP Native's encryption doesn't depend on P &ne; NP. <strong>The way you get pnp does.</strong> This repository is
     signed with an RSA key, and HTTPS and git rely on problems being hard to compute. If P = NP is proven with a
     practical algorithm, all of these could be forged, and apt would install a fake package.</p>
     <p>No signature scheme is known to survive that. Until a P = NP-resistant way to sign and deliver software

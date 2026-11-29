@@ -9,7 +9,8 @@
 #   tests/ci-local.sh --only test,analyze      just those jobs (test analyze fuzz deb package apt apt-check)
 #   tests/ci-local.sh --fuzz-seconds 60        (default 60, as CI)
 #
-# Needs docker. Logs, the .deb and fuzz crashes go to .ci-local/ (one folder per run, the newest also as
+# Needs docker. Before starting, containers left from an earlier run are removed; at the end (pass, fail or Ctrl-C)
+# all of this run's are. Logs, the .deb and fuzz crashes go to .ci-local/ (one folder per run, the newest also as
 # .ci-local/last). publish, apt and apt-check need the repo's signing key and a push, so here "apt" builds the dev
 # suite with reprepro into a local folder, signed with a throwaway key made in the container, and "apt-check" installs
 # from it (file:) on every release, as CI does from its copy of gh-pages. Nothing is published or pushed.
@@ -28,13 +29,34 @@ while (($#)); do
     --committed) COMMITTED=1 ;;
     --only) ONLY="${2//,/ }" && shift ;;
     --fuzz-seconds) FUZZ_SECONDS="$2" && shift ;;
-    -h | --help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' && exit 0 ;;
+    -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' && exit 0 ;;
     *) echo "ci-local: unknown option $1 (see --help)" >&2 && exit 2 ;;
     esac
     shift
 done
 want() { [[ " $ONLY " == *" $1 "* ]]; }
 command -v docker >/dev/null || { echo "ci-local: needs docker" >&2 && exit 2; }
+
+# Clean slate: every container this script starts carries the label pnp-ci-local. Any left from an earlier run (one
+# stopped with Ctrl-C, a crashed docker client) are removed before starting, and all of this run's are removed when it
+# ends, however it ends (pass, fail, Ctrl-C).
+LABEL=pnp-ci-local
+cleanup() {
+    local ids
+    ids=$(docker ps -aq --filter "label=$LABEL")
+    [[ -n $ids ]] && docker rm -f $ids >/dev/null 2>&1
+    ids=$(docker ps -aq --filter "label=$LABEL")
+    if [[ -n $ids ]]; then
+        echo "ci-local: couldn't remove containers: $ids" >&2
+        return 1
+    fi
+    return 0
+}
+old=$(docker ps -aq --filter "label=$LABEL" | wc -l)
+((old)) && echo "ci-local: removing $old container(s) left from an earlier run"
+cleanup || exit 2
+trap 'trap - INT TERM; kill $(jobs -p) 2>/dev/null; cleanup; exit 130' INT TERM
+trap 'cleanup && echo "ci-local: no containers left"' EXIT
 
 RUN="$ROOT/.ci-local/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$RUN/out"
@@ -63,7 +85,7 @@ job() {
     shift 3
     local log="$RUN/$name.log"
     local start=$SECONDS
-    docker run --rm -i --pull always --name "pnp-ci-$name-$$" -v "$RUN/out:/out" \
+    docker run --rm -i --pull always --label "$LABEL" --name "pnp-ci-$name-$$" -v "$RUN/out:/out" \
         -e GITHUB_REF=refs/heads/DEV -e GITHUB_RUN_NUMBER=0 -e GITHUB_SHA="$SHA" -e "FUZZ_SECONDS=$FUZZ_SECONDS" \
         "$@" "$image" bash -c "set -e; mkdir -p /__w/pnp/pnp; cd /__w/pnp/pnp; tar --no-same-owner -xf -; $script" \
         <"$SRC" >"$log" 2>&1

@@ -1,6 +1,6 @@
 .TH PNP 1 "2026-11-29" "pnp @VERSION@" "User Commands"
 .SH NAME
-pnp \- experimental information-theoretic cryptography and communications suite
+pnp \- experimental crypto suites for P = NP and for degrading security
 .SH SYNOPSIS
 .B pnp
 .RB [ \-f ]
@@ -114,7 +114,16 @@ pnp \- experimental information-theoretic cryptography and communications suite
 .IR DEVICE ]
 .SH DESCRIPTION
 .B pnp
-encrypts any file with a one-time pad: a key of random bytes exactly as long as the file, combined with it by XOR.
+holds two experimental cryptography and communications suites, one for each of two futures.
+PNP Native, for a world where P = NP, is information-theoretic: its security is a probability bound that no amount
+of computing changes.
+PNP Remote (see PNP REMOTE below), for a world where computational security is degrading over time, makes recovering
+a file as expensive as possible for people who can't meet; it is computationally secure only, never part of the
+P = NP claim.
+.PP
+At its core,
+.B pnp
+encrypts any file with a one-time pad: a key of random bytes as long as the file, combined with it by XOR.
 Encrypting
 .I FILE
 writes the ciphertext
