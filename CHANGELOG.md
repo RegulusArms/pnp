@@ -2,6 +2,11 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.6
+
+- Build: the package build uses the Azure mirror too (alpha.4's change missed it, because that job installs its tools
+  before the checkout).
+
 ## 0.1.1-alpha.5
 
 - Tests: the interactive paste checks wait for the screen's byte count correctly (alpha.3's version never saw it

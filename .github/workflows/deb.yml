@@ -121,8 +121,11 @@ jobs:
       - name: Install build tools
         # gcc-12 (universe) on the oldest release: _FORTIFY_SOURCE=3 and zeroed local variables, which gcc 11 lacks,
         # with the same glibc, so the .deb still installs everywhere
-        # git before the checkout, so it's a real clone: the build takes its timestamp from the commit
-        run: sh .github/azure-mirror.sh && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential gcc-12 git
+        # git before the checkout, so it's a real clone: the build takes its timestamp from the commit. Before the
+        # checkout, .github/azure-mirror.sh isn't there yet: its sed, inline (keep the two in step)
+        run: |
+          sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' /etc/apt/sources.list
+          apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential gcc-12 git
 
       - uses: actions/checkout@v7
 
