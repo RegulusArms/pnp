@@ -22,12 +22,14 @@
 #include <unistd.h>
 
 static const char CTX_SIG[] = "PNP Remote signature v1";
+static const char CTX_SIG2[] = "PNP Remote signature v2";
 static const char BEGIN_MESSAGE[] = "-----BEGIN PNP SIGNED MESSAGE-----";
 static const char BEGIN_SIG[] = "-----BEGIN PNP SIGNATURE-----";
 const char RS_END_MESSAGE[] = "-----END PNP SIGNATURE-----";
 static const char BEGIN_ID[] = "-----BEGIN PNP PUBLIC IDENTITY-----";
 const char RS_END_ID[] = "-----END PNP PUBLIC IDENTITY-----";
 static const char ALG[] = "PNP Remote, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s)";
+static const char ALG2[] = "PNP Remote v2, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s + Ed25519)";
 #define DAY_MAX 2932896 /* 9999-12-31 */
 
 static void put32(uint8_t *p, uint32_t v)
@@ -71,47 +73,71 @@ int rs_hash_fd(int fd, uint8_t digest[64], uint64_t *len)
 
 /* ---- the signature block */
 
-/* what SLH-DSA signs: the block's header, then the content's digest */
+/* what SLH-DSA signs (v1): the block's header, then the content's digest */
 static void signed_part(const uint8_t hdr[RS_HDR], const uint8_t digest[64], uint8_t m[RS_HDR + 64])
 {
     memcpy(m, hdr, RS_HDR);
     memcpy(m + RS_HDR, digest, 64);
 }
 
-int rs_sign(uint8_t out[RS_LEN], int kind, const uint8_t digest[64], uint64_t len, const struct rm_id *signer,
-            struct pnp_rng *rng, char *err, size_t errlen)
+/* what the composite signs (v2): SHA3-512 of the block's header || the content's digest */
+static void signed_digest2(const uint8_t hdr[RS_HDR2], const uint8_t digest[64], uint8_t d[64])
 {
-    uint8_t m[RS_HDR + 64], rnd[PNP_SLH_N];
+    uint8_t m[RS_HDR2 + 64];
+    memcpy(m, hdr, RS_HDR2);
+    memcpy(m + RS_HDR2, digest, 64);
+    pnp_sha3_512(d, m, sizeof m);
+}
+
+/* the header fields both versions share, from the kind on: kind (8), made (9), name (13), SLH-DSA key (78); then
+ * v1: length (142); v2: Ed25519 key (142), length (174) */
+int rs_sign(uint8_t *out, size_t *outlen, int ver, int kind, const uint8_t digest[64], uint64_t len,
+            const struct rm_id *signer, struct pnp_rng *rng, char *err, size_t errlen)
+{
+    uint8_t m[RS_HDR + 64], rnd[PNP_SLH_N], d[64];
     size_t ll = strlen(signer->label);
-    if (!signer->has_sk || ll < 1 || ll > RM_LABEL_MAX) {
-        snprintf(err, errlen, "signing needs a private identity");
+    if (!signer->has_sk || ll < 1 || ll > RM_LABEL_MAX || (ver == 2 && signer->ver != 2)) {
+        snprintf(err, errlen, "signing needs a private identity%s", ver == 2 ? " (v2)" : "");
         return -1;
     }
-    memset(out, 0, RS_HDR);
-    memcpy(out, RS_MAGIC, RM_MAGIC_LEN);
+    size_t hl = ver == 2 ? RS_HDR2 : RS_HDR;
+    memset(out, 0, hl);
+    memcpy(out, ver == 2 ? RS_MAGIC2 : RS_MAGIC, RM_MAGIC_LEN);
     out[8] = (uint8_t)kind;
     put32(out + 9, (uint32_t)grp_today(0));
     out[13] = (uint8_t)ll;
     memcpy(out + 14, signer->label, ll);
     memcpy(out + 14 + RM_LABEL_MAX, signer->pk, PNP_SLH_PK);
-    put64(out + 14 + RM_LABEL_MAX + PNP_SLH_PK, len);
+    if (ver == 2) {
+        memcpy(out + 14 + RM_LABEL_MAX + PNP_SLH_PK, signer->ed_pk, PNP_ED_PK);
+        put64(out + RS_HDR2 - 8, len);
+        signed_digest2(out, digest, d);
+        *outlen = RS_LEN2;
+        return rm_csign(out + RS_HDR2, CTX_SIG2, d, signer, rng, err, errlen);
+    }
+    put64(out + RS_HDR - 8, len);
     if (pnp_rng_fill(rng, rnd, sizeof rnd, err, errlen) < 0)
         return -1;
     signed_part(out, digest, m);
     pnp_slh_sign(out + RS_HDR, m, sizeof m, (const uint8_t *)CTX_SIG, sizeof CTX_SIG - 1, signer->sk, rnd);
     explicit_bzero(rnd, sizeof rnd);
+    *outlen = RS_LEN;
     return 0;
 }
 
 int rs_parse(const uint8_t *b, size_t n, struct rs_info *s, char *err, size_t errlen)
 {
     memset(s, 0, sizeof *s);
-    if (n < RM_MAGIC_LEN || memcmp(b, RS_MAGIC, RM_MAGIC_LEN)) {
+    int ver = n >= RM_MAGIC_LEN && !memcmp(b, RS_MAGIC, RM_MAGIC_LEN)    ? 1
+              : n >= RM_MAGIC_LEN && !memcmp(b, RS_MAGIC2, RM_MAGIC_LEN) ? 2
+                                                                         : 0;
+    if (!ver) {
         snprintf(err, errlen, "not a PNP Remote signature (or one from a newer pnp)");
         return -1;
     }
-    if (n != RS_LEN) {
-        snprintf(err, errlen, "damaged signature (%zu bytes, not %d)", n, RS_LEN);
+    size_t want = ver == 2 ? RS_LEN2 : RS_LEN;
+    if (n != want) {
+        snprintf(err, errlen, "damaged signature (%zu bytes, not %zu)", n, want);
         return -1;
     }
     uint8_t ll = b[13];
@@ -125,20 +151,31 @@ int rs_parse(const uint8_t *b, size_t n, struct rs_info *s, char *err, size_t er
         snprintf(err, errlen, "damaged signature (its kind or signer's name)");
         return -1;
     }
+    s->ver = ver;
     s->kind = b[8];
     s->created = (int32_t)get32(b + 9);
     memcpy(s->label, label, ll);
     memcpy(s->pk, b + 14 + RM_LABEL_MAX, PNP_SLH_PK);
-    s->len = get64(b + 14 + RM_LABEL_MAX + PNP_SLH_PK);
+    if (ver == 2)
+        memcpy(s->ed_pk, b + 14 + RM_LABEL_MAX + PNP_SLH_PK, PNP_ED_PK);
+    s->len = get64(b + (ver == 2 ? RS_HDR2 : RS_HDR) - 8);
     return 0;
 }
 
-int rs_check(const uint8_t b[RS_LEN], const uint8_t digest[64])
+int rs_check(const uint8_t *b, size_t n, const uint8_t digest[64])
 {
+    struct rs_info in;
+    char err[128];
+    if (rs_parse(b, n, &in, err, sizeof err) < 0)
+        return 0;
+    if (in.ver == 2) {
+        uint8_t d[64];
+        signed_digest2(b, digest, d);
+        return rm_cverify(b + RS_HDR2, CTX_SIG2, d, in.pk, in.ed_pk);
+    }
     uint8_t m[RS_HDR + 64];
     signed_part(b, digest, m);
-    return pnp_slh_verify(b + RS_HDR, PNP_SLH_SIG, m, sizeof m, (const uint8_t *)CTX_SIG, sizeof CTX_SIG - 1,
-                          b + 14 + RM_LABEL_MAX);
+    return pnp_slh_verify(b + RS_HDR, PNP_SLH_SIG, m, sizeof m, (const uint8_t *)CTX_SIG, sizeof CTX_SIG - 1, in.pk);
 }
 
 /* ---- text: lines, base64 */
@@ -286,16 +323,24 @@ static void day_str(int32_t day, char out[16])
 }
 
 /* the readable lines above a block's base64 (each ending in "\n") */
-static void info_lines(struct sb *sb, int id, const char *label, const uint8_t pk[PNP_SLH_PK], int32_t created)
+static void info_lines(struct sb *sb, int id, int ver, const char *label, const uint8_t pk[PNP_SLH_PK],
+                       const uint8_t ed_pk[PNP_ED_PK], int32_t created)
 {
-    char name[RM_LABEL_MAX + 1], fps[80], day[16], line[256];
+    char name[RM_LABEL_MAX + 1], fps[80], day[16], line[512], words[RS_WORDS_MAX + 16] = "";
     uint8_t fp[RM_FP_LEN];
     shown_name(label, name);
-    rm_fingerprint(pk, fp);
+    if (ver == 2) { /* v2: the same fingerprint again in words (v1's text form stays as it was) */
+        rm_fingerprint2(pk, ed_pk, fp);
+        strcpy(words, "Words: ");
+        rs_fp_words(fp, words + 7);
+        strcat(words, "\n");
+    } else {
+        rm_fingerprint(pk, fp);
+    }
     rm_fp_str(fp, fps);
     day_str(created, day);
-    snprintf(line, sizeof line, "%s: %s\n%s: %s\nFingerprint: %s\n%s: %s\n", id ? "Identity" : "Signature", ALG,
-             id ? "Name" : "Signer", name, fps, id ? "Made" : "Date", day);
+    snprintf(line, sizeof line, "%s: %s\n%s: %s\nFingerprint: %s\n%s%s: %s\n", id ? "Identity" : "Signature",
+             ver == 2 ? ALG2 : ALG, id ? "Name" : "Signer", name, fps, words, id ? "Made" : "Date", day);
     sb_adds(sb, line);
 }
 
@@ -337,12 +382,12 @@ int rs_canon(const char *in, size_t n, char **out, size_t *outlen, char *err, si
     return 0;
 }
 
-char *rs_armor_message(const char *canon, size_t len, const uint8_t sig[RS_LEN])
+char *rs_armor_message(const char *canon, size_t len, const uint8_t *sig, size_t siglen)
 {
     struct sb sb = {0};
     struct rs_info in;
     char err[128];
-    if (rs_parse(sig, RS_LEN, &in, err, sizeof err) < 0)
+    if (rs_parse(sig, siglen, &in, err, sizeof err) < 0)
         return NULL;
     sb_adds(&sb, BEGIN_MESSAGE);
     sb_add(&sb, "\n", 1);
@@ -357,19 +402,20 @@ char *rs_armor_message(const char *canon, size_t len, const uint8_t sig[RS_LEN])
     }
     sb_adds(&sb, BEGIN_SIG);
     sb_add(&sb, "\n", 1);
-    info_lines(&sb, 0, in.label, in.pk, in.created);
+    info_lines(&sb, 0, in.ver, in.label, in.pk, in.ed_pk, in.created);
     sb_add(&sb, "\n", 1);
-    b64_lines(&sb, sig, RS_LEN);
+    b64_lines(&sb, sig, siglen);
     sb_adds(&sb, RS_END_MESSAGE);
     sb_add(&sb, "\n", 1);
     return sb_done(&sb);
 }
 
-/* reads readable lines up to a blank line, then base64 up to the end line, into b (want bytes); the readable lines
- * go to info. 0, or -1 with err. */
+/* reads readable lines up to a blank line, then base64 up to the end line, into b: either want1 or want2 bytes
+ * (the two versions' lengths), *got which; the readable lines go to info. 0, or -1 with err. */
 static int read_block(const char *t, size_t n, size_t *pos, const char *end, struct sb *info, uint8_t *b,
-                      size_t want, char *err, size_t errlen)
+                      size_t want1, size_t want2, size_t *got, char *err, size_t errlen)
 {
+    size_t want = want1 > want2 ? want1 : want2;
     const char *l;
     size_t ll;
     for (;;) {
@@ -406,7 +452,8 @@ static int read_block(const char *t, size_t n, size_t *pos, const char *end, str
             break;
         }
     }
-    if (ok && (enc.oom || unb64(enc.p ? enc.p : "", enc.n, b, want) < 0)) {
+    *got = enc.n == (want1 + 2) / 3 * 4 ? want1 : want2;
+    if (ok && (enc.oom || unb64(enc.p ? enc.p : "", enc.n, b, *got) < 0)) {
         snprintf(err, errlen, "damaged text: its base64 doesn't decode (a character changed, or lines lost)");
         ok = 0;
     }
@@ -414,8 +461,8 @@ static int read_block(const char *t, size_t n, size_t *pos, const char *end, str
     return ok ? 0 : -1;
 }
 
-int rs_dearmor_message(const char *text, size_t n, char **msg, size_t *mlen, uint8_t sig[RS_LEN], char *err,
-                       size_t errlen)
+int rs_dearmor_message(const char *text, size_t n, char **msg, size_t *mlen, uint8_t sig[RS_LEN2], size_t *siglen,
+                       char *err, size_t errlen)
 {
     size_t pos = 0;
     const char *l;
@@ -453,22 +500,22 @@ int rs_dearmor_message(const char *text, size_t n, char **msg, size_t *mlen, uin
     }
     while (m.n && m.p[m.n - 1] == '\n') /* trailing empty lines aren't part of the canonical message */
         m.p[--m.n] = 0;
-    if (read_block(text, n, &pos, RS_END_MESSAGE, &info, sig, RS_LEN, err, errlen) < 0)
+    if (read_block(text, n, &pos, RS_END_MESSAGE, &info, sig, RS_LEN, RS_LEN2, siglen, err, errlen) < 0)
         goto out;
     struct rs_info in;
-    if (rs_parse(sig, RS_LEN, &in, err, errlen) < 0)
+    if (rs_parse(sig, *siglen, &in, err, errlen) < 0)
         goto out;
     if (in.kind != RS_KIND_TEXT) {
         snprintf(err, errlen, "this signature is for a file, not for a message");
         goto out;
     }
-    info_lines(&want, 0, in.label, in.pk, in.created);
+    info_lines(&want, 0, in.ver, in.label, in.pk, in.ed_pk, in.created);
     if (m.oom || info.oom || want.oom) {
         snprintf(err, errlen, "out of memory");
         goto out;
     }
     if (!info.p || strcmp(info.p, want.p) != 0) {
-        snprintf(err, errlen, "the readable lines above the signature (signer, fingerprint, date) don't match the "
+        snprintf(err, errlen, "the readable lines above the signature (signer, fingerprint, words, date) don't match the "
                               "signature itself: the text was changed");
         goto out;
     }
@@ -494,13 +541,13 @@ out:
 char *rs_armor_id(const struct rm_id *id)
 {
     struct sb sb = {0};
-    uint8_t b[RM_ID_PUB_LEN];
+    uint8_t b[RM_ID_PUB2_LEN];
     rm_id_pub_bytes(id, b);
     sb_adds(&sb, BEGIN_ID);
     sb_add(&sb, "\n", 1);
-    info_lines(&sb, 1, id->label, id->pk, id->created);
+    info_lines(&sb, 1, id->ver, id->label, id->pk, id->ed_pk, id->created);
     sb_add(&sb, "\n", 1);
-    b64_lines(&sb, b, sizeof b);
+    b64_lines(&sb, b, rm_id_pub_len(id));
     sb_adds(&sb, RS_END_ID);
     sb_add(&sb, "\n", 1);
     return sb_done(&sb);
@@ -519,14 +566,15 @@ int rs_dearmor_id(const char *text, size_t n, struct rm_id *id, char *err, size_
         }
     } while (!is_line(l, ll, BEGIN_ID));
     struct sb info = {0}, want = {0};
-    uint8_t b[RM_ID_PUB_LEN];
+    uint8_t b[RM_ID_PUB2_LEN];
+    size_t got;
     int ret = -1;
-    if (read_block(text, n, &pos, RS_END_ID, &info, b, sizeof b, err, errlen) < 0 ||
-        rm_id_parse_pub(b, sizeof b, id, "the text", err, errlen) < 0)
+    if (read_block(text, n, &pos, RS_END_ID, &info, b, RM_ID_PUB_LEN, RM_ID_PUB2_LEN, &got, err, errlen) < 0 ||
+        rm_id_parse_pub(b, got, id, "the text", err, errlen) < 0)
         goto out;
-    info_lines(&want, 1, id->label, id->pk, id->created);
+    info_lines(&want, 1, id->ver, id->label, id->pk, id->ed_pk, id->created);
     if (info.oom || want.oom || !info.p || strcmp(info.p, want.p) != 0) {
-        snprintf(err, errlen, "the readable lines (name, fingerprint) don't match the identity itself: the text was "
+        snprintf(err, errlen, "the readable lines (name, fingerprint, words) don't match the identity itself: the text was "
                               "changed");
         memset(id, 0, sizeof *id);
         goto out;

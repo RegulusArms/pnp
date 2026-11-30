@@ -1,4 +1,5 @@
-# PNP Remote (docs/remote.md): identities, trust, key bundles, remote packages. Sourced by tests/run.sh, which
+# PNP Remote v1 (docs/remote.md): identities, trust, key bundles, remote packages, written with --remote-format 1 (v2
+# is tests/remote2.sh; the interactive mode here makes v2 identities, and Bob v1 bundles for them). Sourced by tests/run.sh, which
 # provides check, $PNP, $B and $T. Alice, Bob and Carol each have their own state folder (trusted identities,
 # spent keys); Bob makes bundles for Alice, Alice sends him packages. Key generation (~1.5 s per key set) and
 # signing (~5 s per package) are slow by design, so the bundles are small and the packages few.
@@ -17,17 +18,19 @@ SIG=29792    # an SLH-DSA-SHAKE-256s signature
 PKG_HDR=23508
 
 # ---- identities
-check 'as a --remote-identity Alice >"$RD/a/fp" 2>"$T/err" && as b -q --remote-identity Bob >"$RD/b/fp" &&
-       as c -q --remote-identity Carol >"$RD/c/fp" &&
+check 'as a --remote-format 1 --remote-identity Alice >"$RD/a/fp2" 2>"$T/err" && as b -q --remote-format 1 --remote-identity Bob >"$RD/b/fp2" &&
+       as c -q --remote-format 1 --remote-identity Carol >"$RD/c/fp2" &&
+       for w in a b c; do head -1 "$RD/$w/fp2" >"$RD/$w/fp"; done &&
        [[ $(head -c 8 "$RD/a/Alice.pnp-id") == PNPIS001 && $(head -c 8 "$RD/a/Alice.pnp-id.pub") == PNPIK001 ]] &&
        [[ $(stat -c %a "$RD/a/Alice.pnp-id") == 600 && $(stat -c %a "$RD/a/Alice.pnp-id.pub") == 644 ]] &&
        [[ $(size_of "$RD/a/Alice.pnp-id") == 205 && $(size_of "$RD/a/Alice.pnp-id.pub") == 141 ]] &&
        grep -Eq "^([0-9a-f]{4} ){15}[0-9a-f]{4}$" "$RD/a/fp" && grep -q "identity key from" "$T/err"' \
-    "--remote-identity: a private identity (PNPIS001, 600) and a public one (PNPIK001, 644), and a 256-bit fingerprint in 16 groups"
-check '[[ $(as a --fingerprint Alice.pnp-id.pub) == "identity Alice: $(cat "$RD/a/fp")" ]] &&
-       [[ $(as a --fingerprint Alice.pnp-id) == "identity Alice: $(cat "$RD/a/fp")" ]]' \
-    "--fingerprint gives the same fingerprint from the public and the private identity"
-check '! as a -q --remote-identity Alice 2>/dev/null' "--remote-identity doesn't replace an identity (without -f)"
+    "--remote-identity --remote-format 1: a private identity (PNPIS001, 600) and a public one (PNPIK001, 644), and a 256-bit fingerprint in 16 groups"
+check '[[ $(as a --fingerprint Alice.pnp-id.pub | head -1) == "identity Alice (v1 fingerprint): $(cat "$RD/a/fp")" ]] &&
+       [[ $(as a --fingerprint Alice.pnp-id | head -1) == "identity Alice (v1 fingerprint): $(cat "$RD/a/fp")" ]] &&
+       [[ $(as a --fingerprint Alice.pnp-id | tail -1) == "in words: $(tail -1 "$RD/a/fp2")" ]]' \
+    "--fingerprint gives the same fingerprint (and its version, and its words) from the public and the private identity"
+check '! as a -q --remote-format 1 --remote-identity Alice 2>/dev/null' "--remote-identity doesn't replace an identity (without -f)"
 cp "$RD/a/Alice.pnp-id.pub" "$RD/b/" && cp "$RD/b/Bob.pnp-id.pub" "$RD/a/" && cp "$RD/c/Carol.pnp-id.pub" "$RD/b/"
 cp "$RD/c/Carol.pnp-id.pub" "$RD/a/" && cp "$RD/b/Bob.pnp-id.pub" "$RD/c/"
 
@@ -45,15 +48,15 @@ echo yes | as a -q --trust Bob.pnp-id.pub 2>/dev/null
 echo yes | as c -q --trust Bob.pnp-id.pub 2>/dev/null
 
 # ---- key bundles
-check '! as b -q --remote-keygen 1 --identity Bob.pnp-id 2>"$T/err" && grep -q "needs --identity" "$T/err"' \
+check '! as b -q --remote-format 1 --remote-keygen 1 --identity Bob.pnp-id 2>"$T/err" && grep -q "needs --identity" "$T/err"' \
     "--remote-keygen needs --for (one bundle per correspondent)"
-check '! as b -q --remote-keygen 1 --identity Bob.pnp-id --for Carol.pnp-id.pub 2>"$T/err" &&
+check '! as b -q --remote-format 1 --remote-keygen 1 --identity Bob.pnp-id --for Carol.pnp-id.pub 2>"$T/err" &&
        grep -q "isn.t trusted yet" "$T/err" && [[ -z $(ls "$RD/b" | grep pnp-bundle) ]]' \
     "--remote-keygen refuses to make a bundle for an identity that isn't trusted"
-check '! as b -q --remote-keygen 1 --identity Bob.pnp-id.pub --for Alice.pnp-id.pub 2>"$T/err" &&
+check '! as b -q --remote-format 1 --remote-keygen 1 --identity Bob.pnp-id.pub --for Alice.pnp-id.pub 2>"$T/err" &&
        grep -q "needs your private one" "$T/err"' \
     "--remote-keygen needs the owner's private identity"
-check 'as b -q --remote-keygen 2 --identity Bob.pnp-id --for Alice.pnp-id.pub 2>"$T/err" &&
+check 'as b -q --remote-format 1 --remote-keygen 2 --identity Bob.pnp-id --for Alice.pnp-id.pub 2>"$T/err" &&
        BA=$(ls "$RD/b"/Bob-for-Alice-*.pnp-bundle) && [[ -f $BA.key ]] &&
        [[ $(head -c 8 "$BA") == PNPRB001 && $(head -c 8 "$BA.key") == PNPRS001 && $(stat -c %a "$BA.key") == 600 ]] &&
        [[ $(size_of "$BA") == $((200 + 2 * SET + SIG)) && $(size_of "$BA.key") == $((64 + 2 + 2 * SLOT)) ]]' \
@@ -114,17 +117,17 @@ check '! as a -q --to "$BAN" --identity Alice.pnp-id -o m3.pnp msg 2>"$T/err" &&
     "a used-up bundle is refused: ask for a new one"
 cp "$RD/a/m2.pnp" "$RD/b/"
 check 'as b -q -d m2.pnp 2>/dev/null && cmp -s "$RD/b/m2" "$RD/a/msg"' "the --size package decrypts"
-check 'as b -q --remote-keygen 1 --expires 10 --identity Bob.pnp-id --for Alice.pnp-id.pub -o "$RD/b" 2>/dev/null' \
+check 'as b -q --remote-format 1 --remote-keygen 1 --expires 10 --identity Bob.pnp-id --for Alice.pnp-id.pub -o "$RD/b" 2>/dev/null' \
     "--expires DAYS"
 B10=$(ls -t "$RD/b"/Bob-for-Alice-*.pnp-bundle | head -1)
 cp "$B10" "$RD/a/"
 check '! PNP_TEST_NOW=$(date -u -d "+11 days" +%Y-%m-%d) as a -q --to "$(basename "$B10")" --identity Alice.pnp-id -o m4.pnp msg 2>"$T/err" &&
        grep -q "expired on $(date -u -d "+10 days" +%Y-%m-%d)" "$T/err" && [[ ! -e "$RD/a/m4.pnp" ]]' \
     "an expired bundle is refused"
-check 'as b -q --remote-keygen 1 --indefinite --identity Bob.pnp-id --for Alice.pnp-id.pub 2>/dev/null &&
+check 'as b -q --remote-format 1 --remote-keygen 1 --indefinite --identity Bob.pnp-id --for Alice.pnp-id.pub 2>/dev/null &&
        as b --bundle-info "$(ls -t "$RD/b"/Bob-for-Alice-*.pnp-bundle.key | head -1)" | grep -q "expires: never"' \
     "--indefinite: a bundle with no expiry date"
-check '! as b -q --remote-keygen 1 --indefinite --expires 5 --identity Bob.pnp-id --for Alice.pnp-id.pub 2>/dev/null' \
+check '! as b -q --remote-format 1 --remote-keygen 1 --indefinite --expires 5 --identity Bob.pnp-id --for Alice.pnp-id.pub 2>/dev/null' \
     "--expires and --indefinite don't go together"
 
 # ---- a damaged bundle, an untrusted owner
@@ -140,12 +143,12 @@ rm -rf "$RD/a/state/pnp/identities" && mv "$RD/a/ids-aside" "$RD/a/state/pnp/ide
 # ---- passphrases on the private identity and the private bundle
 echo "correct horse battery staple remote" >"$RD/pass"
 echo "wrong" >"$RD/wrong"
-check 'as a -q --remote-identity Alice2 --protect --kdf-memory 8 --passphrase-file "$RD/pass" >/dev/null 2>&1 &&
+check 'as a -q --remote-format 1 --remote-identity Alice2 --protect --kdf-memory 8 --passphrase-file "$RD/pass" >/dev/null 2>&1 &&
        [[ $(head -c 8 "$RD/a/Alice2.pnp-id") == PNPIP001 ]] &&
        ! as a --fingerprint Alice2.pnp-id 2>/dev/null && as a --fingerprint Alice2.pnp-id.pub >/dev/null' \
     "--remote-identity --protect: a locked private identity (PNPIP001)"
 cp "$RD/a/Alice2.pnp-id.pub" "$RD/b/" && echo yes | as b -q --trust Alice2.pnp-id.pub 2>/dev/null
-check 'as b -q --remote-keygen 1 --identity Bob.pnp-id --for Alice2.pnp-id.pub --protect --kdf-memory 8 --passphrase-file "$RD/pass" 2>/dev/null &&
+check 'as b -q --remote-format 1 --remote-keygen 1 --identity Bob.pnp-id --for Alice2.pnp-id.pub --protect --kdf-memory 8 --passphrase-file "$RD/pass" 2>/dev/null &&
        BP=$(ls "$RD/b"/Bob-for-Alice2-*.pnp-bundle) && [[ $(head -c 8 "$BP.key") == PNPRP001 ]] &&
        [[ $(size_of "$BP.key") == $((64 + 52 + 1 + SLOT)) ]]' \
     "--remote-keygen --protect: a locked private bundle (PNPRP001, with the protection block)"
@@ -162,7 +165,7 @@ check '! as b -q -d --passphrase-file "$RD/wrong" p.pnp 2>"$T/err" && grep -q "w
     "a locked private bundle decrypts only with its passphrase, and its slot is destroyed after"
 
 # ---- several files in one package (PNPRC002): names inside, decrypted into a new folder
-as b -q --remote-keygen 3 --identity Bob.pnp-id --for Alice.pnp-id.pub 2>/dev/null
+as b -q --remote-format 1 --remote-keygen 3 --identity Bob.pnp-id --for Alice.pnp-id.pub 2>/dev/null
 BM=$(ls -t "$RD/b"/Bob-for-Alice-*.pnp-bundle | head -1)
 cp "$BM" "$RD/a/" && BMN=$(basename "$BM")
 mkdir -p "$RD/a/x" "$RD/a/y" && echo one >"$RD/a/one.txt" && : >"$RD/a/empty" && head -c 300000 /dev/urandom >"$RD/a/big.bin"
@@ -195,8 +198,8 @@ check 'as b -q -d -f two.pnp 2>"$T/err" && grep -q "now two.old-1" "$T/err" && [
 # ---- drop bundles: anyone who trusts the owner can send, without saying who they are (docs/remote.md)
 # Bob publishes a drop bundle; Carol sends anonymously (a new identity), Alice signs with her own and asks for
 # replies. Both use the same key (the week's); Bob reads both, and the key stays until its time is over.
-check '! as b -q --remote-drop 2 2>"$T/err" && grep -q "needs --identity" "$T/err"' "--remote-drop needs the owner's identity"
-check 'as b --remote-drop 2 --identity Bob.pnp-id 2>"$T/err" && DB=$(ls "$RD/b"/Bob-drop-$(date -u +%Y-%m-%d)-*.pnp-drop) &&
+check '! as b -q --remote-format 1 --remote-drop 2 2>"$T/err" && grep -q "needs --identity" "$T/err"' "--remote-drop needs the owner's identity"
+check 'as b --remote-format 1 --remote-drop 2 --identity Bob.pnp-id 2>"$T/err" && DB=$(ls "$RD/b"/Bob-drop-$(date -u +%Y-%m-%d)-*.pnp-drop) &&
        [[ $(head -c 8 "$DB") == PNPRD001 && $(head -c 8 "$DB.key") == PNPRK001 && $(stat -c %a "$DB.key") == 600 ]] &&
        [[ $(size_of "$DB") == $((200 + 2 * SET + SIG)) && $(size_of "$DB.key") == $((64 + 2 + 2 * SLOT)) ]] &&
        grep -q "no forward secrecy within a key.s lifetime" "$T/err" && grep -qxF "$DB.key" "$RD/b/state/pnp/drops"' \
@@ -204,7 +207,7 @@ check 'as b --remote-drop 2 --identity Bob.pnp-id 2>"$T/err" && DB=$(ls "$RD/b"/
 DB=$(ls "$RD/b"/Bob-drop-*.pnp-drop) && DBN=$(basename "$DB")
 cp "$DB" "$RD/a/" && cp "$DB" "$RD/c/"
 check 'as c --bundle-info "$DBN" >"$T/out" && grep -q "public drop bundle" "$T/out" && grep -q "owner: Bob" "$T/out" &&
-       grep -q "owner.s fingerprint: $(cat "$RD/b/fp")" "$T/out" && grep -q "keys: 2, 7 days each" "$T/out" &&
+       grep -q "owner.s fingerprint (v1): $(cat "$RD/b/fp")" "$T/out" && grep -q "keys: 2, 7 days each" "$T/out" &&
        grep -q "today: key 1 ($(date -u +%Y-%m-%d) to $(date -u -d "+6 days" +%Y-%m-%d))" "$T/out" &&
        as b --bundle-info "$DB.key" | grep -q "live: 2, destroyed or retired: 0"' \
     "--bundle-info on a drop bundle: owner, fingerprint, keys, today's key; the owner's view counts live keys"
@@ -219,9 +222,9 @@ check 'as a -q --to "$DBN" --identity Alice.pnp-id --reply 1 tip2 2>/dev/null &&
        [[ $(head -c 8 "$RD/a/tip2.pnp.reply.pnp-bundle.key") == PNPRS001 && ! -e "$RD/a/tip2.pnp.reply.pnp-bundle" ]] &&
        [[ ! -e "$RD/a/tip2.pnp.sender.pnp-id" ]] && ! grep -qa Alice "$RD/a/tip2.pnp"' \
     "--to a drop bundle with --identity and --reply 1: the reply bundle inside (its private half kept), Alice's name not in the clear"
-check '! as c -q --to "$BAN" --identity Carol.pnp-id --reply 1 tip 2>"$T/err" && grep -q "go with a drop bundle" "$T/err" &&
+check '! as c -q --to "$BAN" --identity Carol.pnp-id --reply 1 tip 2>"$T/err" && grep -q "goes with a drop bundle or a v2 bundle" "$T/err" &&
        ! as c -q --to "$DBN" --identity Carol.pnp-id --forget-identity tip 2>"$T/err" && grep -q "forget-identity is for" "$T/err"' \
-    "--reply and --forget-identity are for drop bundles, and --forget-identity for a new identity"
+    "--reply is for drop bundles (in v1), and --forget-identity for a new identity"
 check 'as c -q --to "$DBN" --forget-identity -o tip3.pnp tip 2>/dev/null && [[ -f "$RD/c/tip3.pnp" && ! -e "$RD/c/tip3.pnp.sender.pnp-id" ]]' \
     "--forget-identity: the new identity isn't kept"
 cp "$RD/c/tip.pnp" "$RD/a/tip2.pnp" "$RD/b/"
@@ -229,8 +232,8 @@ check 'as b --verify tip.pnp 2>"$T/err" && grep -q "checks out" "$T/err" && [[ !
     "--verify on a drop package checks it and writes nothing"
 check 'as b -d tip.pnp 2>"$T/err" && cmp -s "$RD/b/tip" "$RD/c/tip" &&
        grep -q "signed by an identity you don.t trust, named \"anonymous\"" "$T/err" &&
-       grep -q "$(as c --fingerprint tip.pnp.sender.pnp-id | sed "s/.*: //")" "$T/err" &&
-       [[ $(as b --fingerprint tip.from.pnp-id.pub | sed "s/.*: //") == $(as c --fingerprint tip.pnp.sender.pnp-id | sed "s/.*: //") ]] &&
+       grep -q "$(as c --fingerprint tip.pnp.sender.pnp-id | head -1 | sed "s/.*: //")" "$T/err" &&
+       [[ $(as b --fingerprint tip.from.pnp-id.pub | head -1 | sed "s/.*: //") == $(as c --fingerprint tip.pnp.sender.pnp-id | head -1 | sed "s/.*: //") ]] &&
        as b --bundle-info "$DB.key" | grep -q "live: 2"' \
     "-d on a drop package: decrypted, the signer shown as an untrusted identity with its fingerprint, its public identity written; the key stays"
 check 'as b -d tip2.pnp 2>"$T/err" && cmp -s "$RD/b/tip2" "$RD/a/tip2" && grep -q "signed by Alice, a trusted identity" "$T/err" &&
@@ -257,11 +260,11 @@ check 'PNP_TEST_NOW=$(date -u -d "+7 days" +%Y-%m-%d) as c --to "$DBN" -o wk2.pn
 check '! PNP_TEST_NOW=$(date -u -d "+14 days" +%Y-%m-%d) as c -q --to "$DBN" -o late.pnp tip 2>"$T/err" &&
        grep -q "last key ended on $(date -u -d "+13 days" +%Y-%m-%d)" "$T/err" && [[ ! -e "$RD/c/late.pnp" ]]' \
     "after the last key's days, the drop bundle is refused"
-check 'as b -q --remote-drop 1 --identity Bob.pnp-id --start $(date -u -d "+30 days" +%Y-%m-%d) -o "$RD/b" 2>/dev/null &&
+check 'as b -q --remote-format 1 --remote-drop 1 --identity Bob.pnp-id --start $(date -u -d "+30 days" +%Y-%m-%d) -o "$RD/b" 2>/dev/null &&
        DF=$(ls -t "$RD/b"/Bob-drop-*.pnp-drop | head -1) && cp "$DF" "$RD/c/" &&
        ! as c -q --to "$(basename "$DF")" -o early.pnp tip 2>"$T/err" && grep -q "can.t be used yet" "$T/err"' \
     "--start: a drop bundle can't be used before its first key's day"
-check '! as b -q --remote-drop 2 --identity Bob.pnp-id --start $(date -u -d "-40 days" +%Y-%m-%d) 2>"$T/err" &&
+check '! as b -q --remote-format 1 --remote-drop 2 --identity Bob.pnp-id --start $(date -u -d "-40 days" +%Y-%m-%d) 2>"$T/err" &&
        grep -q "every key.s time would already be over" "$T/err"' \
     "--start so far back that every key's time is over is refused (before any key is made)"
 check 'PNP_TEST_NOW=$(date -u -d "+13 days" +%Y-%m-%d) as b --bundle-info "$DB.key" 2>"$T/err" | grep -q "live: 2" &&
@@ -282,7 +285,7 @@ check '! as b -q --retire-drop "$BA.key" 2>"$T/err" && grep -q "isn.t a private 
 # ---- signatures: a file (detached .pnp-rsig), a message in text (to paste anywhere); identities as text
 RSIG=29942 # the signature block: 150-byte header + SLH-DSA signature
 head -c 70000 /dev/urandom >"$RD/a/doc"
-check 'as a -q --remote-sign doc --identity Alice.pnp-id 2>"$T/err" && grep -q "COMPUTATIONAL SECURITY only" "$T/err" &&
+check 'as a -q --remote-format 1 --remote-sign doc --identity Alice.pnp-id 2>"$T/err" && grep -q "COMPUTATIONAL SECURITY only" "$T/err" &&
        [[ $(head -c 8 "$RD/a/doc.pnp-rsig") == PNPRG001 && $(size_of "$RD/a/doc.pnp-rsig") == $RSIG ]] &&
        [[ $(stat -c %a "$RD/a/doc.pnp-rsig") == 644 ]]' \
     "--remote-sign FILE: a detached signature (PNPRG001, 29942 bytes), with its computational note even under -q"
@@ -301,7 +304,7 @@ cp "$RD/b/doc.pnp-rsig" "$RD/b/bad.pnp-rsig" && cp "$RD/b/doc" "$RD/b/bad"
 printf '\x01' | dd of="$RD/b/bad.pnp-rsig" bs=1 seek=20000 conv=notrunc 2>/dev/null
 check '! as b -q --remote-verify bad.pnp-rsig 2>"$T/err" && grep -q "doesn.t match" "$T/err"' "a changed byte in the signature fails it"
 printf 'Meet at the usual place.\n-----BEGIN PNP SIGNATURE-----\n- a dash line\n  indented  \n\n\n' >"$RD/a/note"
-check 'as a -q --remote-sign note --text --identity Alice.pnp-id 2>/dev/null && T1="$RD/a/note.pnp-rsig.txt" &&
+check 'as a -q --remote-format 1 --remote-sign note --text --identity Alice.pnp-id 2>/dev/null && T1="$RD/a/note.pnp-rsig.txt" &&
        [[ $(head -1 "$T1") == "-----BEGIN PNP SIGNED MESSAGE-----" ]] && grep -qx -- "- -----BEGIN PNP SIGNATURE-----" "$T1" &&
        grep -qx "Signer: Alice" "$T1" && grep -qx "Fingerprint: $(cat "$RD/a/fp")" "$T1" && [[ $(tail -1 "$T1") == "-----END PNP SIGNATURE-----" ]]' \
     "--remote-sign --text: the message as text (lines starting with - escaped), signer and fingerprint lines, base64"
@@ -322,19 +325,19 @@ check 'sed "s/^Signer: Alice/Signer: Bob/" "$RD/b/note.pnp-rsig.txt" >"$RD/b/m3"
 check 'sed "2a -unescaped" "$RD/b/note.pnp-rsig.txt" >"$RD/b/m4" && ! as b -q --remote-verify m4 2>"$T/err" && grep -q "escaped" "$T/err" &&
        head -n -1 "$RD/b/note.pnp-rsig.txt" >"$RD/b/m5" && ! as b -q --remote-verify m5 2>"$T/err" && grep -q "ends early" "$T/err"' \
     "an unescaped dash line, or text cut short, is refused as damaged"
-check 'printf "from a pipe\n" | as a -q --remote-sign - --text --identity Alice.pnp-id >"$T/piped" 2>/dev/null &&
+check 'printf "from a pipe\n" | as a -q --remote-format 1 --remote-sign - --text --identity Alice.pnp-id >"$T/piped" 2>/dev/null &&
        as b -q --remote-verify - <"$T/piped" >"$T/out" && [[ $(cat "$T/out") == "from a pipe" ]]' \
     "--remote-sign - --text reads standard input and writes standard output; --remote-verify - reads a paste"
 check 'sed -n "/^\$/,/^-----END/p" "$RD/b/note.pnp-rsig.txt" | grep -v -- "-----END" | base64 -d >"$RD/b/doc.pnp-rsig" 2>/dev/null &&
        ! as b -q --remote-verify doc.pnp-rsig 2>"$T/err" && grep -q "message.s signature, not a file.s" "$T/err"' \
     "a message's signature block can't pass as a file's signature (the kind is signed)"
-check '! printf "" | as a -q --remote-sign - --text --identity Alice.pnp-id 2>"$T/err" && grep -q "empty" "$T/err" &&
-       ! as a -q --remote-sign note --text --identity Alice.pnp-id.pub 2>"$T/err" && grep -q "needs your private one" "$T/err"' \
+check '! printf "" | as a -q --remote-format 1 --remote-sign - --text --identity Alice.pnp-id 2>"$T/err" && grep -q "empty" "$T/err" &&
+       ! as a -q --remote-format 1 --remote-sign note --text --identity Alice.pnp-id.pub 2>"$T/err" && grep -q "needs your private one" "$T/err"' \
     "--remote-sign refuses an empty message and a public identity"
 check 'as a --export-identity Alice.pnp-id.pub >"$RD/a/alice.txt" 2>/dev/null &&
        [[ $(head -1 "$RD/a/alice.txt") == "-----BEGIN PNP PUBLIC IDENTITY-----" ]] && grep -qx "Name: Alice" "$RD/a/alice.txt" &&
        grep -qx "Fingerprint: $(cat "$RD/a/fp")" "$RD/a/alice.txt" && [[ $(wc -c <"$RD/a/alice.txt") -lt 600 ]] &&
-       [[ $(as a --fingerprint alice.txt) == "identity Alice: $(cat "$RD/a/fp")" ]] &&
+       [[ $(as a --fingerprint alice.txt | head -1) == "identity Alice (v1 fingerprint): $(cat "$RD/a/fp")" ]] &&
        cmp -s "$RD/a/alice.txt" <(as a --export-identity Alice.pnp-id 2>/dev/null)' \
     "--export-identity: a public identity as a few lines of text (the same from the private one); --fingerprint reads it"
 cp "$RD/a/alice.txt" "$RD/c/"
@@ -362,14 +365,14 @@ rtui() { # $1: folder, $2: whose state, $3: keys (printf format); the screen goe
 mkdir -p "$RD/d" "$RD/media" "$RD/bt"
 DS="$RD/dstate"
 rtui "$RD/d" "$DS" 'Rj\rDana\r\r\nqq' # R, Make my identity, name, no passphrase, Enter after, back, quit
-check '[[ $(head -c 8 "$RD/d/Dana.pnp-id") == PNPIS001 && -f "$RD/d/Dana.pnp-id.pub" ]] && grep -q "PNP Remote" "$T/tui.out"' \
-    "interactive: R, Make my identity makes the private and public identity"
+check '[[ $(head -c 8 "$RD/d/Dana.pnp-id") == PNPIS002 && -f "$RD/d/Dana.pnp-id.pub" ]] && grep -q "PNP Remote" "$T/tui.out"' \
+    "interactive: R, Make my identity makes the private and public identity (v2)"
 cp "$RD/b/Bob.pnp-id.pub" "$RD/d/"
-rtui "$RD/d" "$DS" 'Rjj\r\r\ryes\n\nqq' # Trust..., from a file, the first .pnp-id.pub (Bob's), type yes
+rtui "$RD/d" "$DS" 'Rjj\r\r\r\ryes\n\nqq' # Trust..., from a file, compare by eye, the first .pnp-id.pub (Bob's), type yes
 check '[[ -f "$DS/pnp/identities/$(tr -d " " <"$RD/b/fp").pnp-id.pub" ]] && grep -q "Fingerprint: $(cat "$RD/b/fp")" "$T/tui.out"' \
     "interactive: Trust shows the fingerprint and trusts the identity after yes"
 cp "$RD/d/Dana.pnp-id.pub" "$RD/b/" && echo yes | as b -q --trust Dana.pnp-id.pub 2>/dev/null
-as b -q --remote-keygen 1 --identity Bob.pnp-id --for Dana.pnp-id.pub 2>/dev/null
+as b -q --remote-format 1 --remote-keygen 1 --identity Bob.pnp-id --for Dana.pnp-id.pub 2>/dev/null
 BD=$(ls "$RD/b"/Bob-for-Dana-*.pnp-bundle)
 cp "$BD" "$RD/d/" && echo "sent from the interactive mode" >"$RD/d/note.txt"
 rtui "$RD/d" "$DS" 'GR\r\r\r\r\rqq' # note.txt, R, Send, the bundle, the identity, automatic size, Enter on the warning
@@ -434,8 +437,8 @@ rtui_paste "$RD/bt" "$RD/b/state" 'Rjjjjjj\r' "$RD/changed.txt" '\033\r\nqq'
 check 'grep -q "doesn.t match the message" "$T/tui.out" && ! grep -q "good signature" "$T/tui.out"' \
     "interactive: a changed pasted message fails the check"
 mkdir -p "$RD/e"
-rtui_paste "$RD/e" "$RD/e/state" 'Rjj\rj\r' "$RD/d/Dana.pnp-id.txt" '\033\ryes\n\nqq' # Trust, Paste, Esc, Check it, yes
-check '[[ -f "$RD/e/state/pnp/identities/$(as d --fingerprint Dana.pnp-id.pub | sed "s/.*: //; s/ //g").pnp-id.pub" ]]' \
+rtui_paste "$RD/e" "$RD/e/state" 'Rjj\rj\r\r' "$RD/d/Dana.pnp-id.txt" '\033\ryes\n\nqq' # Trust, Paste, by eye, Esc, Check it, yes
+check '[[ -f "$RD/e/state/pnp/identities/$(as d --fingerprint Dana.pnp-id.pub | head -1 | sed "s/.*: //; s/ //g").pnp-id.pub" ]]' \
     "interactive: Trust someone's identity, Paste, takes the identity's text and trusts it after yes"
 mkdir -p "$RD/s" && cp "$RD/d/Dana.pnp-id" "$RD/s/" && echo "signed in the interactive mode" >"$RD/s/zz.txt"
 rtui "$RD/s" "$DS" 'GRjjjj\r\r\nq' # zz.txt, R, Sign zz.txt, the identity, Enter after
@@ -445,7 +448,7 @@ rtui "$RD/bt" "$RD/b/state" 'G\r\nq' # the last entry, zz.txt.pnp-rsig
 check 'grep -q "good signature on zz.txt from Dana" "$T/tui.out"' "interactive: Enter on a .pnp-rsig checks it"
 
 # interactive: several files selected with Space go in one package
-as b -q --remote-keygen 1 --identity Bob.pnp-id --for Dana.pnp-id.pub 2>/dev/null
+as b -q --remote-format 1 --remote-keygen 1 --identity Bob.pnp-id --for Dana.pnp-id.pub 2>/dev/null
 mkdir -p "$RD/m" && cp "$(ls -t "$RD/b"/Bob-for-Dana-*.pnp-bundle | head -1)" "$RD/d/Dana.pnp-id" "$RD/m/"
 echo first >"$RD/m/f1" && echo second >"$RD/m/f2"
 rtui "$RD/m" "$DS" 'G k R\r\r\r\rj\r\nq' # f2 selected, up, f1 selected, R, Send, bundle, identity, size, continue
@@ -459,13 +462,13 @@ mkdir -p "$RD/dd" "$RD/src" && cp "$RD/d/Dana.pnp-id" "$RD/dd/"
 # (Backspace as Ctrl-H: keys typed ahead pass the kernel's line editing first, where DEL is the erase character)
 rtui "$RD/dd" "$DS" 'Rjjjjjjjj\r\r\010\0101\r\r\r\r\r\nqq' # R, Make a drop bundle, identity, 1 key, defaults, no lock
 DD=$(ls "$RD/dd"/Dana-drop-*.pnp-drop 2>/dev/null)
-check '[[ -n "$DD" && $(head -c 8 "$DD") == PNPRD001 && $(head -c 8 "$DD.key") == PNPRK001 ]] && grep -q "Make a drop bundle" "$T/tui.out" &&
+check '[[ -n "$DD" && $(head -c 8 "$DD") == PNPRD002 && $(head -c 8 "$DD.key") == PNPRK002 ]] && grep -q "Make a drop bundle" "$T/tui.out" &&
        as d --bundle-info "$DD" | grep -q "keys: 1, 7 days each"' \
     "interactive: R, Make a drop bundle makes the public and private drop bundle"
 cp "$RD/d/Dana.pnp-id.pub" "$DD" "$RD/src/" && echo yes | XDG_STATE_HOME="$RD/srcstate" "$PNP" -q --trust "$RD/src/Dana.pnp-id.pub" 2>/dev/null
 echo "an interactive tip" >"$RD/src/tip.txt"
 rtui "$RD/src" "$RD/srcstate" 'GR\r\r\r\r\rj\r\nqq' # tip.txt, R, Send, the drop bundle, new identity kept, no reply, size, continue
-check '[[ $(head -c 8 "$RD/src/tip.txt.pnp") == PNPRA001 && -f "$RD/src/tip.txt.pnp.sender.pnp-id" ]]' \
+check '[[ $(head -c 8 "$RD/src/tip.txt.pnp") == PNPRE002 && -f "$RD/src/tip.txt.pnp.sender.pnp-id" ]]' \
     "interactive: Send with a drop bundle, as a new identity kept beside the package"
 cp "$RD/src/tip.txt.pnp" "$RD/dd/"
 rtui "$RD/dd" "$DS" 'G\rj\r\nq' # tip.txt.pnp, Enter, continue on the warning

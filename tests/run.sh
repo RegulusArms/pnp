@@ -827,8 +827,10 @@ cd "$R"
 cd "$T" && source "$R/tests/group.sh"
 cd "$R"
 
-# --- PNP Remote: identities, trust, bundles, remote packages (tests/remote.sh)
+# --- PNP Remote: identities, trust, bundles, remote packages (tests/remote.sh: v1; tests/remote2.sh: v2)
 source "$R/tests/remote.sh"
+cd "$R"
+source "$R/tests/remote2.sh"
 cd "$R"
 
 # --- the fuzz harnesses (tests/fuzz/), run once on their seeds: they build and pass here (make fuzz-run fuzzes)
@@ -853,6 +855,15 @@ for opt in -O1 -O2 -O3 -Os; do
     check 'awk "/^[0-9a-f]+ <(parity64)>:/{f=1;n++;next} /^[0-9a-f]+ </{f=0} f && /\tj[a-z]+ /{j++}
                END{exit !(n >= 1 && j == 0)}" "$T/uss.s"' \
         "constant time: the signature hash's parities have no conditional jumps ($opt)"
+done
+
+# Remote v2's curve code (src/c25519.c): the swaps of the X25519 ladder and of Ed25519's scalar multiplication, and the
+# conditional subtraction that reduces scalars mod L, run on secret bits: no conditional jumps either
+for opt in -O1 -O2 -O3 -Os; do
+    ${CC:-cc} -std=c11 $opt -Isrc -c src/c25519.c -o "$T/c25519.o" && objdump -d --no-show-raw-insn "$T/c25519.o" >"$T/c25519.s"
+    check 'awk "/^[0-9a-f]+ <(fe_cswap|sc_condsub)>:/{f=1;n++;next} /^[0-9a-f]+ </{f=0} f && /\tj[a-z]+ /{j++}
+               END{exit !(n >= 2 && j == 0)}" "$T/c25519.s"' \
+        "constant time: the curve code's swaps and scalar reduction have no conditional jumps ($opt)"
 done
 
 # --- hardening (Makefile): what the compiler offers is in the binary

@@ -36,8 +36,8 @@ Description: experimental crypto suites for P = NP and for degrading security
  .
  For people who cannot meet, PNP Remote is a separate, explicitly weaker,
  computationally secure suite (never part of the P = NP claim): identities,
- single-use key bundles combining Classic McEliece, FrodoKEM and ML-KEM, and
- packages signed with SLH-DSA.
+ single-use key bundles combining Classic McEliece, FrodoKEM, ML-KEM and
+ X25519, and packages signed with both SLH-DSA and Ed25519.
  .
  Experimental alpha software, not yet independently audited.
  .

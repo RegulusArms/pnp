@@ -138,13 +138,21 @@ with `--pad`.
 ### 8. PNP Remote (docs/remote.md): computational only
 
 PNP Remote is outside the information-theoretic promise altogether. Its packages can be kept by anyone who sees
-them and decrypted whenever all three key encapsulations (Classic McEliece, FrodoKEM, ML-KEM) or the combiner fall:
-harvest now, decrypt later. On top of that it assumes:
+them and decrypted whenever all their key encapsulations (Classic McEliece, FrodoKEM, ML-KEM, and in v2 X25519) or
+the combiner fall: harvest now, decrypt later. A quantum computer removes X25519 and Ed25519 from v2, leaving it as
+strong as v1. On top of that it assumes:
 
 - **Fingerprints compared out of band:** trusting a `.pub` file without comparing its fingerprint lets whoever
   swapped it read and forge everything. pnp never trusts on its own.
 - **SHAKE256 and SHA3-512 behave like good hashes:** signatures (SLH-DSA), the combiner and the fingerprints all
-  rest on them.
+  rest on them. In v2 a signature also needs Ed25519 (with SHA-512) broken to be forged, by a classical attacker.
+- **Fingerprints checked against a source the attacker doesn't control:** for a drop bundle, the page a source
+  downloads from can replace the identity and the bundle together. `--expect` makes the comparison exact and the
+  same-name warning catches the obvious impersonation, but neither helps if every place the fingerprint appears is
+  the attacker's. A drop notice shows which bundle the owner calls current as of its date; it can't prove it is the
+  latest notice.
+- **Upgrade statements carry v1 trust as it is:** a v2 identity trusted through an upgrade statement is exactly as
+  trustworthy as the v1 key that signed it (whoever holds that key can make one).
 - **Single use is kept:** the sender's record (`~/.local/state/pnp/remote/`) and the recipient's slot destruction.
   A private bundle copied (or backed up) before a slot is destroyed keeps that key alive in the copy, and overwriting
   in place isn't guaranteed on flash or copy-on-write filesystems.
@@ -154,7 +162,8 @@ harvest now, decrypt later. On top of that it assumes:
   whoever takes the private drop bundle before a key is destroyed reads everything sent with it (no forward
   secrecy within a key's lifetime). Destruction happens at a pnp run on the computer that made the drop bundle
   (it keeps a list), so a copy elsewhere keeps its keys. The sender's anonymity covers the package: no name or key
-  in the clear, the signature encrypted. How the package travels, and what the files themselves give away, are
+  in the clear, the signature encrypted (in v2 every package, paired ones too, seals its sender, and paired and drop
+  packages look alike). How the package travels, and what the files themselves give away, are
   outside pnp. A retired drop bundle stays validly signed: senders learn of the retirement only from the owner.
 
 ## Where each defence lives

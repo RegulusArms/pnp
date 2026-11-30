@@ -1,17 +1,24 @@
-/* Unit tests of PNP Remote's primitives (todo/pubkey.md): SHA-3/SHAKE, SLH-DSA, FrodoKEM, ML-KEM and Classic McEliece. Expected values come
- * from implementations independent of pnp's C code (tests/pq_vectors.py writes tests/pq_vectors.h: hashlib,
- * OpenSSL 3.5; tests/oqs_vectors.c writes tests/oqs_vectors.h: liboqs) and from FIPS 202's published examples. Prints PASS/FAIL lines; exits with the number of failures. */
+/* Unit tests of PNP Remote's primitives: SHA-3/SHAKE, SLH-DSA, FrodoKEM, ML-KEM and Classic McEliece; and Remote
+ * v2's SHA-512, X25519, Ed25519 and fingerprint words. Expected values come from implementations independent of pnp's
+ * C code (tests/pq_vectors.py writes tests/pq_vectors.h: hashlib, OpenSSL 3.5; tests/oqs_vectors.c writes
+ * tests/oqs_vectors.h: liboqs; tests/c25519_vectors.py writes tests/c25519_vectors.h: hashlib, cryptography) and
+ * from FIPS 202's, RFC 7748's and RFC 8032's published examples. Prints PASS/FAIL lines; exits with the number of
+ * failures. */
 #define _GNU_SOURCE
 #include "keccak.h"
+#include "c25519.h"
 #include "frodo.h"
 #include "mceliece.h"
 #include "mlkem.h"
+#include "sha512.h"
 #include "slhdsa.h"
+#include "words.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "c25519_vectors.h"
 #include "oqs_vectors.h"
 #include "pq_vectors.h"
 
@@ -323,8 +330,188 @@ static void test_mceliece(void)
     free(ernd);
 }
 
+
+/* ---- Remote v2: SHA-512, X25519, Ed25519, fingerprint words */
+
+static void test_sha512(void)
+{
+    static uint8_t m[1000];
+    uint8_t out[64];
+    int ok = 1;
+    msg(m, sizeof m);
+    for (size_t i = 0; i < sizeof sha512_vectors / sizeof sha512_vectors[0]; i++) {
+        pnp_sha512(out, m, sha512_vectors[i].len);
+        ok &= same_hex(out, 64, sha512_vectors[i].hex);
+    }
+    struct pnp_sha512 s; /* in pieces of every size up to 200, the same */
+    for (size_t step = 1; step <= 200 && ok; step += 13) {
+        pnp_sha512_init(&s);
+        for (size_t at = 0; at < 1000; at += step)
+            pnp_sha512_update(&s, m + at, 1000 - at < step ? 1000 - at : step);
+        pnp_sha512_final(&s, out);
+        ok &= same_hex(out, 64, sha512_vectors[sizeof sha512_vectors / sizeof sha512_vectors[0] - 1].hex);
+    }
+    pnp_sha512(out, "abc", 3); /* FIPS 180-4's example (NIST's SHA_All examples) */
+    ok &= same_hex(out, 64, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd"
+                            "454d4423643ce80e2a9ac94fa54ca49f");
+    check(ok, "SHA-512 matches hashlib and FIPS 180-4's example, whole and in pieces");
+}
+
+static void test_x25519(void)
+{
+    uint8_t k[32], u[32], out[32], pk[32];
+    int ok = 1;
+    /* RFC 7748 section 5.2 */
+    from_hex(k, 32, "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
+    from_hex(u, 32, "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
+    ok &= pnp_x25519(out, k, u) == 0 && same_hex(out, 32, "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552");
+    from_hex(k, 32, "4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d");
+    from_hex(u, 32, "e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493");
+    ok &= pnp_x25519(out, k, u) == 0 && same_hex(out, 32, "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac"
+                                                         "7957");
+    check(ok, "X25519 matches RFC 7748 section 5.2's two vectors");
+    uint8_t a[32] = {9}, b[32] = {9}, t[32];
+    for (int i = 0; i < 1000; i++) { /* RFC 7748's iterated test: k, u = X25519(k, u), k */
+        pnp_x25519(t, a, b);
+        memcpy(b, a, 32);
+        memcpy(a, t, 32);
+    }
+    check(same_hex(a, 32, "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51"),
+          "X25519 matches RFC 7748's 1,000-iteration test");
+    /* RFC 7748 section 6.1: Alice's and Bob's keys and their shared secret */
+    from_hex(k, 32, "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+    pnp_x25519_base(pk, k);
+    ok = same_hex(pk, 32, "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+    from_hex(u, 32, "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+    ok &= pnp_x25519(out, k, u) == 0 && same_hex(out, 32, "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+    for (size_t i = 0; i < sizeof x25519_vectors / sizeof x25519_vectors[0]; i++) {
+        const struct x25519v *v = &x25519_vectors[i];
+        from_hex(k, 32, v->sk), from_hex(u, 32, v->peer);
+        pnp_x25519_base(pk, k);
+        ok &= same_hex(pk, 32, v->pk) && pnp_x25519(out, k, u) == 0 && same_hex(out, 32, v->shared);
+    }
+    check(ok, "X25519 public keys and shared secrets match RFC 7748 section 6.1 and the cryptography package");
+    /* low order (on the curve or its twist): every shared secret zero, refused (RFC 7748 6.1's check) */
+    static const char *const low[] = {
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    };
+    ok = 1;
+    for (size_t i = 0; i < sizeof low / sizeof *low; i++) {
+        from_hex(u, 32, low[i]);
+        ok &= pnp_x25519_low_order(u) && pnp_x25519(out, k, u) < 0;
+    }
+    from_hex(u, 32, x25519_vectors[0].peer);
+    ok &= !pnp_x25519_low_order(u);
+    check(ok, "X25519 refuses the low-order points (an all-zero shared secret), and only those");
+}
+
+static void test_ed25519(void)
+{
+    uint8_t seed[32], pk[32], sig[64], want[64], m[1000];
+    int ok = 1;
+    msg(m, sizeof m);
+    /* RFC 8032 section 7.1, tests 1 and 2 */
+    from_hex(seed, 32, "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+    pnp_ed25519_pub(pk, seed);
+    ok &= same_hex(pk, 32, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+    pnp_ed25519_sign(sig, (const uint8_t *)"", 0, seed);
+    ok &= same_hex(sig, 64, "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46b"
+                            "d25bf5f0595bbe24655141438e7a100b");
+    ok &= pnp_ed25519_verify(sig, (const uint8_t *)"", 0, pk);
+    from_hex(seed, 32, "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+    pnp_ed25519_pub(pk, seed);
+    ok &= same_hex(pk, 32, "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
+    pnp_ed25519_sign(sig, (const uint8_t *)"\x72", 1, seed);
+    ok &= same_hex(sig, 64, "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c"
+                            "387b2eaeb4302aeeb00d291612bb0c00");
+    check(ok, "Ed25519 matches RFC 8032 section 7.1's tests 1 and 2");
+    int sig_ok = 1, rej = 1;
+    for (size_t i = 0; i < sizeof ed25519_vectors / sizeof ed25519_vectors[0]; i++) {
+        const struct edv *v = &ed25519_vectors[i];
+        from_hex(seed, 32, v->seed);
+        pnp_ed25519_pub(pk, seed);
+        sig_ok &= same_hex(pk, 32, v->pk);
+        pnp_ed25519_sign(sig, m, v->mlen, seed);
+        sig_ok &= same_hex(sig, 64, v->sig) && pnp_ed25519_verify(sig, m, v->mlen, pk);
+        sig[5] ^= 1; /* a changed R, S, message or key: refused */
+        rej &= !pnp_ed25519_verify(sig, m, v->mlen, pk);
+        sig[5] ^= 1, sig[40] ^= 1;
+        rej &= !pnp_ed25519_verify(sig, m, v->mlen, pk);
+        sig[40] ^= 1;
+        if (v->mlen) {
+            m[0] ^= 1;
+            rej &= !pnp_ed25519_verify(sig, m, v->mlen, pk);
+            m[0] ^= 1;
+        }
+        pk[3] ^= 1;
+        rej &= !pnp_ed25519_verify(sig, m, v->mlen, pk);
+        pk[3] ^= 1;
+        from_hex(want, 64, v->sig_s_plus_l); /* the same signature with S + L: valid in the equation, refused */
+        rej &= !pnp_ed25519_verify(want, m, v->mlen, pk);
+    }
+    check(sig_ok, "Ed25519 keys and signatures match the cryptography package's, and verify");
+    check(rej, "Ed25519 refuses a changed R, S, message or key, and S not below L (malleability)");
+    /* strictness: A = the identity, R = the identity, S = 0 satisfies [S]B = R + [k]A for every message; it must
+     * be refused for A's small order, and with A written non-canonically (y = p + 1) for its encoding. Other small-
+     * order encodings of A too. */
+    uint8_t id_sig[64] = {1}, a[32];
+    static const char *const small[] = {
+        "0100000000000000000000000000000000000000000000000000000000000000", /* the identity */
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", /* y = -1, order 2 */
+        "0000000000000000000000000000000000000000000000000000000000000000", /* y = 0, order 4 */
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a", /* order 8 */
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", /* order 8 */
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", /* the identity, y = p + 1 */
+    };
+    ok = 1;
+    for (size_t i = 0; i < sizeof small / sizeof *small; i++) {
+        from_hex(a, 32, small[i]);
+        ok &= !pnp_ed25519_verify(id_sig, m, 10, a);
+    }
+    check(ok, "Ed25519 refuses a public key of small order, or written non-canonically (strict verification)");
+}
+
+static void test_words(void)
+{
+    uint8_t fp[32], back[32];
+    char w[RS_WORDS_MAX], err[256], shout[RS_WORDS_MAX + 64];
+    int ok = 1;
+    for (size_t i = 0; i < sizeof words_vectors / sizeof words_vectors[0]; i++) {
+        from_hex(fp, 32, words_vectors[i].fp);
+        rs_fp_words(fp, w);
+        ok &= !strcmp(w, words_vectors[i].words);
+        ok &= rs_fp_parse(w, back, err, sizeof err) == 0 && !memcmp(back, fp, 32);
+        ok &= rs_fp_parse(words_vectors[i].fp, back, err, sizeof err) == 0 && !memcmp(back, fp, 32);
+        size_t j = 0; /* capitals and line breaks are fine */
+        for (const char *p = w; *p; p++, j++)
+            shout[j] = *p == ' ' ? (j % 3 ? '\n' : ' ') : (char)(*p >= 'a' && *p <= 'z' ? *p - 32 : *p);
+        shout[j] = 0;
+        ok &= rs_fp_parse(shout, back, err, sizeof err) == 0 && !memcmp(back, fp, 32);
+    }
+    check(ok, "fingerprint words match their definition (base 7776, big-endian), and read back in hex or words");
+    ok = rs_fp_parse("abacus", back, err, sizeof err) < 0; /* too few, too many, a word not in the list, too large */
+    ok &= rs_fp_parse("abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus "
+                      "abacus abacus abacus abacus abacus abacus abacus abacus", back, err, sizeof err) < 0;
+    ok &= rs_fp_parse("abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus "
+                      "abacus abacus abacus abacus abacus abacus zebraa", back, err, sizeof err) < 0;
+    ok &= rs_fp_parse("zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom "
+                      "zoom zoom", back, err, sizeof err) < 0;
+    ok &= rs_fp_parse("00ff", back, err, sizeof err) < 0;
+    check(ok, "fingerprint words: too few, too many, unknown or too large refused");
+}
+
 int main(void)
 {
+    test_sha512();
+    test_x25519();
+    test_ed25519();
+    test_words();
     test_mceliece();
     test_mlkem();
     test_frodo();

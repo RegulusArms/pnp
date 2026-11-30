@@ -489,30 +489,61 @@ flashing screen whose default choice is
 .BR "No, go back" .
 An adversary may keep a remote package indefinitely and decrypt it in the future.
 .PP
-Each key is three key encapsulations combined (Classic McEliece 8192128, FrodoKEM\-1344\-SHAKE and ML\-KEM\-1024: two
-independent kinds of hard problem, so one mathematical breakthrough is not enough); each key opens one package and
-is destroyed afterwards. Every package is signed with SLH\-DSA\-SHAKE\-256s, a hash\-based signature.
+Remote v2 (the default) combines four key encapsulations in each key: Classic McEliece 8192128,
+FrodoKEM\-1344\-SHAKE, ML\-KEM\-1024 and X25519 (codes, two kinds of lattice, and an elliptic curve: one mathematical
+breakthrough, or one flaw shared by the three post\-quantum implementations, is not enough); each key opens one
+package and is destroyed afterwards. Every signature is made twice, with SLH\-DSA\-SHAKE\-256s (hash\-based) and with
+Ed25519, and both must verify. The sender's identity and signature travel encrypted inside every package (the sealed
+signature header), so an observer can't tell from a package who sent it, or whether it was sent with a bundle made
+for one person or with a drop bundle: both have the same layout and size. X25519 and Ed25519 fall to a quantum
+computer; they hedge the post\-quantum schemes against a classical attack, not against that.
 Packages hide the file's size like format 003 (a power of two, at least 1 MiB, or
 .BR \-\-size ).
+.PP
+Remote v1 (three key encapsulations, SLH\-DSA alone, the sender's signature in the clear on a paired package) stays
+readable, and
+.B \-\-remote\-format 1
+still makes v1 identities, bundles and signatures, for comparison. A package's version follows its bundle's.
+Every fingerprint is shown twice: as 16 groups of 4 hex digits and as 20 words from the EFF large word list, the
+same 256 bits (docs/remote-format.md).
 .TP
 .BI \-\-remote\-identity " NAME"
 Makes
 .IR NAME .pnp\-id
 (your private identity, mode 600) and
 .IR NAME .pnp\-id.pub
-(give it to your correspondents), and prints the identity's fingerprint: 16 groups of 4 hex digits.
+(give it to your correspondents), and prints the identity's fingerprint: 16 groups of 4 hex digits, then the same
+in 20 words.
 With
 .BR \-\-protect ,
 the private identity is locked with a passphrase (computationally secure).
 .TP
-.BI \-\-trust " FILE.pnp\-id.pub"
-Shows the identity's fingerprint and trusts it only if you type
+.BI \-\-trust " FILE.pnp\-id.pub " \fR[\fB\-\-expect " FINGERPRINT" \fR]...
+Shows the identity's fingerprint (hex and words) and trusts it only if you type
 .BR yes .
-Compare the fingerprint with its owner over another channel first: in person, by phone, or carry the .pub file on
-a pad from a meeting. Nothing is ever trusted automatically.
+Compare the fingerprint with its owner over another channel first: in person, by phone, a printed card, or carry
+the .pub file on a pad from a meeting. With
+.BR \-\-expect ,
+the fingerprint from that other source (64 hex digits, or the 20 words; up to 8, from several sources) is compared
+exactly, and any difference refuses before the question. An identity named like one you already trust but with
+another key gets a loud warning. Given an upgrade statement
+.RI ( NAME .pnp\-id\-upgrade),
+the v2 identity in it is trusted without a new check only if the v1 identity that signed it is trusted already;
+otherwise it is checked like any new identity. Nothing else is ever trusted automatically.
 .TP
-.BI \-\-fingerprint " FILE"
-An identity's (or a bundle owner's) fingerprint.
+.BI \-\-fingerprint " FILE " \fR[\fB\-\-card\fR]
+An identity's (or a bundle owner's) fingerprint, with its version, in hex and words.
+.B \-\-card
+prints the block an owner publishes (under a column, on a profile): the name, the hex in two lines and the words
+four to a line.
+.TP
+.BI \-\-upgrade\-identity " MY.pnp\-id"
+Makes a v1 identity v2: the same name and SLH\-DSA key, a new Ed25519 key. The v1 files are kept as
+.I .v1
+beside it, never deleted.
+.IR MY .pnp\-id\-upgrade
+(30,178 bytes), signed by both keys, lets everyone who trusts the v1 identity trust the v2 one without a new
+fingerprint check. A locked identity stays locked (asked for a passphrase again).
 .TP
 .BI \-\-remote\-keygen " N " \-\-identity " MY.pnp\-id " \-\-for " THEIR.pnp\-id.pub"
 Makes a key bundle of
@@ -522,21 +553,29 @@ keys (1\-1000, about 1.4 MB and a second or two each) for one correspondent, who
 (send it to them; it is signed by you) and the same name with
 .I .key
 (keep it: it opens what they send). One bundle per correspondent: two senders sharing one would pick the same
-keys. It expires after a year, or after
+keys. A v2 bundle is made for a v2 identity and signed by one (\fB\-\-remote\-format 1\fR for a v1 bundle).
+It expires after a year, or after
 .BI \-\-expires " DAYS"
 (1\-36500), or never with
 .BR \-\-indefinite .
 .B \-\-protect
 locks the private bundle with a passphrase.
 .TP
-.BI \-\-to " BUNDLE " \-\-identity " MY.pnp\-id " \fR[\fB\-\-size " N" \fR] " FILE" \fR...
+.BI \-\-to " BUNDLE " \-\-identity " MY.pnp\-id " \fR[\fB\-\-size " N" \fR] [\fB\-\-reply " N" \fR] " FILE" \fR...
 Encrypts
 .I FILE
 to
 .IR FILE .pnp
 with the next unused key of a bundle made for you by someone you trust, and signs it. The key is recorded as used
 before anything is written, and never used again. A bundle made for someone else, expired, damaged or used up is
-refused. Several files (up to 1000, names all different) go into one package,
+refused. A v2 bundle needs a v2 identity, and
+.BI \-\-reply " N"
+puts a bundle of
+.I N
+keys for the bundle's owner inside the package so they can answer (v2 only for these bundles; you keep its
+private half,
+.IR FILE .pnp.reply.pnp\-bundle.key ).
+Several files (up to 1000, names all different) go into one package,
 .IR FIRST + N .pnp
 (or
 .BR \-o ),
@@ -547,11 +586,15 @@ moved aside to
 .IR FOLDER .old\-1).
 .TP
 .BI "\-d " FILE.pnp
-For a remote package: checks the sender's signature first (the identity the bundle was made for), then decrypts
-with the private bundle (given with
+For a remote package, with the private bundle (given with
 .BR \-k ,
-or found beside the package or in the current folder) and checks the integrity tag; only then is the output
-written, and the key's slot in the private bundle is overwritten with zeros in place. In-place overwriting is
+or found beside the package or in the current folder). v2: opens the sealed header and refuses a package whose
+sender isn't the identity the bundle was made for before reading the rest; then checks the integrity tag and both
+signatures over the encrypted container, decrypting nothing; then decrypts, and puts the output in place only if
+the bytes read the second time are the ones checked. v1: checks the sender's signature, then decrypts and checks
+the tag. Only then is the output written, and the key's slot in the private bundle is overwritten with zeros in
+place. A reply bundle that came with the package is written as
+.IR FILE .reply.pnp\-bundle. In-place overwriting is
 reliable on spinning disks, not guaranteed on flash or copy\-on\-write filesystems.
 .B \-\-verify
 checks without writing and keeps the key.
@@ -564,7 +607,7 @@ Signs
 .I FILE
 with your identity (a few seconds): a detached signature,
 .IR FILE .pnp\-rsig
-(29,942 bytes). With
+(30,038 bytes for v2: Ed25519 and SLH\-DSA; 29,942 for v1). With
 .BR \-\-text ,
 .I FILE
 is a message (at most 1 MiB of text;
@@ -619,7 +662,12 @@ days (default 7, 0\-365) after its days end, at the first pnp run after that.
 locks the private drop bundle.
 .TP
 .BI \-\-to " DROP.pnp\-drop " \fR[\fB\-\-identity " MY.pnp\-id" \fR| \fB\-\-forget\-identity\fR] [\fB\-\-reply " N" \fR] " FILE" \fR...
-Sends with a drop bundle (its owner must be trusted), using the key for today. Without
+Sends with a drop bundle (its owner must be trusted), using the key for today. Its drop notice
+.RI ( DROP .pnp\-drop.notice
+beside it, or
+.BI \-\-notice " FILE" \fR)
+is checked first: a bundle that isn't the one the notice names, or a retired key, is refused, and the notice's date
+is shown. Without
 .BR \-\-identity ,
 the package is signed by a new identity made for it, kept as
 .IR FILE .pnp.sender.pnp\-id
@@ -640,7 +688,25 @@ The drop key isn't destroyed.
 .BI \-\-retire\-drop " NAME.pnp\-drop.key " \fR[\fB\-\-keys " N" \fR| \fIN\fB\-\fIM\fR]
 Destroys drop keys now (every live key unless
 .BR \-\-keys ).
-Packages sent with them can no longer be read.
+Packages sent with them can no longer be read. Make a new drop notice afterwards.
+.TP
+.BI \-\-drop\-notice " DROP.pnp\-drop " \fR[\fIDROP.pnp\-drop.key\fR] " " \-\-identity " MY.pnp\-id"
+Writes
+.IR DROP .pnp\-drop.notice
+(or
+.BR \-o ):
+a signed message naming your fingerprint, the drop bundle (its ID and SHA3\-256), its keys and the keys retired
+early (read from the private drop bundle beside it). Publish it beside the drop bundle; make a new one whenever you
+retire keys or replace the bundle.
+.TP
+.BI \-\-remote\-format " 1" \fR|\fB2
+The version that
+.BR \-\-remote\-identity ,
+.BR \-\-remote\-keygen ,
+.B \-\-remote\-drop
+and
+.B \-\-remote\-sign
+write: 2 (the default), or 1 for comparison.
 .PP
 In the interactive mode,
 .B R
@@ -651,7 +717,10 @@ message, share your identity as text. A signed message or shared identity can be
 clipboard (c, OSC 52, where the terminal allows it), saved (w) or shown on the plain screen to select (p). Enter on
 a remote package decrypts it after the warning screen; Enter on a signature or signed message checks it; Enter on
 an identity or bundle shows its fingerprint or details. The remote screen also makes drop bundles and retires drop
-keys, and sending with a drop bundle asks whom to sign as and whether to include a reply bundle.
+keys, upgrades an identity to v2, makes a drop notice, and switches what it makes between v2 and v1; trusting an
+identity can take the fingerprint from a second source to compare exactly; sending with a drop bundle asks whom to
+sign as, and with a drop bundle or a v2 bundle whether to include a reply bundle. Enter on an upgrade statement
+trusts its v2 identity.
 .SH FILES
 .TP
 .I /dev/hwrng

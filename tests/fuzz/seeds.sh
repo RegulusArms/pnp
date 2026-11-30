@@ -101,11 +101,26 @@ head -c 64 "$W/p/courier.1" >"$OUT/courier/empty"
 
 # remote: the first byte picks the reader (0 identity, 1 bundle, 2 private bundle, 3 package, 4 signature block,
 # 5 signed message as text, 6 identity as text, 7 a multi-file package's list of files, 8 a drop package's sender
-# block), the rest is the file.
+# block, 9 an upgrade statement, 10 a fingerprint typed or pasted), the rest is the file. v2 (the default) and v1.
 # Real identities (plain and locked); bundle, private bundle and package headers made by hand (the real files are a
 # megabyte or more, past fuzz-run's -max_len)
 mkdir -p "$W/r" && (cd "$W/r" && XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-identity Seed >/dev/null &&
-    XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-identity Locked "${P8[@]}" >/dev/null)
+    XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-identity Locked "${P8[@]}" >/dev/null &&
+    XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-format 1 --remote-identity Old >/dev/null &&
+    cp Old.pnp-id Old1.pnp-id && cp Old.pnp-id.pub Old1.pnp-id.pub &&
+    XDG_STATE_HOME="$W/r/st" "$PNP" -q --upgrade-identity Old.pnp-id >/dev/null 2>&1)
+{ printf '\x09'; cat "$W/r/Old.pnp-id-upgrade"; } >"$OUT/remote/upgrade"
+{ printf '\x0a'; sed -n 2p <(cd "$W/r" && XDG_STATE_HOME="$W/r/st" "$PNP" --fingerprint Seed.pnp-id.pub) | sed "s/^in words: //"; } \
+    >"$OUT/remote/fp-words"
+{ printf '\x0a'; head -1 <(cd "$W/r" && XDG_STATE_HOME="$W/r/st" "$PNP" --fingerprint Seed.pnp-id.pub) | sed "s/.*: //"; } \
+    >"$OUT/remote/fp-hex"
+{ printf '\x01PNPRB002'; head -c 248 /dev/zero; } >"$OUT/remote/bundle2-header"
+{ printf '\x02PNPRS002'; head -c 16 /dev/urandom; printf '\x01\x00\x00\x00'; head -c 36 /dev/zero; printf '\x00'; } \
+    >"$OUT/remote/bkey2-header"
+{ printf '\x03PNPRE002'; head -c 4000 /dev/zero; } >"$OUT/remote/package2-start"
+for f in Old1.pnp-id Old1.pnp-id.pub; do
+    { printf '\x00'; cat "$W/r/$f"; } >"$OUT/remote/id-$f"
+done
 for f in Seed.pnp-id Seed.pnp-id.pub Locked.pnp-id; do
     { printf '\x00'; cat "$W/r/$f"; } >"$OUT/remote/id-$f"
 done
@@ -123,7 +138,11 @@ done
 { printf '\x08'; tail -c 64 "$W/r/Seed.pnp-id.pub"; printf '\x09anonymous'; head -c 55 /dev/zero;
   head -c 8 /dev/zero; } >"$OUT/remote/sender-block"
 (cd "$W/r" && printf 'a seed message\n-dash\n' >msg && XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-sign msg --text \
-    --identity Seed.pnp-id 2>/dev/null && XDG_STATE_HOME="$W/r/st" "$PNP" -q --export-identity Seed.pnp-id.pub >id.txt)
+    --identity Seed.pnp-id 2>/dev/null && XDG_STATE_HOME="$W/r/st" "$PNP" -q --export-identity Seed.pnp-id.pub >id.txt &&
+    XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-sign msg --text --identity Old1.pnp-id -o msg1.txt 2>/dev/null &&
+    XDG_STATE_HOME="$W/r/st" "$PNP" -q --export-identity Old1.pnp-id.pub >id1.txt)
+{ printf '\x05'; cat "$W/r/msg1.txt"; } >"$OUT/remote/signed-message-v1"
+{ printf '\x06'; cat "$W/r/id1.txt"; } >"$OUT/remote/id-text-v1"
 { printf '\x04'; sed -n "/^\$/,/^-----END/p" "$W/r/msg.pnp-rsig.txt" | grep -v -- "-----END" | base64 -d; } >"$OUT/remote/rsig"
 { printf '\x05'; cat "$W/r/msg.pnp-rsig.txt"; } >"$OUT/remote/signed-message"
 { printf '\x05'; head -c 4000 "$W/r/msg.pnp-rsig.txt"; } >"$OUT/remote/signed-message-start"

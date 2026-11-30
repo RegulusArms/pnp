@@ -94,6 +94,20 @@ nothing about the pad, unless they learn every source fully, including `getrando
 machine" case. Making the tests branch-free is possible but would make the audit-critical counting harder to read
 for no gain in that model.
 
+### Curve25519 (c25519.c, Remote v2): constant time on secrets
+
+X25519's private keys and Ed25519's seeds, secret scalars and nonces are secret. Field elements are 16 limbs of 16
+bits; addition, subtraction, multiplication and carrying run the same instructions for every value (loops over
+fixed counts, carries as exact floor divisions by 2^16). The X25519 ladder and Ed25519's scalar multiplication
+(256 steps, each an addition and a doubling) swap their operands by mask on the scalar's bit (`fe_cswap`), never by
+branching; reducing to canonical bytes subtracts p twice and keeps each result by mask. Scalars mod L are reduced a
+bit at a time, each step a masked conditional subtraction (`sc_condsub`, written with plain variables so that no
+stack-protector check is compiled into it). `make test` checks that `fe_cswap` and `sc_condsub` compile to no
+conditional jumps at -O1, -O2, -O3 and -Os. Ed25519 verification works on public data only and returns early on a
+bad encoding; that's fine. The bundle reader's low-order check runs X25519 on public keys. Not covered by the
+compiled-code check: the loops' own exit tests (over public counts) and the multiplication instructions, which are
+constant time on the x86-64 and arm64 cores pnp targets.
+
 ### Things that are public
 
 Lengths, share counts, file names, header IDs (compared with `memcmp`: the ID is stored in the clear in both the

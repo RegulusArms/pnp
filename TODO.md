@@ -34,33 +34,30 @@ The first version is in 0.1.0-alpha.9 ([docs/group.md](docs/group.md)). Still to
 ## PNP Remote
 
 PNP Remote, the computational suite for people who can't meet, is in 0.1.1-alpha.0, with signatures, drop bundles and
-packages holding several files since 0.1.1-alpha.2 ([docs/remote.md](docs/remote.md)). Still to come:
+packages holding several files since 0.1.1-alpha.2, and Remote v2 (X25519 and Ed25519 added, the sender sealed
+inside every package, fingerprints in words, `--expect`, upgrade statements, drop notices) since 0.1.1-alpha.11
+([docs/remote.md](docs/remote.md)). Still to come:
 
 - [ ] **An experimental profile:** oversized, non-standard parameters (larger FrodoKEM and Classic McEliece
   instances), clearly labelled as having no validated security estimate.
-- [ ] **PNP Remote v2: hard to trace, hard to fake, hard to break.** X25519 as a fourth key encapsulation beside
-  Classic McEliece, FrodoKEM and ML-KEM, and every signature made with both Ed25519 and SLH-DSA (both must verify).
-  The sender's identity and signature travel encrypted in every package, so an observer can't tell who sent it,
-  and the signature is checked before anything is decrypted. v1 files stay readable.
-- [ ] **Easier checks of a drop bundle (with v2).** A source who downloads a drop bundle has to check one thing,
-  the owner's fingerprint, against somewhere the download page doesn't control. To make that exact and hard to
-  skip:
-  - comparing a fingerprint pasted from a second source exactly (`--expect`), instead of by eye;
-  - the fingerprint also shown as 20 words, easier to print and read aloud;
-  - drop notices: a signed, dated statement from the owner that pnp reads before sending (the current bundle, keys
-    retired early), so an outdated or retired drop bundle is refused instead of relying on senders reading a web
-    page;
-  - a loud warning when a bundle's owner has the name of an identity you trust but a different fingerprint.
+- [ ] **A reference decryptor and composition test vectors for Remote:** a short script, written from
+  docs/remote-format.md alone with independent libraries, that checks a bundle's signature and decrypts a package
+  (v1 and v2), so that anything the format document leaves out shows up; and a small fixed-randomness bundle and
+  package published with their hashes.
+- [ ] **One table of every magic pnp writes or reads**, across Native, shares, protected keys, pairs and groups,
+  couriers, kill notices and Remote (Remote's is in docs/remote-format.md).
+- [ ] **Edge-case vectors for X25519 and Ed25519** from Project Wycheproof, beside the RFC and cross-checked ones.
 - [ ] **Endorsements (later):** an organisation's identity vouching for its members' identities, so that one
   widely published fingerprint (a newspaper's, printed in every issue) lets a source check its journalists. pnp
   would always say whose word it is taking.
-- [ ] **Re-reading the standards against the code:** FIPS 202, 203 and 205 and the FrodoKEM and Classic McEliece
-  specifications, line by line (today the code agrees byte for byte with OpenSSL and liboqs on test vectors).
+- [ ] **Re-reading the standards against the code:** FIPS 202, 203, 205 and 180-4, RFC 7748 and 8032, and the
+  FrodoKEM and Classic McEliece specifications, line by line (today the code agrees byte for byte with OpenSSL,
+  liboqs and the `cryptography` package on test vectors).
 - [ ] **Constant-time checks for the new code:** the compiler check that guards the MAC (docs/constant-time.md),
   extended to FrodoKEM's sampler and rejection mask, ML-KEM's reduction and selection, and Classic McEliece's
   decoder.
-- [ ] **The independent audit** to cover src/keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c, remote.c,
-  rcli.c and rsign.c.
+- [ ] **The independent audit** to cover src/keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c, sha512.c, c25519.c,
+  words.c, remote.c, rcli.c and rsign.c.
 
 ## Interactive mode
 

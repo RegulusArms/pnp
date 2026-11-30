@@ -17,8 +17,13 @@ should be its own expensive problem, with no shared shortcut and no single point
 > When you can meet, eliminate the mathematical problem. When you cannot meet, make the mathematical problem as
 > expensive as possible.
 
-How to use Remote is in [remote.md](remote.md); the byte layouts are in [format.md](format.md); sources are in
+How to use Remote is in [remote.md](remote.md); the byte layouts are in [remote-format.md](remote-format.md); sources are in
 [research.md](research.md).
+
+This document describes Remote v1's layers. Remote v2 adds a fourth key encapsulation (X25519, a third family of
+hard problem) to the first layer and an Ed25519 signature beside every SLH-DSA one to the fourth, and seals the
+sender inside every package; [remote.md](remote.md#remote-v2-hard-to-trace-hard-to-fake-hard-to-break) gives what
+that changes in each tier of degradation below (nothing, in tier D4, practical P = NP).
 
 ## 1. Threat model: four tiers of degradation
 

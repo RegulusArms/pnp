@@ -2,6 +2,37 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.11
+
+- **PNP Remote v2, the new default: hard to trace, hard to fake, hard to break** (docs/remote.md, the formats in the
+  new docs/remote-format.md).
+  - Every key adds **X25519** to Classic McEliece, FrodoKEM and ML-KEM, and every signature is made with both
+    **Ed25519** and SLH-DSA, both of which must verify. Against a classical attacker, a collapse of codes and
+    lattices together, a flaw shared by pnp's three post-quantum implementations, a flaw in its SLH-DSA or a
+    weakness of SHAKE256 is no longer enough. Against a quantum computer v2 is as strong as v1, no more.
+  - **One package layout** for paired and drop packages (`PNPRE002`), with the sender's identity and signature
+    **sealed inside**: an observer can't tell who sent a package, test a suspect's key against it, or tell a paired
+    package from a drop package of the same size. The signature covers the encrypted container and is checked
+    before anything is decrypted; a package from someone other than the bundle's intended sender is refused before
+    its contents are read; nothing is written unless a second read matches the checked bytes. Paired packages can
+    carry a reply bundle too (`--reply`).
+  - **Fingerprints in words:** every fingerprint is shown in hex and as 20 words (the same 256 bits), and
+    `--fingerprint --card` prints a block to publish. **`--trust --expect`** compares a fingerprint from a second
+    source exactly. A new identity that borrows a trusted identity's name gets a loud warning.
+  - **`--upgrade-identity`** makes a v1 identity v2 (same SLH-DSA key, a new Ed25519 key) and an upgrade statement
+    that lets everyone who trusts the v1 identity trust the v2 one without a new check.
+  - **Drop notices** (`--drop-notice`): a signed statement of the current drop bundle and the keys retired early,
+    which `--to` reads and checks before sending.
+  - v1 files stay readable; `--remote-format 1` still makes v1 identities, bundles and signatures. A package's
+    version follows its bundle's.
+  - The interactive mode does all of it: upgrade, drop notice, a v2/v1 row, a fingerprint from a second source when
+    trusting, reply bundles on v2 bundles.
+  - X25519, Ed25519 and SHA-512 are pnp's own (src/c25519.c, src/sha512.c), checked against RFC 7748's and RFC
+    8032's examples and an independent implementation, with strict Ed25519 verification and the secret-dependent
+    steps checked for conditional jumps.
+- `--fingerprint` and `--bundle-info` now say which version a fingerprint is (`(v1 fingerprint)`, `(v2
+  fingerprint)`) and add the words on a second line.
+
 ## 0.1.1-alpha.10
 
 - **pnp is now described as two experimental suites:** PNP Native, for a world where P = NP (information-theoretic),

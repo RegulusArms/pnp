@@ -23,6 +23,7 @@
 #include "mac.h"
 #include "pnp.h"
 #include "rcli.h"
+#include "words.h"
 #include "progress.h"
 #include "protect.h"
 #include "rng.h"
@@ -272,14 +273,16 @@ static void usage(FILE *f)
             "                                    pairs and groups: see man pnp (PAIRS AND GROUPS)\n"
             );
     fprintf(f, /* in two parts: one string literal is kept under the 4095 bytes C requires compilers to take */
-            "       pnp --remote-identity NAME | --trust ID.pub | --fingerprint FILE | --bundle-info FILE\n"
+            "       pnp --remote-identity NAME | --fingerprint FILE [--card] | --bundle-info FILE\n"
+            "       pnp --trust ID.pub|ID.pnp-id-upgrade|- [--expect FINGERPRINT]... | --upgrade-identity MY.pnp-id\n"
             "       pnp --remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub [--expires DAYS|--indefinite]\n"
-            "       pnp --to BUNDLE --identity MY.pnp-id [--size N] FILE...\n"
+            "       pnp --to BUNDLE --identity MY.pnp-id [--size N] [--reply N] FILE...\n"
             "       pnp --remote-sign FILE --identity MY.pnp-id [--text] | --remote-verify SIG [FILE]\n"
             "       pnp --export-identity ID [-o FILE] | --trust - (paste an identity's text)\n"
             "       pnp --remote-drop N --identity MY.pnp-id [--days D] [--start DATE] [--grace G]\n"
-            "       pnp --to DROP.pnp-drop [--identity MY.pnp-id | --forget-identity] [--reply N] FILE...\n"
-            "       pnp --retire-drop NAME.pnp-drop.key [--keys N|N-M]\n"
+            "       pnp --to DROP.pnp-drop [--identity MY.pnp-id | --forget-identity] [--reply N] [--notice F] FILE...\n"
+            "       pnp --retire-drop NAME.pnp-drop.key [--keys N|N-M] | --drop-notice DROP.pnp-drop --identity ID\n"
+            "                                    Remote v2 by default; --remote-format 1 makes v1, for comparison\n"
             "                                    PNP Remote, for people who can't meet: COMPUTATIONAL SECURITY\n"
             "                                    only, never part of the P = NP claim (man pnp: PNP REMOTE)\n"
             "\n"
@@ -2267,13 +2270,10 @@ out:
     return ret;
 }
 
-/* The EFF large word list (data/eff_large_wordlist.txt, CC BY 3.0 US), made into "word", lines by the Makefile:
- * 7776 = 6^5 words, so each is log2(7776) = 12.9 bits. */
-static const char *const WORDS[] = {
-#include "wordlist.h"
-};
-#define NWORDS 7776
-_Static_assert(sizeof WORDS / sizeof *WORDS == NWORDS, "the EFF large word list has 7776 words");
+/* The EFF large word list (words.c's pnp_words, from data/eff_large_wordlist.txt, CC BY 3.0 US): 7776 = 6^5 words,
+ * so each is log2(7776) = 12.9 bits. */
+#define WORDS pnp_words
+#define NWORDS PNP_NWORDS
 
 /* n words into buf (space-separated), each chosen uniformly from the sources the pad would come from */
 int pnp_make_passphrase(int n, char *buf, size_t len, int verbose)

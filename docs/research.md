@@ -257,6 +257,68 @@ re-reading each against the code is listed in TODO.md.
   TODO.md). What pnp adds on top: a fresh encapsulation per package, so each package has its own ChaCha20 and MAC
   keys from the combiner; keys rotated per period and destroyed after it. Where: src/remote.c, src/rcli.c,
   docs/remote-design.md section 7.
+- **RFC 7748:** A. Langley, M. Hamburg, S. Turner, "Elliptic Curves for Security", RFC 7748, IETF, January 2016.
+  https://www.rfc-editor.org/rfc/rfc7748.
+  - Used (Remote v2): X25519 (section 5): the scalar's clamping (clear bits 0-2 and 255, set bit 254), the u
+    coordinate's top bit masked, the Montgomery ladder with conditional swaps, a24 = 121665, the result
+    x2 * z2^(p-2); the base point u = 9; the all-zero output check (section 6.1) for low-order points.
+  - Checked: the two vectors of section 5.2, the 1,000-iteration test, and section 6.1's two key pairs and shared
+    secret, in tests/test_pq.c; and the `cryptography` package (below) on 8 random key pairs. The vectors were
+    written from knowledge of the RFC; the second one of section 5.2 was copied wrongly at first and corrected from
+    the `cryptography` package's output, so the RFC's text is still to be re-read against them (still to pin).
+  - pnp's changes: X25519 used as a KEM with a fresh ephemeral key per package, its two public keys put raw into
+    the combiner (see X-Wing below); a bundle with any key set's X25519 key of low order is refused as a whole.
+  - Where: src/c25519.c, src/remote.c (bundles, packages).
+- **RFC 8032:** S. Josefsson, I. Liusvaara, "Edwards-Curve Digital Signature Algorithm (EdDSA)", RFC 8032, IETF,
+  January 2017. https://www.rfc-editor.org/rfc/rfc8032.
+  - Used: Ed25519 (section 5.1): the curve -x^2 + y^2 = 1 + d x^2 y^2 with d = -121665/121666; sqrt(-1) =
+    2^((p-1)/4); the base point (y = 4/5, x even); key generation from a 32-byte seed through SHA-512 and clamping
+    (5.1.5); deterministic signing (5.1.6); decoding (5.1.3) with x = u v^3 (u v^7)^((p-5)/8); the extended
+    coordinates and the addition formula of 5.1.4; L = 2^252 + 27742317777372353535851937790883648493. Pure Ed25519
+    only (no Ed25519ph or Ed25519ctx).
+  - Checked: section 7.1's tests 1 and 2 (keys and signatures) and the `cryptography` package on 6 random keys and
+    messages, in tests/test_pq.c. Written from knowledge of the RFC; not yet re-read against it.
+  - pnp's changes: strict verification (S < L, A and R canonical, A not of small order, the cofactorless equation
+    compared by encoding), the rules surveyed by Chalkias, Garillot and Nikolaenko (below), so that a signature has
+    one valid form; signing recomputes the public key from the seed instead of taking it from the caller.
+  - Where: src/c25519.c; composite signatures in src/remote.c (rm_csign, rm_cverify).
+- **FIPS 180-4:** NIST, "Secure Hash Standard (SHS)", FIPS PUB 180-4, August 2015. doi:10.6028/NIST.FIPS.180-4.
+  - Used: SHA-512 (sections 4.1.3, 4.2.3: the 80 round constants, 5.1.2: padding with a 128-bit length, 5.3.5:
+    the initial value, 6.4.2: the computation).
+  - Checked: Python's hashlib on 13 lengths around the 128-byte block, whole and fed in pieces, and the "abc"
+    example, in tests/test_pq.c. Written from knowledge of the standard; not yet re-read against it.
+  - Where: src/sha512.c (Ed25519's hash).
+- **TweetNaCl:** D. J. Bernstein, W. Janssen, T. Lange, P. Schwabe, "TweetNaCl: a crypto library in 100 tweets",
+  LATINCRYPT 2014, LNCS 8895 (pages and DOI from memory: still to pin).
+  - Used: the field representation mod 2^255 - 19 (16 signed 64-bit limbs of 16 bits), its carry (a floor division
+    by 2^16, the top carry folded back as 38), the reduction to canonical bytes by subtracting p twice with a
+    masked select, the inversion and square-root exponent chains, the Ed25519 scalar multiplication as an addition
+    and a doubling per bit with masked swaps. From knowledge of the library, not re-read for this.
+  - pnp's changes: carries written as exact floor divisions (no shift of a negative number), the scalar reduction
+    mod L done a bit at a time with a masked subtraction instead of TweetNaCl's modL, its own code throughout.
+  - Where: src/c25519.c. That three carries before packing are enough for every input pnp packs is argued in the
+    code's comments; Schoolderman, Moerman, Smetsers and van Eekelen machine-checked TweetNaCl's X25519 (CSF 2021),
+    which is still to read and pin.
+- **X-Wing:** M. Barbosa, D. Connolly, J. D. Duarte, A. Kaiser, P. Schwabe, K. Varner, B. Westerbaan, "X-Wing: The
+  Hybrid KEM You've Been Looking For", IACR Communications in Cryptology, 2024 (also IACR ePrint 2024/039; details
+  from memory: still to pin).
+  - Used: the idea that a Diffie-Hellman shared secret should go into the combiner together with the ciphertext
+    (the ephemeral public key) and the recipient's public key, raw. From knowledge of the paper; not re-read
+    (still to pin, with a comparison of the two combiners).
+  - Where: src/remote.c (combine2).
+- **Chalkias, Garillot, Nikolaenko 2020:** K. Chalkias, F. Garillot, V. Nikolaenko, "Taming the many EdDSAs",
+  Security Standardisation Research (SSR) 2020, LNCS 12529 (pages and DOI from memory: still to pin).
+  - Used: the list of verification choices that make Ed25519 implementations disagree (canonical S, canonical A and
+    R, small-order A and R, cofactored or cofactorless equation), from knowledge of the paper; not re-read (still
+    to pin).
+  - Where: src/c25519.c (pnp_ed25519_verify), tests/test_pq.c's strictness cases.
+- **The `cryptography` package** (Python Cryptographic Authority), version 3.4.8 on the development machine, over
+  OpenSSL: the source of the X25519 and Ed25519 vectors in tests/c25519_vectors.h (tests/c25519_vectors.py, with
+  hashlib for SHA-512).
+- **Composite signatures:** pnp's "PNP composite v2" construction (docs/remote-format.md) signs the same digest with
+  both schemes under the same context, the Ed25519 half with its own prefix. How the IETF's composite-signature
+  draft (draft-ietf-lamps-pq-composite-sigs) separates its halves hasn't been read yet (still to pin, version to
+  choose).
 - **OpenSSL 3.5.5** (27 January 2026), the system library on the development machine: the source of the SLH-DSA
   and ML-KEM vectors in tests/pq_vectors.h (tests/pq_vectors.py).
 
