@@ -531,7 +531,8 @@ make deb                # builds a .deb in build/ (needs dpkg-dev); reproducible
 
 For development: `make sanitize` runs the tests under AddressSanitizer and UndefinedBehaviorSanitizer,
 `make analyze` runs gcc's `-fanalyzer`, cppcheck and clang's scan-build, and `make fuzz-run` fuzzes every parser of
-untrusted input (needs clang). CI runs all of them. `tests/ci-local.sh` runs the whole CI workflow locally (needs
+untrusted input (needs clang). With `-j N` each runs N things side by side, and `make test` runs the suite's parts
+(tests/run.sh) side by side as well. CI runs all of them. `tests/ci-local.sh` runs the whole CI workflow locally (needs
 docker), every job in a fresh container as on GitHub.
 
 ## Disclaimer: if P = NP, build from source

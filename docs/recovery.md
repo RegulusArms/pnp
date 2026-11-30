@@ -60,7 +60,7 @@ before relying on a key drive.
 
 ## How this is tested
 
-tests/run.sh kills pnp (SIGKILL, no clean-up) at every step of writing and saving, one step per run: each write,
+tests/core.sh kills pnp (SIGKILL, no clean-up) at every step of writing and saving, one step per run: each write,
 fsync, rename, link and unlink, for encrypting with the key on another filesystem, `-f` replacing a ciphertext and
 key, `-f` with three shares, and decrypting over an existing file. After each kill it checks that the plaintext is
 untouched, that a ciphertext under its real name has its whole key, and that the state is either finished or is

@@ -170,17 +170,17 @@ strong as v1. On top of that it assumes:
 
 | Defence | Code | Checked by |
 |---|---|---|
-| Hardware sources, health tests, fail closed | src/rng.c | tests/test_health.c, run.sh |
+| Hardware sources, health tests, fail closed | src/rng.c | tests/test_health.c, tests/core.sh |
 | One-time pad, key and share files | src/main.c | tests/xorcheck.c (independent) |
 | Hidden files, placement, decoy keys | src/main.c | tests/hidden.sh (xorcheck on every key, placement statistics) |
 | One-time MAC | src/mac.c | tests/test_mac.c, xorcheck.c, constant-time check in run.sh |
 | Header parsing (CLI and interactive mode) | src/format.c | tests/fuzz/fuzz_header.c, fuzz_verify.c |
-| Atomic writes, crash safety | src/fileio.c | crash tests in run.sh (PNP_TEST_CRASH_AT) |
-| Locked, wiped memory; `--strict` | src/main.c, kdf.c | run.sh |
-| Sandbox (seccomp, Landlock, no_new_privs) | src/sandbox.c | run.sh (PNP_TEST_PROBE) |
+| Atomic writes, crash safety | src/fileio.c | crash tests in tests/core.sh (PNP_TEST_CRASH_AT) |
+| Locked, wiped memory; `--strict` | src/main.c, kdf.c | tests/core.sh |
+| Sandbox (seccomp, Landlock, no_new_privs) | src/sandbox.c | tests/core.sh (PNP_TEST_PROBE) |
 | `--protect` (computational only) | src/protect.c, kdf.c, blake2b.c, chacha20.c | tests/test_kdf.c (RFC vectors) |
-| Terminal safety (file names, key input) | src/main.c pnp_clean, src/tui.c, src/keys.c | run.sh, tests/fuzz/fuzz_keys.c |
-| Key drive identity | src/tui.c | run.sh |
+| Terminal safety (file names, key input) | src/main.c pnp_clean, src/tui.c, src/keys.c | tests/core.sh, tests/fuzz/fuzz_keys.c |
+| Key drive identity | src/tui.c | tests/core.sh |
 | Seals and messages (pairs, groups) | src/gmsg.c, group.c | tests/group.sh |
 | Group signatures, parameters | src/uss.c, meeting.c | tests/test_uss.c (independent vectors, exhaustive check), group.sh |
 | Meetings, courier drives | src/meeting.c, courier.c, gmeet.c | tests/group.sh, tests/fuzz/fuzz_courier.c |

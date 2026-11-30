@@ -220,7 +220,7 @@ check 'as a -q --remote-sign note --text --identity Alice.pnp-id 2>/dev/null &&
 
 # ---- the interactive mode: v2 by default, the format toggle, --expect, upgrading, drop notices, sending
 rtui2() { # $1: folder, $2: whose state, $3: keys (printf format); the screen goes to $T/tui.out
-    (cd "$1" && printf "$3" | TERM=xterm XDG_STATE_HOME="$2" PNP_TEST_MEDIA="$R2/media" timeout 120 script -qec "$PNP" \
+    (cd "$1" && printf "$3" | TERM=xterm XDG_STATE_HOME="$2" PNP_TEST_MEDIA="$R2/media" timeout "$GUARD" script -qec "$PNP" \
         "$T/tui.out" >/dev/null 2>&1)
 }
 mkdir -p "$R2/t" "$R2/media"

@@ -58,22 +58,35 @@ jobs:
       - name: Install build tools
         # on the build release, gcc-12 as well: the .deb is built with it (its hardening flags, see the Makefile)
         run: |
-          sh .github/azure-mirror.sh
+          sh .github/apt-mirror.sh
           apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential
           if [ "${{ matrix.image }}" = "ubuntu:22.04" ]; then DEBIAN_FRONTEND=noninteractive apt-get install -y gcc-12; fi
 
       - name: Test
+        # -j: the test programs build side by side, and tests/run.sh runs its parts side by side, one per CPU
         run: |
           useradd -m tester
           chown -R tester .
           cc=cc; [ "${{ matrix.image }}" = "ubuntu:22.04" ] && cc=gcc-12
-          su tester -c "make WERROR=1 CC=$cc test"
+          su tester -c "make -j$(nproc) WERROR=1 CC=$cc test"
+
+  sanitize:
+    # the same tests built with AddressSanitizer and UndefinedBehaviorSanitizer: memory errors and undefined behaviour
+    # fail the run. On the newest compiler only; a job of its own, since it's the slowest (ASan makes everything ~5x
+    # slower), so it runs beside the test matrix instead of after the 26.04 tests.
+    runs-on: ubuntu-24.04
+    container: mirror.gcr.io/library/ubuntu:26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: sh .github/apt-mirror.sh && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential
 
       - name: Test with sanitizers
-        # the same tests built with AddressSanitizer and UndefinedBehaviorSanitizer: memory errors and undefined
-        # behaviour fail the run. On the newest compiler only.
-        if: matrix.image == 'ubuntu:26.04'
-        run: su tester -c "make sanitize"
+        run: |
+          useradd -m tester
+          chown -R tester .
+          su tester -c "make -j$(nproc) sanitize"
 
   analyze:
     # static analysis: gcc -fanalyzer, cppcheck, clang's scan-build (make analyze). Any finding fails the run.
@@ -83,10 +96,11 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install the analysers
-        run: sh .github/azure-mirror.sh && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential clang clang-tools cppcheck
+        run: sh .github/apt-mirror.sh && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential clang clang-tools cppcheck
 
       - name: Analyse
-        run: make analyze
+        # -j: each file's -fanalyzer run, cppcheck and scan-build side by side
+        run: make -j$(nproc) analyze
 
   fuzz:
     # a short fuzzing run of every parser of untrusted input (tests/fuzz/), from valid files as seeds. A crash fails
@@ -97,13 +111,14 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install clang
-        run: sh .github/azure-mirror.sh && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential clang
+        run: sh .github/apt-mirror.sh && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential clang
 
       - name: Fuzz
+        # -j: one harness per CPU at a time, each still fuzzed for 60 s on a core of its own
         run: |
           useradd -m fuzzer
           chown -R fuzzer .
-          su fuzzer -c "make fuzz-run FUZZ_SECONDS=60"
+          su fuzzer -c "make -j$(nproc) --output-sync=target fuzz-run FUZZ_SECONDS=60"
 
       - uses: actions/upload-artifact@v7
         if: failure()
@@ -112,22 +127,22 @@ jobs:
           path: build/fuzz/crash-*
 
   deb:
-    needs: [test, analyze, fuzz]
+    needs: [test, sanitize, analyze, fuzz]
     runs-on: ubuntu-24.04
     container: mirror.gcr.io/library/ubuntu:22.04   # = BUILD_IMAGE (env can't be used here)
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
+      - uses: actions/checkout@v7   # without git yet: a plain copy of the files, for .github/apt-mirror.sh
+
       - name: Install build tools
         # gcc-12 (universe) on the oldest release: _FORTIFY_SOURCE=3 and zeroed local variables, which gcc 11 lacks,
         # with the same glibc, so the .deb still installs everywhere
-        # git before the checkout, so it's a real clone: the build takes its timestamp from the commit. Before the
-        # checkout, .github/azure-mirror.sh isn't there yet: its sed, inline (keep the two in step)
         run: |
-          sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' /etc/apt/sources.list
+          sh .github/apt-mirror.sh
           apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential gcc-12 git
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7   # again, now with git: a real clone, as the build takes its timestamp from the commit
 
       - name: Version
         id: ver
@@ -202,7 +217,7 @@ jobs:
           path: debs
 
       - name: Install and check the package
-        run: sh .github/azure-mirror.sh && bash tests/check_package.sh debs/*.deb
+        run: sh .github/apt-mirror.sh && bash tests/check_package.sh debs/*.deb
 
   publish:
     # the GitHub release (dev-latest on DEV, v<VERSION> on main); decides the apt channel
@@ -289,9 +304,9 @@ jobs:
             git -C repo remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           fi
 
-      - name: Use Ubuntu's own archive
-        # the runners' apt points at Azure's mirror, which has been very slow
-        run: grep -rl azure.archive.ubuntu.com /etc/apt | xargs -r sudo sed -i 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g'
+      - name: Pick the faster Ubuntu mirror
+        # the runners' apt points at Azure's mirror, which has at times been very slow
+        run: sudo sh .github/apt-mirror.sh
 
       - name: Add the package
         env:
@@ -346,4 +361,4 @@ jobs:
           path: repo
 
       - name: Install and check the package from the suite
-        run: sh .github/azure-mirror.sh && bash tests/check_package.sh --apt repo "${{ needs.publish.outputs.channel }}"
+        run: sh .github/apt-mirror.sh && bash tests/check_package.sh --apt repo "${{ needs.publish.outputs.channel }}"

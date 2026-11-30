@@ -85,7 +85,7 @@ check 'as b -q --verify msg.pnp 2>"$T/err" && grep -q "WARNING" "$T/err" && [[ !
        as b --bundle-info "$BA.key" | grep -q "destroyed: 0"' \
     "--verify on a remote package checks it, writes nothing and keeps the key"
 cp "$RD/b/msg.pnp" "$RD/b/bad.pnp"
-printf '\x01' | dd of="$RD/b/bad.pnp" bs=1 seek=$((PKG_HDR + 5000)) conv=notrunc 2>/dev/null
+flip_byte "$RD/b/bad.pnp" $((PKG_HDR + 5000))
 check '! as b -q -d bad.pnp 2>"$T/err" && grep -q "isn.t signed by" "$T/err" && [[ ! -e "$RD/b/bad" ]] &&
        as b --bundle-info "$BA.key" | grep -q "destroyed: 0"' \
     "a changed byte in a package fails the signature check: nothing written, the key kept"
@@ -132,7 +132,7 @@ check '! as b -q --remote-format 1 --remote-keygen 1 --indefinite --expires 5 --
 
 # ---- a damaged bundle, an untrusted owner
 cp "$B10" "$RD/a/damaged.pnp-bundle"
-printf '\x01' | dd of="$RD/a/damaged.pnp-bundle" bs=1 seek=1000 conv=notrunc 2>/dev/null
+flip_byte "$RD/a/damaged.pnp-bundle" 1000
 check '! as a -q --to damaged.pnp-bundle --identity Alice.pnp-id -o m5.pnp msg 2>"$T/err" && grep -q "signature doesn.t match" "$T/err"' \
     "a bundle changed in transit is refused (its owner's signature)"
 mv "$RD/a/state/pnp/identities" "$RD/a/ids-aside"
@@ -296,13 +296,13 @@ check 'as b --remote-verify doc.pnp-rsig 2>"$T/err" && grep -q "good signature o
     "--remote-verify: a good signature from a trusted identity, with its fingerprint"
 check '! as c --remote-verify doc.pnp-rsig 2>"$T/err" && grep -q "isn.t one you trust" "$T/err" && grep -q "$(cat "$RD/a/fp")" "$T/err"' \
     "--remote-verify refuses a valid signature from an identity that isn't trusted (anyone can pick any name)"
-cp "$RD/b/doc" "$RD/b/doc2" && printf '\x01' | dd of="$RD/b/doc2" bs=1 seek=1234 conv=notrunc 2>/dev/null
+cp "$RD/b/doc" "$RD/b/doc2" && flip_byte "$RD/b/doc2" 1234
 check '! as b -q --remote-verify doc.pnp-rsig doc2 2>"$T/err" && grep -q "doesn.t match doc2" "$T/err"' \
     "a changed byte in the file fails the signature"
 check 'printf x >>"$RD/b/doc2" && ! as b -q --remote-verify doc.pnp-rsig doc2 2>"$T/err" && grep -q "isn.t the file that was signed" "$T/err"' \
     "a file of another length isn't the signed file"
 cp "$RD/b/doc.pnp-rsig" "$RD/b/bad.pnp-rsig" && cp "$RD/b/doc" "$RD/b/bad"
-printf '\x01' | dd of="$RD/b/bad.pnp-rsig" bs=1 seek=20000 conv=notrunc 2>/dev/null
+flip_byte "$RD/b/bad.pnp-rsig" 20000
 check '! as b -q --remote-verify bad.pnp-rsig 2>"$T/err" && grep -q "doesn.t match" "$T/err"' "a changed byte in the signature fails it"
 printf 'Meet at the usual place.\n-----BEGIN PNP SIGNATURE-----\n- a dash line\n  indented  \n\n\n' >"$RD/a/note"
 check 'as a -q --remote-format 1 --remote-sign note --text --identity Alice.pnp-id 2>/dev/null && T1="$RD/a/note.pnp-rsig.txt" &&
@@ -360,7 +360,7 @@ fi
 rtui() { # $1: folder, $2: whose state, $3: keys (printf format); the screen goes to $T/tui.out
     # timeout: a guard, not a timing assumption. script(1) passes the end of input on only once (a Ctrl-D), so keys
     # out of step with the screens would otherwise leave pnp waiting forever instead of failing the check
-    (cd "$1" && printf "$3" | TERM=xterm XDG_STATE_HOME="$2" PNP_TEST_MEDIA="$RD/media" timeout 120 script -qec "$PNP" \
+    (cd "$1" && printf "$3" | TERM=xterm XDG_STATE_HOME="$2" PNP_TEST_MEDIA="$RD/media" timeout "$GUARD" script -qec "$PNP" \
         "$T/tui.out" >/dev/null 2>&1)
 }
 mkdir -p "$RD/d" "$RD/media" "$RD/bt"
@@ -425,7 +425,7 @@ rtui_paste() { # $1: folder, $2: whose state, $3: keys before (printf format), $
           [[ $got ]] || break
       done
       printf "$5"; } >"$T/keys.fifo" &
-    (cd "$1" && TERM=xterm XDG_STATE_HOME="$2" PNP_TEST_MEDIA="$RD/media" timeout 120 script -fqec "$PNP" \
+    (cd "$1" && TERM=xterm XDG_STATE_HOME="$2" PNP_TEST_MEDIA="$RD/media" timeout "$GUARD" script -fqec "$PNP" \
         "$T/tui.out" <"$T/keys.fifo" >/dev/null 2>&1)
     wait
 }

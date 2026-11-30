@@ -4,9 +4,9 @@
 #   sudo make install     /usr/local/bin/pnp and its manual (PREFIX, DESTDIR)
 #   sudo make install-udev  the udev rule and the pnp group, so the group can read /dev/hwrng
 #   make sanitize         the tests again, built with AddressSanitizer and UndefinedBehaviorSanitizer
-#   make analyze          static analysis: gcc -fanalyzer, cppcheck, clang's scan-build
+#   make analyze          static analysis: gcc -fanalyzer, cppcheck, clang's scan-build (-j N: side by side)
 #   make deb              build/pnp_<version>_<arch>.deb
-#   make fuzz-run         fuzz every untrusted-input parser for FUZZ_SECONDS each (needs clang)
+#   make fuzz-run         fuzz every untrusted-input parser for FUZZ_SECONDS each (needs clang; -j N: N at a time)
 #   make WERROR=1 ...     warnings are errors (CI)
 
 VERSION := $(shell cat VERSION)
@@ -55,7 +55,7 @@ SRC := src/main.c src/tui.c src/keys.c src/format.c src/sandbox.c src/progress.c
 HDR := src/group.h src/courier.h src/uss.h src/meeting.h src/gmsg.h src/kill.h src/gcli.h src/pnp.h src/sandbox.h src/keys.h src/progress.h src/format.h src/rng.h src/fileio.h src/mac.h src/protect.h src/kdf.h src/blake2b.h src/chacha20.h $(REMOTE_HDR) build/wordlist.h
 KDF_SRC := src/kdf.c src/blake2b.c src/chacha20.c
 
-.PHONY: all test sanitize analyze install install-udev uninstall deb clean fuzz fuzz-run
+.PHONY: all test sanitize analyze analyze-cppcheck analyze-scan-build install install-udev uninstall deb clean fuzz fuzz-run
 
 all: build/pnp
 
@@ -127,12 +127,13 @@ build/fuzz/seeds: build/pnp-test tests/fuzz/seeds.sh
 
 fuzz: $(FUZZ:%=build/fuzz/fuzz_%)
 
-fuzz-run: fuzz build/fuzz/seeds
-	for f in $(FUZZ); do \
-		mkdir -p build/fuzz/corpus/$$f && \
-		build/fuzz/fuzz_$$f -max_total_time=$(FUZZ_SECONDS) -max_len=8192 -timeout=10 -rss_limit_mb=4096 \
-			-artifact_prefix=build/fuzz/crash-$$f- build/fuzz/corpus/$$f build/fuzz/seeds/$$f || exit 1; \
-	done
+# one target per harness, so `make -j N fuzz-run` fuzzes N at a time (each still for FUZZ_SECONDS, on a core of its
+# own); --output-sync=target keeps each harness's output together
+fuzz-run: $(FUZZ:%=fuzz-run-%)
+fuzz-run-%: build/fuzz/fuzz_% build/fuzz/seeds
+	mkdir -p build/fuzz/corpus/$*
+	build/fuzz/fuzz_$* -max_total_time=$(FUZZ_SECONDS) -max_len=8192 -timeout=10 -rss_limit_mb=4096 \
+		-artifact_prefix=build/fuzz/crash-$*- build/fuzz/corpus/$* build/fuzz/seeds/$*
 
 test: build/pnp build/pnp-test build/test_health build/test_mac build/test_kdf build/test_uss build/test_pq build/xorcheck $(FUZZ:%=build/fuzz/replay_%)
 	tests/run.sh
@@ -149,14 +150,20 @@ sanitize:
 # cppcheck's warning, portability and performance checks (its style notes are taste, not findings); and clang's
 # scan-build over the whole build. Any finding fails it: each is fixed, or the code is changed until the tool can
 # see it's sound (see the comment in blake2b.c's compress). Needs gcc 12+, cppcheck and clang-tools.
-analyze: build/wordlist.h
-	for f in $(SRC); do \
-		$(CC) -std=c11 -fanalyzer -Werror -O1 -pthread -Ibuild -c $$f -o /dev/null || exit 1; \
-		$(CC) -std=c11 -fanalyzer -Werror -O1 -pthread -Ibuild -DPNP_TEST -c $$f -o /dev/null || exit 1; \
-	done
-	cppcheck -q --std=c11 --enable=warning,performance,portability --error-exitcode=1 --inline-suppr \
+# Each part is its own target, so `make -j N analyze` runs them side by side: -fanalyzer per source file and build
+# (analyze-gcc/src/X.c, analyze-gcc-test/src/X.c: never made as files, so they always run), cppcheck on N threads,
+# and scan-build, whose rebuild (-B) leaves the shared build/wordlist.h alone (-o) while the others read it.
+NPROC := $(shell nproc 2>/dev/null || echo 1)
+analyze: $(SRC:%=analyze-gcc/%) $(SRC:%=analyze-gcc-test/%) analyze-cppcheck analyze-scan-build
+analyze-gcc/%: % build/wordlist.h
+	$(CC) -std=c11 -fanalyzer -Werror -O1 -pthread -Ibuild -c $< -o /dev/null
+analyze-gcc-test/%: % build/wordlist.h
+	$(CC) -std=c11 -fanalyzer -Werror -O1 -pthread -Ibuild -DPNP_TEST -c $< -o /dev/null
+analyze-cppcheck: build/wordlist.h
+	cppcheck -q -j $(NPROC) --std=c11 --enable=warning,performance,portability --error-exitcode=1 --inline-suppr \
 		-Isrc -Ibuild -D__x86_64__ -DPNP_TEST src tests
-	scan-build --status-bugs -o build/scan $(MAKE) --no-print-directory -B build/pnp build/pnp-test CC=clang
+analyze-scan-build: build/wordlist.h
+	scan-build --status-bugs -o build/scan $(MAKE) --no-print-directory -B -o build/wordlist.h build/pnp build/pnp-test CC=clang
 
 install: build/pnp
 	install -D -m 755 build/pnp $(DESTDIR)$(PREFIX)/bin/pnp

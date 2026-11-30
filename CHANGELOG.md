@@ -35,6 +35,15 @@ What changed in each version of pnp, newest first.
   [drop-example-v1.html](https://pnp.regulusarms.com/drop-example-v1.html).
 - `--fingerprint` and `--bundle-info` now say which version a fingerprint is (`(v1 fingerprint)`, `(v2
   fingerprint)`) and add the words on a second line.
+- For developers: faster tests and CI.
+  - `make test` runs the suite's parts side by side (tests/run.sh; `tests/run.sh remote` runs one part), so it now
+    takes about as long as its slowest part instead of the sum of all of them.
+  - `make -j N analyze` and `make -j N fuzz-run` run in parallel too; each harness still gets its full
+    `FUZZ_SECONDS`.
+  - In CI, the sanitizer run is a job of its own, and every job picks whichever of Ubuntu's archive and Azure's
+    mirror answers faster (.github/apt-mirror.sh).
+  - Fixed tests that could fail about once in 256 runs: they wrote a fixed byte over a byte that could already hold
+    that value.
 
 ## 0.1.1-alpha.10
 

@@ -1,5 +1,5 @@
 # Hidden files (--hide) and decoy keys (--decoy), docs/hidden.md: sourced by tests/run.sh, which provides check,
-# fresh, flip, no_parts, rbyte, P8, $PNP, $B and $T.
+# fresh, flip, no_parts, rbyte, P8, tui, $PNP, $B and $T.
 
 roff() { od -An -tu8 -j 24 -N8 "$1" | tr -d ' '; }  # a plain key's range: offset
 rlen() { od -An -tu8 -j 32 -N8 "$1" | tr -d ' '; }  # and length
