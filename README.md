@@ -354,7 +354,8 @@ readable, and `--remote-format 1` still makes them, for comparison ([docs/remote
   notice that `--to` checks (the current bundle, keys retired early). A drop key gives up
   forward secrecy for its lifetime, so it is destroyed a grace period after its days end
   ([docs/remote.md](docs/remote.md#drop-bundles-anyone-may-send-without-saying-who-they-are);
-  [an example drop page](https://pnp.regulusarms.com/drop-example.html)).
+  an example drop page for [v2](https://pnp.regulusarms.com/drop-example.html) and
+  [v1](https://pnp.regulusarms.com/drop-example-v1.html)).
 
 ## Options
 
@@ -551,7 +552,8 @@ building from source is the safest way to get pnp:
    (only hardware random sources) and that nothing is sent over the network. Two parts rely on problems being
    hard, and neither touches a Native one-time pad: the optional passphrase lock (`--protect`: src/protect.c,
    kdf.c, blake2b.c, chacha20.c), which only ever adds to the pad's protection, and PNP Remote (src/remote.c,
-   rcli.c, rsign.c, keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c), a separate suite with its own file types. The
+   rcli.c, rsign.c, words.c, keccak.c, sha512.c, c25519.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c), a separate
+   suite with its own file types. The
    interactive mode (src/tui.c) is the largest file but never touches key bytes: it only reads file headers to
    match files with keys and bundles, then calls the same functions as the command line.
 3. Build it yourself with your distribution's own compiler (`make`, then `sudo make install`).

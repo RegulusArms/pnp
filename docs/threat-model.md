@@ -186,6 +186,7 @@ strong as v1. On top of that it assumes:
 | Meetings, courier drives | src/meeting.c, courier.c, gmeet.c | tests/group.sh, tests/fuzz/fuzz_courier.c |
 | Kill notices, leaving | src/kill.c | tests/group.sh, tests/fuzz/fuzz_kill.c |
 | Group file parsing | src/group.c | tests/fuzz/fuzz_group.c |
-| PNP Remote primitives (computational) | src/keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c | tests/test_pq.c (OpenSSL, liboqs and hashlib vectors) |
-| PNP Remote files, trust, single use | src/remote.c, rcli.c | tests/remote.sh, tests/fuzz/fuzz_remote.c |
-| Drop bundles: key windows, expiry, retirement, the sender inside | src/remote.c, rcli.c (pnp_remote_sweep) | tests/remote.sh (PNP_TEST_NOW, PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |
+| PNP Remote primitives (computational) | src/keccak.c, sha512.c, c25519.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c | tests/test_pq.c (OpenSSL, liboqs, hashlib, `cryptography` and RFC vectors), tests/run.sh (c25519.c's swaps and scalar reduction jump-free) |
+| PNP Remote files, trust, single use, v1 and v2 | src/remote.c, rcli.c, rsign.c, words.c | tests/remote.sh (v1), tests/remote2.sh (v2), tests/fuzz/fuzz_remote.c |
+| v2: the sealed sender, composite signatures, upgrade statements, `--expect`, drop notices | src/remote.c (rm_env_*, rm_csign, rm_upgrade_*), rcli.c | tests/remote2.sh (PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |
+| Drop bundles: key windows, expiry, retirement, the sender inside | src/remote.c, rcli.c (pnp_remote_sweep) | tests/remote.sh, tests/remote2.sh (PNP_TEST_NOW, PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |

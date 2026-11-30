@@ -1,6 +1,7 @@
-/* PNP Remote: identities, bundles and packages (remote.h). Computationally secure only.
+/* PNP Remote: identities, bundles and packages (remote.h), v1 and v2. Computationally secure only.
  *
- * The key combiner: (cipher key 32 || MAC key 32 || tag pad 16) = SHAKE256("PNP Remote v1" || ss_McEliece ||
+ * v1, described here (v2's combiner, sealed header and composite signatures are described at their code, at the
+ * end of this file, and in docs/remote-format.md). The key combiner: (cipher key 32 || MAC key 32 || tag pad 16) = SHAKE256("PNP Remote v1" || ss_McEliece ||
  * ss_FrodoKEM || ss_ML-KEM || the package header (bundle ID, index, all three ciphertexts, n) || SHA3-256 of each
  * public key). Every secret and every ciphertext and key goes in, so recovering it needs all three KEMs broken.
  * The body is ChaCha20 (nonce 0: each key encrypts one package), encrypt-then-MAC with pnp's Wegman-Carter MAC

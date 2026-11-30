@@ -277,6 +277,7 @@ check '! PNP_TEST_NOW=$(date -u -d "+14 days" +%Y-%m-%d) as b -q -d -o again tip
     "a package for a destroyed drop key can't be read"
 check 'as b -q -d -o wk2out wk2.pnp 2>/dev/null && cmp -s "$RD/b/wk2out" "$RD/c/tip" &&
        as b --retire-drop "$DB.key" --keys 2 2>"$T/err" && grep -q "destroyed 1 drop key (2 to 2)" "$T/err" &&
+       grep -qF -- "--drop-notice $DB --identity" "$T/err" &&
        ! as b -q -d -o wk2again wk2.pnp 2>"$T/err" && grep -q "retired or destroyed" "$T/err"' \
     "--retire-drop --keys 2 destroys a live key early: its packages can't be read any more"
 check '! as b -q --retire-drop "$BA.key" 2>"$T/err" && grep -q "isn.t a private drop bundle" "$T/err"' \

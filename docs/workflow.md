@@ -433,10 +433,10 @@ time.
    ```
    pnp --remote-identity Sam             # Sam.pnp-id (private) + Sam.pnp-id.pub; prints the fingerprint
    ```
-2. **Trust.** Each compares the other's fingerprint over another channel, here a video call where they read it
-   aloud, before typing `yes`:
+2. **Trust.** Each compares the other's fingerprint over another channel, here a video call where they read its
+   20 words aloud, and gives what they heard to pnp, which compares it exactly before asking for `yes`:
    ```
-   pnp --trust Rae.pnp-id.pub
+   pnp --trust Rae.pnp-id.pub --expect "the 20 words Rae read out"
    ```
 3. **A bundle of single-use keys.** Sam makes keys that only Rae can send to him with, and sends Rae the public
    bundle:
@@ -447,7 +447,8 @@ time.
    ```
    pnp --to Sam-for-Rae-XXXX.pnp-bundle --identity Rae.pnp-id memo.pdf     # memo.pdf.pnp
    ```
-5. **Receiving.** Sam decrypts; pnp checks Rae's signature first, then destroys that key:
+5. **Receiving.** Sam decrypts; pnp checks that the package is from Rae and her signature before decrypting
+   anything, then destroys that key:
    ```
    pnp -d memo.pdf.pnp                   # finds Sam-for-Rae-XXXX.pnp-bundle.key here, or give it with -k
    ```
@@ -459,15 +460,18 @@ time.
    ```
    In the interactive mode, `R`, **Write a message and sign it**, then `c` copies the signed message.
 
-**Why it's built this way:** each key combines three key encapsulations from unrelated kinds of hard problem
-(Classic McEliece, FrodoKEM, ML-KEM), so one mathematical breakthrough isn't enough. Each key opens one file and is
-destroyed, so breaking one key opens one file. Every package is signed (SLH-DSA, hash-based). The aim is to make
+**Why it's built this way:** each key combines four key encapsulations from unrelated kinds of hard problem
+(Classic McEliece, FrodoKEM, ML-KEM, X25519), so one mathematical breakthrough isn't enough. Each key opens one file
+and is destroyed, so breaking one key opens one file. Every package is signed twice (SLH-DSA, hash-based, and
+Ed25519), with the signature sealed inside, so nobody watching can tell the package is Rae's. The aim is to make
 each file expensive to recover, not impossible.
 
-**What it can't do:** an adversary may keep a package and decrypt it in the future, if all three schemes fall or
+**What it can't do:** an adversary may keep a package and decrypt it in the future, if all four schemes fall or
 P = NP comes with a practical algorithm. A `.pub` file trusted without comparing its fingerprint lets whoever
 swapped it read and forge everything. If Sam and Rae ever do meet, they should switch to Part 2, or at least carry
-each other's `.pub` files home on a pad from that meeting ([remote.md](remote.md)).
+each other's `.pub` files home on a pad from that meeting ([remote.md](remote.md)). If Sam's identity is an old v1
+one, `pnp --upgrade-identity Sam.pnp-id` makes it v2, and Rae trusts the upgrade statement it writes without a new
+check.
 
 ### 19. A drop for strangers
 
@@ -477,18 +481,21 @@ each other's `.pub` files home on a pad from that meeting ([remote.md](remote.md
 A bundle made for Rae only works because Sam knew Rae first. For strangers, Sam publishes a **drop bundle**: keys
 anyone may send with, one key per week.
 
-1. **The drop bundle.** Sam makes a quarter's worth of weekly keys and publishes the public file next to his
-   identity's text and fingerprint (printed under his column too, so a reader can check it against a second
-   source):
+1. **The drop bundle.** Sam makes a quarter's worth of weekly keys and a signed drop notice naming it, and
+   publishes both next to his identity's text and fingerprint (printed under his column too, in hex and in words,
+   so a reader can check it against a second source):
    ```
    pnp --remote-drop 13 --identity Sam.pnp-id --start 2026-09-28       # Sam-drop-2026-09-28-XXXX.pnp-drop (+ .key)
+   pnp --drop-notice Sam-drop-2026-09-28-XXXX.pnp-drop --identity Sam.pnp-id    # ...pnp-drop.notice
+   pnp --fingerprint --card Sam.pnp-id.pub                             # the block for the column
    ```
-2. **Trust.** Kit checks Sam's fingerprint against the printed one, then trusts it:
+2. **Trust.** Kit gives pnp the words printed under the column, and pastes Sam's identity text:
    ```
-   pnp --trust -                          # paste Sam's identity text, compare, type yes
+   pnp --trust - --expect "the 20 words from the column"   # paste, pnp compares exactly, type yes
    ```
-3. **Sending.** Kit sends with this week's key. pnp makes a new identity just for this package and signs with it;
-   nothing outside the encryption says who sent it. Kit asks for a way to be answered:
+3. **Sending.** Kit sends with this week's key. pnp first checks the drop notice beside the bundle (that this is
+   Sam's current bundle, and this week's key isn't retired), then makes a new identity just for this package and
+   signs with it; nothing outside the encryption says who sent it. Kit asks for a way to be answered:
    ```
    pnp --to Sam-drop-2026-09-28-XXXX.pnp-drop --reply 3 files.zip     # files.zip.pnp
    ```
@@ -505,15 +512,17 @@ anyone may send with, one key per week.
    pnp --trust files.zip.from.pnp-id.pub
    pnp --to files.zip.reply.pnp-bundle --identity Sam.pnp-id questions.txt
    ```
-6. **If the drop is compromised.** Sam destroys its keys at once and publishes a new drop bundle, with a signed
-   statement saying the old keys are retired:
+6. **If the drop is compromised.** Sam destroys its keys at once and publishes a new drop notice, which lists them
+   as retired (and a new drop bundle). pnp then refuses to send with a retired key:
    ```
    pnp --retire-drop Sam-drop-2026-09-28-XXXX.pnp-drop.key
+   pnp --drop-notice Sam-drop-2026-09-28-XXXX.pnp-drop --identity Sam.pnp-id -f
    ```
-   In the interactive mode, `R` has **Make a drop bundle** and **Retire drop keys early**.
+   In the interactive mode, `R` has **Make a drop bundle**, **Retire drop keys early** and **Make a drop
+   notice**. [An example drop page](https://pnp.regulusarms.com/drop-example.html) shows all of it.
 
 **Why it's built this way:** strangers can't share out single-use keys among themselves without clashing, so each
-week has one key that every sender uses (the three KEMs are designed for many messages to one key). Each key's
+week has one key that every sender uses (the KEMs are designed for many messages to one key). Each key's
 private half is destroyed a week after its own week ends, so what one stolen key opens is about two weeks of tips.
 
 **What it can't do:** a drop key gives up forward secrecy for its lifetime: whoever takes Sam's private drop bundle

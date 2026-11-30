@@ -678,8 +678,8 @@ puts a bundle of
 .I N
 keys for the drop's owner inside the package, so they can answer; you keep its private half,
 .IR FILE .pnp.reply.pnp\-bundle.key .
-Decrypting a drop package (\fB\-d\fR, with the private drop bundle) checks the tag, then the signature against the
-identity inside; it writes the file,
+Decrypting a drop package (\fB\-d\fR, with the private drop bundle) checks the tag and the signature of the
+identity inside (v2: both before decrypting anything); it writes the file,
 .IR FILE .from.pnp\-id.pub
 (the sender's public identity) and, if one came,
 .IR FILE .reply.pnp\-bundle .

@@ -930,8 +930,10 @@ static int cmd_retire(const char *path, const struct ropts *o)
              n == 1 ? "" : "s", from, to, path, n == 1 ? "it" : "them");
     else
         note("keys %ld to %ld of %s were already destroyed", from, to, path);
-    note("senders still have the public drop bundle: publish a new one, and say which keys are retired (pnp "
-         "--remote-sign --text makes a signed statement)");
+    size_t pl = strlen(path); /* the public drop bundle: the private one's name without ".key" */
+    int pub_len = pl > 4 && !strcmp(path + pl - 4, ".key") ? (int)(pl - 4) : (int)pl;
+    note("senders still have the public drop bundle: publish a new drop notice (pnp --drop-notice %.*s --identity "
+         "YOUR.pnp-id -f), which pnp --to checks, so that it refuses the retired keys", pub_len, path);
     return 0;
 }
 

@@ -30,6 +30,9 @@ What changed in each version of pnp, newest first.
   - X25519, Ed25519 and SHA-512 are pnp's own (src/c25519.c, src/sha512.c), checked against RFC 7748's and RFC
     8032's examples and an independent implementation, with strict Ed25519 verification and the secret-dependent
     steps checked for conditional jumps.
+- **Site:** the example drop page now shows Remote v2 (fingerprint in words, a drop notice pnp checks), made with
+  real pnp output; the v1 example stays at
+  [drop-example-v1.html](https://pnp.regulusarms.com/drop-example-v1.html).
 - `--fingerprint` and `--bundle-info` now say which version a fingerprint is (`(v1 fingerprint)`, `(v2
   fingerprint)`) and add the words on a second line.
 
