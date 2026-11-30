@@ -20,6 +20,8 @@
   (SLH-DSA), so that recovering a file costs as much as possible. Computationally secure only, never part of the
   P = NP claim.
 
+>pnp is still in alpha: neither PNP Native's nor PNP Remote's file formats are final.
+
 For Debian, Ubuntu, Linux Mint and other Debian-based systems.
 
 > When you can meet, eliminate the mathematical problem. When you cannot meet, make the mathematical problem as
