@@ -38,9 +38,22 @@ packages holding several files since 0.1.1-alpha.2 ([docs/remote.md](docs/remote
 
 - [ ] **An experimental profile:** oversized, non-standard parameters (larger FrodoKEM and Classic McEliece
   instances), clearly labelled as having no validated security estimate.
-- [ ] **Drop notices:** a signed, dated statement from a drop bundle's owner that pnp reads before sending (the
-  current bundle, keys retired early), so a retired drop bundle is refused instead of relying on senders reading a
-  web page.
+- [ ] **PNP Remote v2: hard to trace, hard to fake, hard to break.** X25519 as a fourth key encapsulation beside
+  Classic McEliece, FrodoKEM and ML-KEM, and every signature made with both Ed25519 and SLH-DSA (both must verify).
+  The sender's identity and signature travel encrypted in every package, so an observer can't tell who sent it,
+  and the signature is checked before anything is decrypted. v1 files stay readable.
+- [ ] **Easier checks of a drop bundle (with v2).** A source who downloads a drop bundle has to check one thing,
+  the owner's fingerprint, against somewhere the download page doesn't control. To make that exact and hard to
+  skip:
+  - comparing a fingerprint pasted from a second source exactly (`--expect`), instead of by eye;
+  - the fingerprint also shown as 20 words, easier to print and read aloud;
+  - drop notices: a signed, dated statement from the owner that pnp reads before sending (the current bundle, keys
+    retired early), so an outdated or retired drop bundle is refused instead of relying on senders reading a web
+    page;
+  - a loud warning when a bundle's owner has the name of an identity you trust but a different fingerprint.
+- [ ] **Endorsements (later):** an organisation's identity vouching for its members' identities, so that one
+  widely published fingerprint (a newspaper's, printed in every issue) lets a source check its journalists. pnp
+  would always say whose word it is taking.
 - [ ] **Re-reading the standards against the code:** FIPS 202, 203 and 205 and the FrodoKEM and Classic McEliece
   specifications, line by line (today the code agrees byte for byte with OpenSSL and liboqs on test vectors).
 - [ ] **Constant-time checks for the new code:** the compiler check that guards the MAC (docs/constant-time.md),
