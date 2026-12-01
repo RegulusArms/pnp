@@ -72,9 +72,15 @@ jobs:
 
   sanitize:
     # the same tests built with AddressSanitizer and UndefinedBehaviorSanitizer: memory errors and undefined behaviour
-    # fail the run. On the newest compiler only; a job of its own, since it's the slowest (ASan makes everything ~5x
-    # slower), so it runs beside the test matrix instead of after the 26.04 tests.
+    # fail the run. On the newest compiler only; jobs of their own, since they're the slowest (ASan makes everything
+    # ~5x slower), so they run beside the test matrix instead of after the 26.04 tests. Split by part of tests/run.sh,
+    # each on its own runner: the two Remote parts take ~20 minutes each under the sanitizers, the rest less together.
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        parts: ["remote", "remote2", "unit core hidden group build"]
+    name: sanitize (${{ matrix.parts }})
     container: mirror.gcr.io/library/ubuntu:26.04
     steps:
       - uses: actions/checkout@v7
@@ -86,7 +92,7 @@ jobs:
         run: |
           useradd -m tester
           chown -R tester .
-          su tester -c "make -j$(nproc) sanitize"
+          su tester -c "make -j$(nproc) sanitize SAN_PARTS='${{ matrix.parts }}'"
 
   analyze:
     # static analysis: gcc -fanalyzer, cppcheck, clang's scan-build (make analyze). Any finding fails the run.

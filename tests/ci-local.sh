@@ -129,13 +129,16 @@ if want test; then
     done
 fi
 if want sanitize; then
-    job sanitize "$MIRROR/ubuntu:26.04" '
-        sh .github/apt-mirror.sh && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential
-        useradd -m tester
-        chown -R tester .
-        su tester -c "make -j$(nproc) sanitize"
-    ' &
-    pids+=($!)
+    # split by part of tests/run.sh, as deb.yml's matrix is
+    for parts in "remote" "remote2" "unit core hidden group build"; do
+        job "sanitize-${parts%% *}" "$MIRROR/ubuntu:26.04" '
+            sh .github/apt-mirror.sh && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential
+            useradd -m tester
+            chown -R tester .
+            su tester -c "make -j$(nproc) sanitize SAN_PARTS='"'$parts'"'"
+        ' &
+        pids+=($!)
+    done
 fi
 if want analyze; then
     job analyze "$MIRROR/ubuntu:26.04" '

@@ -25,11 +25,19 @@ PNP="$B/pnp-test"
 PARTS=(unit core hidden group remote remote2 build)
 
 if (($# == 0)); then
-    # every part side by side; the longest (Remote v1 and v2, then groups) start first
+    # every part side by side (or those PNP_TEST_PARTS names, as make sanitize SAN_PARTS=... gives it: CI splits the
+    # sanitizer run into jobs that way); the longest (Remote v1 and v2, then groups) start first
+    if [[ -n ${PNP_TEST_PARTS:-} ]]; then
+        read -ra PARTS <<<"$PNP_TEST_PARTS"
+        for p in "${PARTS[@]}"; do
+            [[ " unit core hidden group remote remote2 build " == *" $p "* ]] || { echo "no such part: $p"; exit 2; }
+        done
+    fi
     L="$(mktemp -d)"
     trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$L"' EXIT
     width=${PNP_TEST_JOBS:-$(nproc 2>/dev/null || echo 1)}
     for p in remote remote2 group unit core hidden build; do
+        [[ " ${PARTS[*]} " == *" $p "* ]] || continue
         while (($(jobs -rp | wc -l) >= width)); do wait -n; done
         (
             start=$SECONDS
