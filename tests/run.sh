@@ -56,7 +56,13 @@ if (($# == 0)); then
 fi
 
 fails=0
-check() { if eval "$1"; then echo "PASS $2"; else echo "FAIL $2"; fails=$((fails + 1)); fi; }
+# a check reached more than 60 s after the one before is marked SLOW (with its setup), so a stall shows in the log
+last_check=$SECONDS
+check() {
+    if eval "$1"; then echo "PASS $2"; else echo "FAIL $2"; fails=$((fails + 1)); fi
+    if ((SECONDS - last_check > 60)); then echo "SLOW $((SECONDS - last_check)) s up to the check above"; fi
+    last_check=$SECONDS
+}
 
 T="$(mktemp -d)"
 trap 'kill $(jobs -p) 2>/dev/null; chmod -R u+rwX "$T"; rm -rf "$T"' EXIT

@@ -2,6 +2,16 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.12
+
+- **Fixed: reading a text identity or signature could write one or two bytes past the end of a buffer.** When the
+  base64 block left out its closing `=` padding, pnp decoded one or two bytes more than the block holds. Such text
+  was always refused, but the write itself was out of bounds. Since 0.1.1-alpha.2 this affected `--trust -`,
+  `--remote-verify` and anything else that reads the text form. pnp now refuses the text before decoding it. Found
+  by the fuzzer; the input is kept in tests/fuzz/regress/.
+- For developers: fixed a decoy test that failed about once in a hundred runs, when no gap was left that could hold
+  its range.
+
 ## 0.1.1-alpha.11
 
 - **PNP Remote v2, the new default: hard to trace, hard to fake, hard to break** (docs/remote.md, the formats in the

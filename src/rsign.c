@@ -261,6 +261,9 @@ static int unb64(const char *s, size_t n, uint8_t *out, size_t want)
 {
     if (n % 4 || n / 4 * 3 < want || n / 4 * 3 - want > 2 || n != (want + 2) / 3 * 4)
         return -1;
+    /* the last group must carry exactly this much padding: with less it would decode past want bytes (out holds
+     * only want), with more it would decode fewer */
+    int need_pad = (int)(n / 4 * 3 - want);
     size_t o = 0;
     for (size_t i = 0; i < n; i += 4) {
         uint32_t v = 0;
@@ -276,6 +279,8 @@ static int unb64(const char *s, size_t n, uint8_t *out, size_t want)
                 return -1;
             v = v << 6 | (uint32_t)(p - B64);
         }
+        if (i + 4 == n && pad != need_pad)
+            return -1;
         uint8_t t[3] = {(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
         for (int j = 0; j < 3 - pad; j++)
             out[o++] = t[j];
