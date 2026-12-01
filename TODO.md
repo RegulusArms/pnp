@@ -38,6 +38,14 @@ packages holding several files since 0.1.1-alpha.2, and Remote v2 (X25519 and Ed
 inside every package, fingerprints in words, `--expect`, upgrade statements, drop notices) since 0.1.1-alpha.11
 ([docs/remote.md](docs/remote.md)). Still to come:
 
+- [ ] **Wipe what Ed25519 signing leaves on the stack:** the point-addition, multiplication and packing helpers
+  leave key-dependent intermediate values behind (none of them the key or the nonce). The X25519 code already wipes
+  its own; signing should match it, with a test that no key-dependent bytes remain after a signature.
+- [ ] **Say what a bundle gives away about the packages sent with it:** every package carries its bundle ID and key
+  number in the clear, so packages from one bundle can be linked and counted, and anyone who has seen a paired
+  bundle can tell who sent a package and to whom. docs/remote.md's "Hard to trace" should say so (a drop sender
+  stays hidden either way), and the format may replace the bundle ID with a random tag for each key.
+- [ ] **"1 key", not "1 keys",** in the messages of `--remote-keygen`, `--remote-drop` and `--retire-drop`.
 - [ ] **An experimental profile:** oversized, non-standard parameters (larger FrodoKEM and Classic McEliece
   instances), clearly labelled as having no validated security estimate.
 - [ ] **A reference decryptor and composition test vectors for Remote:** a short script, written from
