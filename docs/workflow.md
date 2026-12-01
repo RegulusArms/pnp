@@ -434,9 +434,9 @@ time.
    pnp --remote-identity Sam             # Sam.pnp-id (private) + Sam.pnp-id.pub; prints the fingerprint
    ```
 2. **Trust.** Each compares the other's fingerprint over another channel, here a video call where they read its
-   20 words aloud, and gives what they heard to pnp, which compares it exactly before asking for `yes`:
+   40 words aloud, and gives what they heard to pnp, which compares it exactly before asking for `yes`:
    ```
-   pnp --trust Rae.pnp-id.pub --expect "the 20 words Rae read out"
+   pnp --trust Rae.pnp-id.pub --expect "the 40 words Rae read out"
    ```
 3. **A bundle of single-use keys.** Sam makes keys that only Rae can send to him with, and sends Rae the public
    bundle:
@@ -490,7 +490,7 @@ anyone may send with, one key per week.
    ```
 2. **Trust.** Kit gives pnp the words printed under the column, and pastes Sam's identity text:
    ```
-   pnp --trust - --expect "the 20 words from the column"   # paste, pnp compares exactly, type yes
+   pnp --trust - --expect "the 40 words from the column"   # paste, pnp compares exactly, type yes
    ```
 3. **Sending.** Kit sends with this week's key. pnp first checks the drop notice beside the bundle (that this is
    Sam's current bundle, and this week's key isn't retired), then makes a new identity just for this package and

@@ -2,7 +2,8 @@
 
 The files of [remote.md](remote.md): computationally secure only, each with its own magic so that none is ever
 taken for a Native file, and none of one version for the other. Numbers are little-endian; days are
-counted from 1970-01-01 (UTC). Labels are UTF-8, 1-64 bytes, zero-padded, with no NUL inside.
+counted from 1970-01-01 (UTC). Labels are UTF-8, 1-64 bytes, zero-padded, with no NUL inside; pnp makes them
+without control characters (C0, DEL, C1) and shows any it reads with those as `?`.
 
 - [Remote v2](#remote-v2) (`PNP...002`, since 0.1.1-alpha.11, the only version since 0.1.1-alpha.13): four key
   encapsulations, composite signatures, the sender sealed inside every package.
@@ -36,15 +37,22 @@ edge cases doesn't matter; strictness removes malleability.
 
 ### Composite signatures
 
-Every v2 signature, for a context string *ctx* and a 64-byte digest *d* (always SHA3-512 of what is signed):
+Every v2 signature, for a context string *ctx* and a message *m* (what is signed; each file below says what that
+is), uses two digests of *m*, from two hash families:
 
 ```
-E = Ed25519.sign(sk_E, "PNP composite v2" || LEN8(ctx) || ctx || d)
-S = SLH-DSA.sign(sk_S, d, context = ctx)
+D = SHA3-512(m) || SHA-512(m)                         128 bytes
+E = Ed25519.sign(sk_E, "PNP composite v2" || LEN8(ctx) || ctx || D)
+S = SLH-DSA.sign(sk_S, SHA3-512(m), context = ctx)
 signature = E (64) || S (29,792)                      29,856 bytes
 ```
 
-A verifier checks both and refuses if either fails. The contexts, one per kind of file, are "PNP Remote bundle v2",
+A verifier checks both and refuses if either fails. Ed25519 signs both digests, so a forgery of that half needs a
+collision in SHA3-512 *and* in SHA-512 (concatenation keeps collision resistance while either hash has it:
+[research.md](research.md#hash-combiners)), or a break of Ed25519 or SHA-512 itself. SLH-DSA is built from SHAKE256
+throughout, so its half signs the SHA3-512 digest alone. Until 0.1.1-alpha.13 Ed25519 signed "PNP composite v2" ||
+LEN8(ctx) || ctx || SHA3-512(m); such signatures no longer verify (v2 files made before 0.1.1-alpha.14 aren't
+read). The contexts, one per kind of file, are "PNP Remote bundle v2",
 "PNP Remote drop bundle v2", "PNP Remote package v2" and "PNP Remote signature v2" (and "PNP identity upgrade v2",
 retired with v1); no v1 context ends in "v2", so no v1 signature passed for a v2 one or the other way round.
 
@@ -67,13 +75,25 @@ Locked: `PNPIP002`, the 52-byte protection block ([format.md](format.md#protecte
 the magic under ChaCha20 (the protection key, nonce 0): 289 bytes. The two private keys are independent: each comes
 from its own bytes of pnp's random sources.
 
-**Fingerprint (v2):** SHAKE256("PNP identity v2" || SLH-DSA public key || Ed25519 public key), 32 bytes.
+**Fingerprint (v2):** 64 bytes, from two hash families side by side, with I = "PNP identity v2" || SLH-DSA public
+key || Ed25519 public key:
 
-**In words:** the same 32 bytes as a big-endian number written in base 7776, most significant digit first, as
-exactly 20 digits (leading zeros kept); digit *d* is line *d*, counting from 0, of the EFF large word list
-(`data/eff_large_wordlist.txt`: `abacus` is 0, `zoom` 7775). 7776^20 > 2^256, so all 256 bits are kept and the
-first word is always among the first 1,379. Reading: words separated by any whitespace, any case, each in the list,
-exactly 20, and the value below 2^256. v1 fingerprints were written in words the same way.
+```
+fingerprint = SHAKE256(I, 32 bytes) || the first 32 bytes of SHA-512(I)
+```
+
+Shown as 32 groups of 4 hex digits. A second identity with someone's fingerprint, or two identities with one, has
+to match both halves, so it needs a second preimage (or a collision) in SHAKE256 *and* in SHA-512 truncated to 256
+bits; with one of the two hashes broken outright, the other still stands at its full 256-bit strength
+([remote.md](remote.md#remote-v2-hard-to-trace-hard-to-fake-hard-to-break)). Up to 0.1.1-alpha.13 the fingerprint was the SHAKE256 half
+alone (32 bytes, 20 words); identities trusted then are filed under that half (see [state files](#state-files)).
+
+**In words:** the same 64 bytes as a big-endian number written in base 7776, most significant digit first, as
+exactly 40 digits (leading zeros kept); digit *d* is line *d*, counting from 0, of the EFF large word list
+(`data/eff_large_wordlist.txt`: `abacus` is 0, `zoom` 7775). 7776^40 > 2^512, so all 512 bits are kept and the
+first word is always among the first 245. Reading: 128 hex digits (spaces allowed), or words separated by any
+whitespace, any case, each in the list, exactly 40, and the value below 2^512. v1 fingerprints (32 bytes) were
+written in 20 words the same way.
 
 **Upgrade statement** (`NAME.pnp-id-upgrade`, 30,178 bytes; retired with v1 in 0.1.1-alpha.13, refused by its
 magic since):
@@ -83,7 +103,7 @@ magic since):
 | 0 | 8 | `PNPIU002` |
 | 8 | 141 | the v1 public identity (`PNPIK001`) |
 | 149 | 173 | the v2 public identity (`PNPIK002`); its SLH-DSA key must equal the v1 one's |
-| 322 | 29,856 | composite signature, context "PNP identity upgrade v2", of SHA3-512(bytes 0-321) |
+| 322 | 29,856 | composite signature, context "PNP identity upgrade v2", of SHA3-512(bytes 0-321) (the form before 0.1.1-alpha.14) |
 
 The SLH-DSA half is made with the key both identities share, so the v1 identity signs the upgrade; the Ed25519 half
 shows that whoever made it holds the new key. `--trust` took the v2 identity without a new fingerprint check only
@@ -110,10 +130,10 @@ stored; it is X25519(private key, 9).
 | 36 | 64 | the owner's SLH-DSA public key |
 | 100 | 32 | the owner's Ed25519 public key |
 | 132 | 1 + 64 | the owner's label (length, then label) |
-| 197 | 32 | the v2 fingerprint of the identity it's for |
-| 229 | 27 | reserved (0) |
-| 256 | N x 1,380,944 | key sets |
-| end - 29,856 | 29,856 | composite signature, "PNP Remote bundle v2", of SHA3-512 of everything before it |
+| 197 | 64 | the v2 fingerprint of the identity it's for |
+| 261 | 27 | reserved (0) |
+| 288 | N x 1,380,944 | key sets |
+| end - 29,856 | 29,856 | composite signature, "PNP Remote bundle v2", of everything before it |
 
 **Drop bundle, public** (`*.pnp-drop`): key *i* (from 0) is for days start + *i* x D to start + (*i* + 1) x D - 1.
 
@@ -129,16 +149,32 @@ stored; it is X25519(private key, 9).
 | 104 | 32 | the owner's Ed25519 public key |
 | 136 | 1 + 64 | the owner's label |
 | 201 | 4 | grace: days each key's private half is kept after its days end (0-365) |
-| 205 | 51 | reserved (0) |
-| 256 | N x 1,380,944 | key sets |
-| end - 29,856 | 29,856 | composite signature, "PNP Remote drop bundle v2" |
+| 205 | 83 | reserved (0) |
+| 288 | N x 1,380,944 | key sets |
+| end - 29,856 | 29,856 | composite signature, "PNP Remote drop bundle v2", of everything before it |
 
-**Private halves** (`*.pnp-bundle.key`, `*.pnp-drop.key`, 0600): v1's layouts exactly (below), with the magics
-`PNPRS002` (locked `PNPRP002`) and `PNPRK002` (locked `PNPRL002`) and v2 slots of 64,088 bytes. Locked, slot *i*
-is under ChaCha20 with the protection key and nonce LE32(*i* + 1).
+Until 0.1.1-alpha.13 both headers were 256 bytes (a paired bundle's "for" fingerprint 32 bytes at 197).
+
+**Key bundle, private** (`*.pnp-bundle.key`, 0600):
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 8 | `PNPRS002` (`PNPRP002`: locked) |
+| 8 | 16 | bundle ID |
+| 24 | 4 | N |
+| 28 | 4 | expires (days; 0: never) |
+| 32 | 64 | the v2 fingerprint of the identity it's for (whose signatures packages must carry) |
+| 96 | 52 | locked only: the protection block |
+| then | N | state bytes: 0 unused, 1 used (its slot is zeros) |
+| then | N x 64,088 | slots |
+
+**Drop bundle, private** (`*.pnp-drop.key`, 0600): `PNPRK002` (locked `PNPRL002`), bundle ID (16), N (4), start
+(4), D (4), grace (4), zeros to 96 bytes; then as above (protection block when locked, N state bytes: 0 live, 1
+destroyed; slots). Locked, slot *i* (from 0) is under ChaCha20 with the protection key and nonce LE32(*i* + 1).
+Until 0.1.1-alpha.13 both private headers were 64 bytes (v1's layout below, the fingerprint 32 bytes).
 
 **Reading a bundle:** the magic picks the version and kind; N, D, grace and the label within their ranges; the file
-exactly 256 + N x 1,380,944 + 29,856 bytes; the composite signature; then every key set's X25519 key not of low
+exactly 288 + N x 1,380,944 + 29,856 bytes; the composite signature; then every key set's X25519 key not of low
 order. Any failure refuses the whole bundle.
 
 ### Packages
@@ -157,10 +193,12 @@ an observer sees a header, a container and a tag of the same size either way.
 | 23,500 | 32 | X25519 ephemeral public key |
 | 23,532 | 8 | n, the container size (a power of two from 1 MiB, or `--size`; at most 256 GiB) |
 | 23,540 | 30,018 | the sealed signature header: ChaCha20 (nonce 1) of the fields below |
-| 53,558 | n - 16 | the container: ChaCha20 (nonce 0) of the contents' length (8), the contents, zeros |
-| 53,542 + n | 16 | the tag, XORed with the tag pad |
+| 53,558 | 16 | the sealed header's tag, XORed with its tag pad |
+| 53,574 | n - 16 | the container: ChaCha20 (nonce 0) of the contents' length (8), the contents, zeros |
+| 53,558 + n | 16 | the tag, XORed with the tag pad |
 
-The package is n + 53,558 bytes. Bytes 0-23,539 are the clear header.
+The package is n + 53,574 bytes. Bytes 0-23,539 are the clear header. (Until 0.1.1-alpha.13 there was no sealed
+header's tag: the container started at 53,558.)
 
 **Sealed signature header** (30,018 bytes before encryption):
 
@@ -170,10 +208,10 @@ The package is n + 53,558 bytes. Bytes 0-23,539 are the clear header.
 | 1 | 64 | the sender's SLH-DSA public key |
 | 65 | 32 | the sender's Ed25519 public key |
 | 97 | 1 + 64 | the sender's label (length, then label, zero-padded) |
-| 162 | 29,856 | composite signature, "PNP Remote package v2", of *d* |
+| 162 | 29,856 | composite signature, "PNP Remote package v2", of *m* below |
 
-*d* = SHA3-512(clear header (23,540 bytes) || sealed header bytes 0-161 as they are before encryption || the
-**encrypted** container (n - 16 bytes)).
+*m* = clear header (23,540 bytes) || sealed header bytes 0-161 as they are before encryption || the **encrypted**
+container (n - 16 bytes): the composite signs its two digests D.
 
 **Contents** (inside the container, after its 8-byte length field; the length is at most n - 24):
 
@@ -186,17 +224,25 @@ The package is n + 53,558 bytes. Bytes 0-23,539 are the clear header.
 **Keys:**
 
 ```
-ChaCha20 key (32) || MAC key (32) || tag pad (16) = SHAKE256_80(
+ChaCha20 key (32) || MAC key (32) || tag pad (16) || header MAC key (32) || header tag pad (16) = SHAKE256_128(
     "PNP Remote v2" || ss_McEliece || ss_FrodoKEM || ss_ML-KEM || ss_X25519
     || clear header (bytes 0-23,539: every ciphertext, the ephemeral X25519 key, n)
     || SHA3-256(pk_McEliece) || SHA3-256(pk_FrodoKEM) || SHA3-256(pk_ML-KEM) || pk_X25519)
 ```
 
+(Until 0.1.1-alpha.13: SHAKE256_80, the first three parts only.)
+
 ss_X25519 is X25519(ephemeral private key, the recipient's X25519 key) on the sender's side and X25519(the
 recipient's private key, the ephemeral public key) on the recipient's. The X25519 public keys go into the combiner
-raw, as X-Wing does: a Diffie-Hellman shared secret alone isn't bound to the exchange. The MAC key's halves have
-their top bits cleared (a key whose half is then zero is refused, chance 2^-126). One ChaCha20 key, two streams:
-nonce 0 for the container, nonce 1 for the sealed header, each used once.
+raw, as X-Wing does: a Diffie-Hellman shared secret alone isn't bound to the exchange. Each MAC key's halves have
+their top bits cleared (a key with a half equal to 2^127 - 1 is refused, chance 2^-125 in all). One ChaCha20 key,
+two streams: nonce 0 for the container, nonce 1 for the sealed header, each used once.
+
+**Sealed header's tag:** the MAC, under the header MAC key, of the encrypted sealed header (30,018 bytes), XORed
+with the header tag pad. The recipient checks it before reading anything in the sealed header. ChaCha20 is
+malleable: without it, a changed byte of the sealed header would reach the parser, and which error came back would
+tell whoever changed it something about the plaintext (a name's length, each of its bytes, by guessing and
+watching the zero-padding check). With it, any change gives the same error, and the key is kept.
 
 **Tag:** the MAC of clear header || encrypted container || encrypted sealed header (23,540 + n - 16 + 30,018
 bytes), XORed with the tag pad. That isn't the order of the file: the sender can sign only once the container is
@@ -204,11 +250,12 @@ encrypted, so it MACs in that order in its one pass and writes the sealed header
 
 **Receiving, in order:** (1) the header's magic, bundle ID, key number and n, and the file's size; (2) the private
 bundle with that ID (a drop key past its days + grace is destroyed and the package refused); (3) the four
-decapsulations and the keys; (4) the sealed header: its kind and label valid, and, for a bundle made for one
-person, the sender's v2 fingerprint equal to the bundle's "for" fingerprint, or the package is refused before the
-container is read; (5) pass 1: one read of the encrypted container, computing the tag and *d*; the tag, then the
-composite signature against the keys in the sealed header; nothing decrypted yet; (6) pass 2: decrypt into part
-files, recomputing the tag and *d*; the outputs go in place only if both equal pass 1's. Then a paired key's slot
+decapsulations and the keys; (4) the sealed header's tag; (5) the sealed header: its kind and label valid, and,
+for a bundle made for one person, the sender's v2 fingerprint equal to the bundle's "for" fingerprint, or the
+package is refused before the container is read (no error names what the sealed header says until the signature
+checks out); (6) pass 1: one read of the encrypted container, computing the tag and D; the tag, then the composite
+signature against the keys in the sealed header; nothing decrypted yet; (7) pass 2: decrypt into part files,
+recomputing the tag and D; the outputs go in place only if both equal pass 1's. Then a paired key's slot
 is destroyed (zeroed, then its state byte set).
 
 **Size:** n - 16 bytes under one ChaCha20 stream keep n at most 256 GiB for every package, drops included.
@@ -226,7 +273,7 @@ is destroyed (zeroed, then its state byte set).
 | 78 | 64 | the signer's SLH-DSA public key |
 | 142 | 32 | the signer's Ed25519 public key |
 | 174 | 8 | the signed content's length |
-| 182 | 29,856 | composite signature, "PNP Remote signature v2", of SHA3-512(bytes 0-181 \|\| SHA3-512(content)) |
+| 182 | 29,856 | composite signature, "PNP Remote signature v2", of *m* = bytes 0-181 \|\| D(content) (the content's two digests, 128 bytes) |
 
 **Text forms:** as v1's (below), with the algorithm line `PNP Remote v2, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s
 + Ed25519)`, the v2 fingerprint, and a `Words:` line (the fingerprint in words) right after the `Fingerprint:` line.
@@ -237,8 +284,8 @@ included, and refuses the text unless they match exactly.
 -----BEGIN PNP PUBLIC IDENTITY-----
 Identity: PNP Remote v2, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s + Ed25519)
 Name: LABEL
-Fingerprint: 16 groups of 4 hex digits
-Words: 20 words
+Fingerprint: 32 groups of 4 hex digits
+Words: 40 words
 Made: YYYY-MM-DD
 (an empty line)
 the 173-byte public identity in base64, 64 characters a line
@@ -250,7 +297,7 @@ the 173-byte public identity in base64, 64 characters a line
 ```
 PNP drop notice
 Owner: LABEL
-Fingerprint: the owner's fingerprint (16 groups of 4 hex digits)
+Fingerprint: the owner's fingerprint (32 groups of 4 hex digits)
 Drop bundle: the bundle ID (32 hex digits)
 SHA3-256: of the public drop bundle file (64 hex digits)
 Keys: N, D day(s) each, FIRST to LAST
@@ -494,7 +541,7 @@ Under `$XDG_STATE_HOME/pnp` (`~/.local/state/pnp`), folders 0700, files 0600:
 
 | Path | What |
 | --- | --- |
-| `identities/FINGERPRINT.pnp-id.pub` | the identities you trust (`--trust`), each its public identity file, named by its own fingerprint in hex. A v1 identity trusted before 0.1.1-alpha.13 may still be there; it no longer matches anything (pnp can't read it), and can be deleted. |
+| `identities/FINGERPRINT.pnp-id.pub` | the identities you trust (`--trust`), each its public identity file, named by its own fingerprint in hex (128 digits). An identity trusted before 0.1.1-alpha.14 is named by the 32-byte fingerprint of then, which is today's first half; pnp still finds it there, and takes it only if the whole fingerprint matches. A v1 identity trusted before 0.1.1-alpha.13 may still be there; it no longer matches anything (pnp can't read it), and can be deleted. |
 | `remote/BUNDLEID` | the sender's record of a bundle made for them: one byte per key, 1 once used (set and synced before a package is written) |
 | `drops` | the private drop bundles made here, one absolute path per line: their keys are destroyed when their time is over, at every run |
 

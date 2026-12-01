@@ -8,7 +8,7 @@
 [![C11, libc only](https://img.shields.io/badge/C11-libc%20only-A8B9CC?logo=c&logoColor=white)](#building-from-source)
 [![License: MIT](https://img.shields.io/github/license/RegulusArms/pnp)](LICENSE)
 
-**Version 0.1.1-alpha.13**: early alpha. See [Installing](#installing).
+**Version 0.1.1-alpha.14**: early alpha. See [Installing](#installing).
 
 **Two experimental cryptography and communications suites in one tool, one for each of two futures:**
 
@@ -346,7 +346,7 @@ described in [docs/remote-format.md](docs/remote-format.md).
   made for before anything is decrypted; the signature travels sealed inside the package.
 - **Signed files and messages:** a remote identity signs a file (`--remote-sign`, a `.pnp-rsig` beside it) or a
   message as text to paste into mail or chat (`--text`; about 41 KB, since hash-based signatures are large).
-- **Fingerprints compared by people**, never trusted automatically: shown in hex and as 20 words, compared exactly
+- **Fingerprints compared by people**, never trusted automatically: shown in hex and as 40 words, compared exactly
   with `--expect`, with a loud warning when a new identity borrows a trusted one's name. Carrying the `.pub` file on
   a pad from a meeting is the strongest way.
 - **Size hidden** like a Native container (powers of two, at least 1 MiB).

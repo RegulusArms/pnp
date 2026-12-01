@@ -287,7 +287,8 @@ re-reading each against the code is listed in TODO.md.
     the initial value, 6.4.2: the computation).
   - Checked: Python's hashlib on 13 lengths around the 128-byte block, whole and fed in pieces, and the "abc"
     example, in tests/test_pq.c. Written from knowledge of the standard; not yet re-read against it.
-  - Where: src/sha512.c (Ed25519's hash).
+  - Where: src/sha512.c (Ed25519's hash; and since 0.1.1-alpha.14 the second half of every v2 fingerprint and of
+    every composite signature's digests, src/remote.c).
 - **TweetNaCl:** D. J. Bernstein, W. Janssen, T. Lange, P. Schwabe, "TweetNaCl: a crypto library in 100 tweets",
   LATINCRYPT 2014, LNCS 8895 (pages and DOI from memory: still to pin).
   - Used: the field representation mod 2^255 - 19 (16 signed 64-bit limbs of 16 bits), its carry (a floor division
@@ -314,11 +315,51 @@ re-reading each against the code is listed in TODO.md.
   - Where: src/c25519.c (pnp_ed25519_verify), tests/test_pq.c's strictness cases.
 - **The `cryptography` package** (Python Cryptographic Authority), version 3.4.8 on the development machine, over
   OpenSSL: the source of the X25519 and Ed25519 vectors in tests/c25519_vectors.h (tests/c25519_vectors.py, with
-  hashlib for SHA-512).
-- **Composite signatures:** pnp's "PNP composite v2" construction (docs/remote-format.md) signs the same digest with
-  both schemes under the same context, the Ed25519 half with its own prefix. How the IETF's composite-signature
-  draft (draft-ietf-lamps-pq-composite-sigs) separates its halves hasn't been read yet (still to pin, version to
-  choose).
+  hashlib for SHA-512, and for the fingerprint and composite-digest vectors).
+- **RFC 10073 (composite ML-DSA):** M. Ounsworth, J. Gray, M. Pala, J. Klaußner, S. Fluhrer, "Composite
+  Module-Lattice-Based Digital Signature Algorithm (ML-DSA) for Use in X.509 Public Key Infrastructure", RFC 10073,
+  IETF, November 2026 (published from draft-ietf-lamps-pq-composite-sigs-19).
+  https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-sigs/. Read on 2026-12-01: sections 1.3, 2.1, 2.2,
+  3.2, 3.3, 4 and 6 of the datatracker text (not the whole document).
+  - Used: the shape of the composite message, M' = Prefix || Label || len(ctx) || ctx || PH(M) with len(ctx) one
+    byte and ctx at most 255 bytes, which both component algorithms sign (section 2.1, signing step 4); the
+    security statement that a composite is EUF-CMA "if at least one of its component algorithms is EUF-CMA secure
+    and the pre-hashed message representative PH is collision resistant" (section 1.3); and the choice of SHA-512
+    as PH for the Ed25519 composites (section 6), matching RFC 8032.
+  - pnp's changes: its own prefix ("PNP composite v2") and no separate label; PH(m) is two digests, SHA3-512(m) ||
+    SHA-512(m), so that the collision-resistance condition above holds while either hash family does (the
+    combiners below), where the RFC uses one hash per composite; the SLH-DSA half signs SHA3-512(m) alone, since
+    SLH-DSA-SHAKE is built from SHAKE256 anyway. Before 0.1.1-alpha.14 both halves signed SHA3-512(m) alone.
+  - Where: src/remote.c (rm_dg, ed_message, rm_csign, rm_cverify), src/rsign.c, tests/test_pq.c (test_composite).
+
+### Hash combiners
+
+Used for Remote v2's fingerprints and composite digests (0.1.1-alpha.14): two hashes side by side, so that a
+weakness in one family (SHA-3 or SHA-2) isn't enough.
+
+- **Fischlin, Lehmann and Pietrzak 2008:** M. Fischlin, A. Lehmann, K. Pietrzak, "Robust Multi-Property Combiners
+  for Hash Functions Revisited", ICALP 2008, LNCS 5126 (DOI 10.1007/978-3-540-70583-3_53 from a search result;
+  pages still to pin). Read: the authors' version, https://ir.cwi.nl/pub/13783/13783A.pdf, abstract and section 1.
+  The full version: "Robust Multi-Property Combiners for Hash Functions", Journal of Cryptology 27(3), 2014
+  (DOI 10.1007/s00145-013-9148-7 from a search result; pages still to pin), IACR ePrint 2016/723 (abstract page
+  read, not the paper).
+  - Used: the concatenation combiner C(M) = H0(M) || H1(M) "preserves the property of being collision-resistant
+    (CR) and target collision-resistant (TCR), because a collision M != M' for the combiner is always also a
+    collision for both components" (section 1), and also preserves the MAC property, but not pseudorandomness
+    (the XOR combiner does that, and doesn't preserve CR). pnp needs only collision resistance (and second
+    preimages, which the same argument covers: a second preimage for C is one for both components) from it.
+  - pnp's changes: none to the combiner; the fingerprint truncates each half to 256 bits, so a broken hash leaves
+    the other's 256-bit half, not a 512-bit one.
+  - Where: src/remote.c (rm_fingerprint2, rm_dg).
+- **Pietrzak 2008:** K. Pietrzak, "Compression from Collisions, or why CRHF Combiners have a Long Output", CRYPTO
+  2008 (LNCS volume, pages and DOI still to pin). Read: the authors' version, https://ir.cwi.nl/pub/13776/13776A.pdf,
+  abstract and section 1.
+  - Used: that a robust black-box combiner for collision resistance can't have an output much shorter than the
+    concatenation's: for two components of output length l, none with output 2l - omega(log l) exists (Theorem 1 as
+    stated in section 1), answering the question of Boneh and Boyen (CRYPTO 2006, not read: still to pin) and
+    extending Pietrzak (EUROCRYPT 2007, IACR ePrint 2006/348, abstract read). This is why pnp's fingerprint is 64
+    bytes rather than 32 with the two hashes mixed.
+  - Where: the fingerprint's length (src/remote.h RM_FP_LEN, src/words.h).
 - **OpenSSL 3.5.5** (27 January 2026), the system library on the development machine: the source of the SLH-DSA
   and ML-KEM vectors in tests/pq_vectors.h (tests/pq_vectors.py).
 

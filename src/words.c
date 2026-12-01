@@ -10,14 +10,14 @@ const char *const pnp_words[PNP_NWORDS] = {
 };
 _Static_assert(sizeof pnp_words / sizeof *pnp_words == PNP_NWORDS, "the EFF large word list has 7776 words");
 
-void rs_fp_words(const uint8_t fp[32], char *out)
+void rs_fp_words(const uint8_t fp[RS_FP_LEN], char *out)
 {
-    uint8_t v[32];
-    unsigned digit[20];
+    uint8_t v[RS_FP_LEN];
+    unsigned digit[RS_FP_WORDS];
     memcpy(v, fp, sizeof v);
-    for (int k = 19; k >= 0; k--) { /* v = v / 7776, the remainder the next digit up from the least significant */
+    for (int k = RS_FP_WORDS - 1; k >= 0; k--) { /* v = v / 7776, the remainder the next digit up from the least significant */
         uint32_t rem = 0;
-        for (int i = 0; i < 32; i++) {
+        for (int i = 0; i < RS_FP_LEN; i++) {
             uint32_t cur = rem << 8 | v[i];
             v[i] = (uint8_t)(cur / PNP_NWORDS);
             rem = cur % PNP_NWORDS;
@@ -25,7 +25,7 @@ void rs_fp_words(const uint8_t fp[32], char *out)
         digit[k] = rem;
     }
     char *p = out;
-    for (int k = 0; k < 20; k++)
+    for (int k = 0; k < RS_FP_WORDS; k++)
         p += sprintf(p, "%s%s", k ? " " : "", pnp_words[digit[k]]);
 }
 
@@ -35,15 +35,15 @@ static int hexval(int c)
                                                                                                        : -1;
 }
 
-int rs_fp_parse(const char *text, uint8_t fp[32], char *err, size_t errlen)
+int rs_fp_parse(const char *text, uint8_t fp[RS_FP_LEN], char *err, size_t errlen)
 {
-    /* 64 hex digits, any spaces between */
+    /* 128 hex digits, any spaces between */
     size_t nh = 0;
     int all_hex = 1;
     for (const char *t = text; *t; t++) {
         if (*t == ' ' || *t == '\t' || *t == '\n' || *t == '\r')
             continue;
-        if (hexval((unsigned char)*t) < 0 || nh >= 2 * 32) {
+        if (hexval((unsigned char)*t) < 0 || nh >= 2 * RS_FP_LEN) {
             all_hex = 0;
             break;
         }
@@ -52,10 +52,10 @@ int rs_fp_parse(const char *text, uint8_t fp[32], char *err, size_t errlen)
         fp[nh / 2] = (uint8_t)(fp[nh / 2] << 4 | hexval((unsigned char)*t));
         nh++;
     }
-    if (all_hex && nh == 2 * 32)
+    if (all_hex && nh == 2 * RS_FP_LEN)
         return 0;
-    /* 20 words: v = v * 7776 + digit, in 33 bytes so that a value of 2^256 or more shows up in the top one */
-    uint8_t v[32 + 1] = {0};
+    /* 40 words: v = v * 7776 + digit, in 65 bytes so that a value of 2^512 or more shows up in the top one */
+    uint8_t v[RS_FP_LEN + 1] = {0};
     int nw = 0;
     for (const char *t = text; *t;) {
         while (*t == ' ' || *t == '\t' || *t == '\n' || *t == '\r')
@@ -70,7 +70,7 @@ int rs_fp_parse(const char *text, uint8_t fp[32], char *err, size_t errlen)
             wl++, t++;
         }
         if (wl + 1 > sizeof w) {
-            snprintf(err, errlen, "not a fingerprint: give its 64 hex digits, or its 20 words");
+            snprintf(err, errlen, "not a fingerprint: give its 128 hex digits, or its 40 words");
             return -1;
         }
         w[wl] = 0;
@@ -82,23 +82,23 @@ int rs_fp_parse(const char *text, uint8_t fp[32], char *err, size_t errlen)
             snprintf(err, errlen, "\"%s\" isn't one of the fingerprint words (check its spelling)", w);
             return -1;
         }
-        if (++nw > 20)
+        if (++nw > RS_FP_WORDS)
             break;
         uint32_t carry = (uint32_t)d;
-        for (int i = 32; i >= 0; i--) {
+        for (int i = RS_FP_LEN; i >= 0; i--) {
             uint32_t cur = (uint32_t)v[i] * PNP_NWORDS + carry;
             v[i] = (uint8_t)cur;
             carry = cur >> 8;
         }
     }
-    if (nw != 20) {
-        snprintf(err, errlen, "not a fingerprint: give its 64 hex digits, or exactly 20 words");
+    if (nw != RS_FP_WORDS) {
+        snprintf(err, errlen, "not a fingerprint: give its 128 hex digits, or exactly 40 words");
         return -1;
     }
     if (v[0]) {
-        snprintf(err, errlen, "those 20 words don't make a fingerprint (the value is too large: a word is wrong)");
+        snprintf(err, errlen, "those 40 words don't make a fingerprint (the value is too large: a word is wrong)");
         return -1;
     }
-    memcpy(fp, v + 1, 32);
+    memcpy(fp, v + 1, RS_FP_LEN);
     return 0;
 }

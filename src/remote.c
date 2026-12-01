@@ -103,7 +103,7 @@ const char *rm_retired(const void *b, size_t n)
     return NULL;
 }
 
-void rm_fp_str(const uint8_t fp[RM_FP_LEN], char out[80])
+void rm_fp_str(const uint8_t fp[RM_FP_LEN], char out[RM_FP_STR])
 {
     char *p = out;
     for (int i = 0; i < RM_FP_LEN; i += 2)
@@ -114,23 +114,75 @@ void rm_fingerprint2(const uint8_t pk[PNP_SLH_PK], const uint8_t ed_pk[PNP_ED_PK
 {
     static const char dom[] = "PNP identity v2";
     struct pnp_keccak s;
+    struct pnp_sha512 h;
+    uint8_t h512[64];
     pnp_shake256_init(&s);
     pnp_keccak_absorb(&s, dom, sizeof dom - 1);
     pnp_keccak_absorb(&s, pk, PNP_SLH_PK);
     pnp_keccak_absorb(&s, ed_pk, PNP_ED_PK);
-    pnp_keccak_squeeze(&s, fp, RM_FP_LEN);
+    pnp_keccak_squeeze(&s, fp, RM_FP_LEN / 2);
     pnp_keccak_wipe(&s);
+    pnp_sha512_init(&h);
+    pnp_sha512_update(&h, dom, sizeof dom - 1);
+    pnp_sha512_update(&h, pk, PNP_SLH_PK);
+    pnp_sha512_update(&h, ed_pk, PNP_ED_PK);
+    pnp_sha512_final(&h, h512);
+    memcpy(fp + RM_FP_LEN / 2, h512, RM_FP_LEN / 2);
 }
 
 void rm_id_fp(const struct rm_id *id, uint8_t fp[RM_FP_LEN]) { rm_fingerprint2(id->pk, id->ed_pk, fp); }
 
 /* ---- identities ---- */
 
+int rm_name_printable(const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t c;
+        int n;
+        if (p[0] < 0x80)
+            c = p[0], n = 1;
+        else if ((p[0] & 0xe0) == 0xc0)
+            c = p[0] & 0x1fu, n = 2;
+        else if ((p[0] & 0xf0) == 0xe0)
+            c = p[0] & 0x0fu, n = 3;
+        else if ((p[0] & 0xf8) == 0xf0)
+            c = p[0] & 0x07u, n = 4;
+        else
+            return 0;
+        for (int i = 1; i < n; i++) {
+            if ((p[i] & 0xc0) != 0x80) /* also stops at the NUL */
+                return 0;
+            c = c << 6 | (p[i] & 0x3fu);
+        }
+        static const uint32_t least[5] = {0, 0, 0x80, 0x800, 0x10000}; /* overlong forms are refused */
+        if (c < least[n] || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff) || c < 0x20 || (c >= 0x7f && c < 0xa0))
+            return 0;
+        p += n;
+    }
+    return 1;
+}
+
+const char *rm_shown(const char *label, char out[RM_SHOWN])
+{
+    snprintf(out, RM_SHOWN, "%s", label);
+    for (unsigned char *p = (unsigned char *)out; *p; p++) /* as pnp_clean (main.c), which the fuzzers don't link */
+        if (*p < 0x20 || *p == 0x7f)
+            *p = '?';
+        else if (p[0] == 0xc2 && p[1] >= 0x80 && p[1] < 0xa0)
+            p[0] = '?', p[1] = '?';
+    return out;
+}
+
 int rm_id_new(struct rm_id *id, const char *label, struct pnp_rng *rng, char *err, size_t errlen)
 {
     size_t ll = strlen(label);
     if (ll == 0 || ll > RM_LABEL_MAX) {
         snprintf(err, errlen, "a name of 1 to %d bytes is needed", RM_LABEL_MAX);
+        return -1;
+    }
+    if (!rm_name_printable(label)) {
+        snprintf(err, errlen, "a name can't hold control characters (or bytes that aren't UTF-8 text)");
         return -1;
     }
     memset(id, 0, sizeof *id);
@@ -315,24 +367,48 @@ int rm_id_parse_pub(const uint8_t *buf, size_t n, struct rm_id *id, const char *
 
 /* ---- composite signatures ---- */
 
+void rm_dg_init(struct rm_dg *g)
+{
+    sha3_512_init(&g->k);
+    pnp_sha512_init(&g->s);
+}
+void rm_dg_update(struct rm_dg *g, const void *in, size_t n)
+{
+    pnp_keccak_absorb(&g->k, in, n);
+    pnp_sha512_update(&g->s, in, n);
+}
+void rm_dg_final(struct rm_dg *g, uint8_t d[RM_DG])
+{
+    pnp_keccak_squeeze(&g->k, d, 64);
+    pnp_keccak_wipe(&g->k);
+    pnp_sha512_final(&g->s, d + 64);
+}
+void rm_dg(uint8_t d[RM_DG], const void *in, size_t n)
+{
+    struct rm_dg g;
+    rm_dg_init(&g);
+    rm_dg_update(&g, in, n);
+    rm_dg_final(&g, d);
+}
+
 static const char CTX_COMPOSITE[] = "PNP composite v2";
 
-/* what Ed25519 signs: "PNP composite v2" || LEN8(ctx) || ctx || d */
-static size_t ed_message(uint8_t *m, const char *ctx, const uint8_t d[64])
+/* what Ed25519 signs: "PNP composite v2" || LEN8(ctx) || ctx || SHA3-512(m) || SHA-512(m) */
+static size_t ed_message(uint8_t *m, const char *ctx, const uint8_t d[RM_DG])
 {
     size_t cl = strlen(ctx), n = sizeof CTX_COMPOSITE - 1;
     memcpy(m, CTX_COMPOSITE, n);
     m[n++] = (uint8_t)cl;
     memcpy(m + n, ctx, cl);
     n += cl;
-    memcpy(m + n, d, 64);
-    return n + 64;
+    memcpy(m + n, d, RM_DG);
+    return n + RM_DG;
 }
 
-int rm_csign(uint8_t sig[RM_CSIG], const char *ctx, const uint8_t d[64], const struct rm_id *id,
+int rm_csign(uint8_t sig[RM_CSIG], const char *ctx, const uint8_t d[RM_DG], const struct rm_id *id,
              struct pnp_rng *rng, char *err, size_t errlen)
 {
-    uint8_t m[sizeof CTX_COMPOSITE + 256 + 64], rnd[PNP_SLH_N];
+    uint8_t m[sizeof CTX_COMPOSITE + 256 + RM_DG], rnd[PNP_SLH_N];
     if (!id->has_sk || strlen(ctx) > 255) {
         snprintf(err, errlen, "signing needs a private identity");
         return -1;
@@ -346,10 +422,10 @@ int rm_csign(uint8_t sig[RM_CSIG], const char *ctx, const uint8_t d[64], const s
     return 0;
 }
 
-int rm_cverify(const uint8_t sig[RM_CSIG], const char *ctx, const uint8_t d[64], const uint8_t pk[PNP_SLH_PK],
+int rm_cverify(const uint8_t sig[RM_CSIG], const char *ctx, const uint8_t d[RM_DG], const uint8_t pk[PNP_SLH_PK],
                const uint8_t ed_pk[PNP_ED_PK])
 {
-    uint8_t m[sizeof CTX_COMPOSITE + 256 + 64];
+    uint8_t m[sizeof CTX_COMPOSITE + 256 + RM_DG];
     if (strlen(ctx) > 255)
         return 0;
     /* both, always: Ed25519 first because it's quick, but a failure of either refuses */
@@ -360,24 +436,24 @@ int rm_cverify(const uint8_t sig[RM_CSIG], const char *ctx, const uint8_t d[64],
 
 /* ---- bundles ---- */
 
-/* SHA3-512 of the first len bytes of fd, read in chunks */
-static int hash_prefix(int fd, uint64_t len, uint8_t out[64])
+/* both digests (rm_dg) of the first len bytes of fd, read in chunks */
+static int hash_prefix(int fd, uint64_t len, uint8_t out[RM_DG])
 {
-    struct pnp_keccak s;
+    struct rm_dg s;
     uint8_t *buf = malloc(CHUNK);
     if (!buf)
         return -1;
-    sha3_512_init(&s);
+    rm_dg_init(&s);
     for (uint64_t off = 0; off < len;) {
         size_t n = len - off < CHUNK ? (size_t)(len - off) : CHUNK;
         if (pread_full(fd, buf, n, off) < 0) {
             free(buf);
             return -1;
         }
-        pnp_keccak_absorb(&s, buf, n);
+        rm_dg_update(&s, buf, n);
         off += n;
     }
-    pnp_keccak_squeeze(&s, out, 64);
+    rm_dg_final(&s, out);
     free(buf);
     return 0;
 }
@@ -417,8 +493,8 @@ static int make_bundle(const char *pub_path, const char *priv_path, uint8_t *hdr
     int pub_open = 0, priv_open = 0, ret = -1;
     const size_t setl = RM_SET_PUB2, slotl = RM_SLOT2, hl = RM_BUNDLE_HDR2, sigl = RM_CSIG;
     uint8_t *pk = malloc(setl), *slot = malloc(slotl), *sig = malloc(sigl);
-    uint8_t digest[64], seed[112];
-    struct pnp_keccak hs;
+    uint8_t digest[RM_DG], seed[112];
+    struct rm_dg hs;
     memset(seed, 0, sizeof seed);
     if (!pk || !slot || !sig) {
         snprintf(err, errlen, "out of memory");
@@ -437,8 +513,8 @@ static int make_bundle(const char *pub_path, const char *priv_path, uint8_t *hdr
     if (pnp_out_open(&pub, pub_path, 0644, err, errlen) < 0)
         goto out;
     pub_open = 1;
-    sha3_512_init(&hs);
-    pnp_keccak_absorb(&hs, hdr, hl);
+    rm_dg_init(&hs);
+    rm_dg_update(&hs, hdr, hl);
     if (pnp_write_all(pub.fd, hdr, hl) < 0 || pnp_write_all(priv.fd, khdr, klen) < 0)
         goto werr;
     memset(slot, 0, count < slotl ? count : slotl); /* the state bytes: all unused */
@@ -476,13 +552,13 @@ static int make_bundle(const char *pub_path, const char *priv_path, uint8_t *hdr
             pnp_chacha20_xor(&c, slot, slotl);
             explicit_bzero(&c, sizeof c);
         }
-        pnp_keccak_absorb(&hs, pk, setl);
+        rm_dg_update(&hs, pk, setl);
         if (pnp_write_all(pub.fd, pk, setl) < 0 || pnp_write_all(priv.fd, slot, slotl) < 0)
             goto werr;
         if (progress)
             progress(i + 1, count);
     }
-    pnp_keccak_squeeze(&hs, digest, sizeof digest);
+    rm_dg_final(&hs, digest);
     if (rm_csign(sig, ctx, digest, owner, rng, err, errlen) < 0)
         goto out;
     if (pnp_write_all(pub.fd, sig, sigl) < 0)
@@ -592,7 +668,7 @@ int rm_drop_make(const char *pub_path, const char *priv_path, const struct rm_id
 
 int rm_bundle_read(const char *path, struct rm_bundle *b, char *err, size_t errlen)
 {
-    uint8_t hdr[RM_BUNDLE_HDR2], digest[64];
+    uint8_t hdr[RM_BUNDLE_HDR2], digest[RM_DG];
     uint8_t *sig = NULL;
     int ret = -1;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -969,7 +1045,7 @@ int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen)
     memcpy(p->bundle_id, h + 8, RM_ID_LEN);
     p->idx = get32(h + 24);
     p->n = get64(nb);
-    if (p->n < RM_PKG_MIN_N || p->n > RM_PKG_MAX_N || (uint64_t)st.st_size != RM2_PKG_HDR + RM2_SEALED + p->n) {
+    if (p->n < RM_PKG_MIN_N || p->n > RM_PKG_MAX_N || (uint64_t)st.st_size != RM2_BODY + p->n) {
         snprintf(err, errlen, "%s: a damaged or incomplete remote package", path);
         return -1;
     }
@@ -1204,12 +1280,15 @@ static int drop_live(const char *pkg_path, const char *bkey_path, const struct r
 
 /* ---- packages (PNPRE002): one layout for paired and drop packages, the sender sealed inside ---- */
 
-/* the combiner: (ChaCha20 key 32 || MAC key 32 || tag pad 16) = SHAKE256("PNP Remote v2" || the four shared
- * secrets || the clear header (all four ciphertexts, X25519's being the ephemeral public key) || SHA3-256 of the
- * three post-quantum public keys || the recipient's X25519 public key). X25519's public keys go in raw, as X-Wing
- * does: a DH shared secret alone isn't bound to the exchange. */
-static int combine2(uint8_t keys[80], const uint8_t ss[4][32], const uint8_t hdr[RM2_PKG_HDR], const uint8_t pkh[96],
-                    const uint8_t xpk[PNP_X25519_LEN])
+/* the combiner: (ChaCha20 key 32 || MAC key 32 || tag pad 16 || the sealed header's MAC key 32 || its tag pad 16)
+ * = SHAKE256("PNP Remote v2" || the four shared secrets || the clear header (all four ciphertexts, X25519's being
+ * the ephemeral public key) || SHA3-256 of the three post-quantum public keys || the recipient's X25519 public key).
+ * X25519's public keys go in raw, as X-Wing does: a DH shared secret alone isn't bound to the exchange. The two MAC
+ * keys are different parts of one output, so neither tag says anything about the other. */
+#define RM2_KEYS 128
+enum { K_CHACHA = 0, K_MAC = 32, K_PAD = 64, K_HMAC = 80, K_HPAD = 112 };
+static int combine2(uint8_t keys[RM2_KEYS], const uint8_t ss[4][32], const uint8_t hdr[RM2_PKG_HDR],
+                    const uint8_t pkh[96], const uint8_t xpk[PNP_X25519_LEN])
 {
     static const char dom[] = "PNP Remote v2";
     struct pnp_keccak s;
@@ -1219,13 +1298,26 @@ static int combine2(uint8_t keys[80], const uint8_t ss[4][32], const uint8_t hdr
     pnp_keccak_absorb(&s, hdr, RM2_PKG_HDR);
     pnp_keccak_absorb(&s, pkh, 96);
     pnp_keccak_absorb(&s, xpk, PNP_X25519_LEN);
-    pnp_keccak_squeeze(&s, keys, 80);
+    pnp_keccak_squeeze(&s, keys, RM2_KEYS);
     pnp_keccak_wipe(&s);
-    return pnp_mac_key_fix(keys + 32);
+    int a = pnp_mac_key_fix(keys + K_MAC), b = pnp_mac_key_fix(keys + K_HMAC);
+    return a < 0 || b < 0 ? -1 : 0;
+}
+
+/* the sealed header's tag: the one-time MAC (mac.c) of the encrypted sealed header, under its own key and pad */
+static void sealed_tag(uint8_t tag[RM2_STAG], const uint8_t keys[RM2_KEYS], const uint8_t *sealed_enc)
+{
+    struct pnp_mac mac;
+    pnp_mac_init(&mac, keys + K_HMAC);
+    pnp_mac_feed(&mac, sealed_enc, RM2_SEALED);
+    pnp_mac_final(&mac, tag);
+    for (int i = 0; i < RM2_STAG; i++)
+        tag[i] ^= keys[K_HPAD + i];
+    explicit_bzero(&mac, sizeof mac);
 }
 
 /* the ChaCha20 stream with the package key: nonce 0 the container, nonce 1 the sealed header */
-static void env_stream(struct pnp_chacha20 *c, const uint8_t keys[80], uint8_t which)
+static void env_stream(struct pnp_chacha20 *c, const uint8_t keys[RM2_KEYS], uint8_t which)
 {
     uint8_t nonce[12] = {0};
     nonce[0] = which;
@@ -1280,8 +1372,9 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
         fds[i] = -1;
     struct pnp_out o;
     uint8_t *pk = malloc(RM_SET_PUB2), *buf = malloc(CHUNK), *sealed = malloc(RM2_SEALED);
-    uint8_t hdr[RM2_PKG_HDR], ss[4][32], pkh[96], keys[80], rnd[96], esk[PNP_X25519_LEN], d[64], tag[16];
-    struct pnp_keccak hs;
+    uint8_t hdr[RM2_PKG_HDR], ss[4][32], pkh[96], keys[RM2_KEYS], rnd[96], esk[PNP_X25519_LEN], d[RM_DG], tag[16];
+    uint8_t stag[RM2_STAG];
+    struct rm_dg hs;
     struct pnp_chacha20 cc;
     struct pnp_mac mac;
     memset(&cc, 0, sizeof cc);
@@ -1352,7 +1445,7 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
     }
     put64(hdr + RM2_PKG_HDR - 8, n);
     if (combine2(keys, (const uint8_t(*)[32])ss, hdr, pkh, x_pk) < 0) {
-        snprintf(err, errlen, "an unusable key came out of the combiner (chance 2^-126); try again");
+        snprintf(err, errlen, "an unusable key came out of the combiner (chance 2^-125); try again");
         goto out;
     }
     /* write: the clear header, a gap for the sealed header (filled once the container is signed), the container,
@@ -1366,13 +1459,13 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
         goto out;
     out_open = 1;
     env_stream(&cc, keys, 0);
-    pnp_mac_init(&mac, keys + 32);
-    sha3_512_init(&hs);
+    pnp_mac_init(&mac, keys + K_MAC);
+    rm_dg_init(&hs);
     pnp_mac_feed(&mac, hdr, sizeof hdr);
-    pnp_keccak_absorb(&hs, hdr, sizeof hdr);
-    pnp_keccak_absorb(&hs, sealed, RM2_SENDER);
-    memset(buf, 0, RM2_SEALED);
-    if (pnp_write_all(o.fd, hdr, sizeof hdr) < 0 || pnp_write_all(o.fd, buf, RM2_SEALED) < 0)
+    rm_dg_update(&hs, hdr, sizeof hdr);
+    rm_dg_update(&hs, sealed, RM2_SENDER);
+    memset(buf, 0, RM2_SEALED + RM2_STAG);
+    if (pnp_write_all(o.fd, hdr, sizeof hdr) < 0 || pnp_write_all(o.fd, buf, RM2_SEALED + RM2_STAG) < 0)
         goto werr;
     uint64_t body = n - 16, done = 0, copied = 0;
     while (done < body) {
@@ -1390,23 +1483,25 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
         memset(buf + p, 0, m - p); /* padding */
         pnp_chacha20_xor(&cc, buf, m);
         pnp_mac_feed(&mac, buf, m);
-        pnp_keccak_absorb(&hs, buf, m);
+        rm_dg_update(&hs, buf, m);
         if (pnp_write_all(o.fd, buf, m) < 0)
             goto werr;
         done += m;
     }
-    /* sign d, seal the header, MAC it last, then the tag; the sealed header goes into its gap */
-    pnp_keccak_squeeze(&hs, d, sizeof d);
+    /* sign D, seal the header and tag it, MAC it last, then the tag; the sealed header and its tag go into the gap */
+    rm_dg_final(&hs, d);
     if (rm_csign(sealed + RM2_SENDER, CTX_PKG2, d, sender, rng, err, errlen) < 0)
         goto out;
     env_stream(&cc, keys, 1);
     pnp_chacha20_xor(&cc, sealed, RM2_SEALED);
+    sealed_tag(stag, keys, sealed);
     pnp_mac_feed(&mac, sealed, RM2_SEALED);
     pnp_mac_final(&mac, tag);
     for (int i = 0; i < 16; i++)
-        tag[i] ^= keys[64 + i];
+        tag[i] ^= keys[K_PAD + i];
     if (pnp_write_all(o.fd, tag, sizeof tag) < 0 ||
-        pwrite(o.fd, sealed, RM2_SEALED, (off_t)RM2_PKG_HDR) != (ssize_t)RM2_SEALED)
+        pwrite(o.fd, sealed, RM2_SEALED, (off_t)RM2_PKG_HDR) != (ssize_t)RM2_SEALED ||
+        pwrite(o.fd, stag, RM2_STAG, (off_t)(RM2_PKG_HDR + RM2_SEALED)) != (ssize_t)RM2_STAG)
         goto werr;
     if (pnp_out_commit(&o, force, err, errlen) < 0)
         goto out;
@@ -1489,28 +1584,29 @@ static int rs2_feed(struct rsink *s, const uint8_t *d, size_t k, uint64_t total,
  * sink(ctx, plain, m, offset). want: the tag as computed. */
 typedef int (*env_sink)(void *ctx, const uint8_t *plain, size_t m, uint64_t off, char *err, size_t errlen);
 static int env_pass(int fd, const char *pkg_path, uint64_t n, const uint8_t hdr[RM2_PKG_HDR],
-                    const uint8_t *sealed_plain, const uint8_t *sealed_enc, const uint8_t keys[80], uint8_t *buf,
-                    env_sink sink, void *ctx, uint8_t want[16], uint8_t d[64], char *err, size_t errlen)
+                    const uint8_t *sealed_plain, const uint8_t *sealed_enc, const uint8_t keys[RM2_KEYS],
+                    uint8_t *buf, env_sink sink, void *ctx, uint8_t want[16], uint8_t d[RM_DG], char *err,
+                    size_t errlen)
 {
     struct pnp_mac mac;
-    struct pnp_keccak hs;
+    struct rm_dg hs;
     struct pnp_chacha20 cc;
     int ret = -1;
-    pnp_mac_init(&mac, keys + 32);
-    sha3_512_init(&hs);
+    pnp_mac_init(&mac, keys + K_MAC);
+    rm_dg_init(&hs);
     env_stream(&cc, keys, 0);
     pnp_mac_feed(&mac, hdr, RM2_PKG_HDR);
-    pnp_keccak_absorb(&hs, hdr, RM2_PKG_HDR);
-    pnp_keccak_absorb(&hs, sealed_plain, RM2_SENDER);
+    rm_dg_update(&hs, hdr, RM2_PKG_HDR);
+    rm_dg_update(&hs, sealed_plain, RM2_SENDER);
     uint64_t body = n - 16, done = 0;
     while (done < body) {
         size_t m = body - done < CHUNK ? (size_t)(body - done) : CHUNK;
-        if (pread_full(fd, buf, m, RM2_PKG_HDR + RM2_SEALED + done) < 0) {
+        if (pread_full(fd, buf, m, RM2_BODY + done) < 0) {
             fail(err, errlen, "can't read", pkg_path);
             goto out;
         }
         pnp_mac_feed(&mac, buf, m);
-        pnp_keccak_absorb(&hs, buf, m);
+        rm_dg_update(&hs, buf, m);
         if (sink) {
             pnp_chacha20_xor(&cc, buf, m);
             if (sink(ctx, buf, m, done, err, errlen) < 0)
@@ -1520,12 +1616,12 @@ static int env_pass(int fd, const char *pkg_path, uint64_t n, const uint8_t hdr[
     }
     pnp_mac_feed(&mac, sealed_enc, RM2_SEALED);
     pnp_mac_final(&mac, want);
-    pnp_keccak_squeeze(&hs, d, 64);
+    rm_dg_final(&hs, d);
     ret = 0;
 out:
     explicit_bzero(&mac, sizeof mac);
     explicit_bzero(&cc, sizeof cc);
-    pnp_keccak_wipe(&hs);
+    explicit_bzero(&hs, sizeof hs);
     return ret;
 }
 
@@ -1582,7 +1678,8 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     struct rm_pkg p;
     struct rm_bkey k;
     uint8_t *slot = malloc(RM_SLOT2), *buf = malloc(CHUNK), *sealed = malloc(RM2_SEALED), *sealed_enc = malloc(RM2_SEALED);
-    uint8_t hdr[RM2_PKG_HDR], ss[4][32], xpk[PNP_X25519_LEN], keys[80], d[64], d2[64], tag[16], want[16], state;
+    uint8_t hdr[RM2_PKG_HDR], ss[4][32], xpk[PNP_X25519_LEN], keys[RM2_KEYS], d[RM_DG], d2[RM_DG], tag[16], want[16];
+    uint8_t stag[RM2_STAG], swant[RM2_STAG], state;
     struct pnp_chacha20 cc;
     memset(&cc, 0, sizeof cc);
     memset(keys, 0, sizeof keys);
@@ -1615,7 +1712,7 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
         goto out;
     }
     if (fd < 0 || pread_full(fd, hdr, RM2_PKG_HDR, 0) < 0 || pread_full(fd, sealed_enc, RM2_SEALED, RM2_PKG_HDR) < 0 ||
-        pread_full(fd, tag, 16, RM2_PKG_HDR + RM2_SEALED + p.n - 16) < 0) {
+        pread_full(fd, stag, RM2_STAG, RM2_PKG_HDR + RM2_SEALED) < 0 || pread_full(fd, tag, 16, RM2_BODY + p.n - 16) < 0) {
         fail(err, errlen, "can't read", pkg_path);
         goto out;
     }
@@ -1650,11 +1747,20 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     }
     pnp_x25519_base(xpk, x_sk);
     if (combine2(keys, (const uint8_t(*)[32])ss, hdr, slot, xpk) < 0) {
-        snprintf(err, errlen, "%s: unusable key (chance 2^-126)", pkg_path);
+        snprintf(err, errlen, "%s: unusable key (chance 2^-125)", pkg_path);
+        goto out;
+    }
+    /* the sealed header's own tag, before a byte of it is read: whatever was changed in it gives this one error
+     * (ChaCha20 is malleable, so without the tag each change would give its own error, and the errors would tell
+     * an attacker the sender's name byte by byte) */
+    sealed_tag(swant, keys, sealed_enc);
+    if (pnp_mac_tag_cmp(stag, swant) != 0) {
+        snprintf(err, errlen, "%s: the integrity check of its sealed header failed (damaged, or not made with this "
+                 "bundle); nothing was decrypted and the key was kept", pkg_path);
         goto out;
     }
     /* the sealed header: who claims to have sent it. A paired bundle's package must come from the identity the
-     * bundle was made for, or nothing more is read. */
+     * bundle was made for, or nothing more is read. Nothing it says is shown before its signature checks out. */
     memcpy(sealed, sealed_enc, RM2_SEALED);
     env_stream(&cc, keys, 1);
     pnp_chacha20_xor(&cc, sealed, RM2_SEALED);
@@ -1662,16 +1768,15 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     if (sender2_parse(sealed, &kind, &ei->sender, err, errlen) < 0) {
         char e2[256];
         snprintf(e2, sizeof e2, "%s", err);
-        snprintf(err, errlen, "%s: %s, or not made with this bundle; nothing was decrypted and the key was kept",
-                 pkg_path, e2);
+        snprintf(err, errlen, "%s: %s; nothing was decrypted and the key was kept", pkg_path, e2);
         goto out;
     }
     if (!k.drop) {
         uint8_t fp[RM_FP_LEN];
         rm_id_fp(&ei->sender, fp);
         if (memcmp(fp, k.for_fp, RM_FP_LEN)) {
-            snprintf(err, errlen, "%s isn't from the identity its bundle was made for (it names \"%s\"); nothing was "
-                     "decrypted and the key was kept", pkg_path, ei->sender.label);
+            snprintf(err, errlen, "%s isn't signed by the identity its bundle was made for; nothing was decrypted "
+                     "and the key was kept", pkg_path);
             goto out;
         }
     }
@@ -1679,7 +1784,7 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     if (env_pass(fd, pkg_path, p.n, hdr, sealed, sealed_enc, keys, buf, NULL, NULL, want, d, err, errlen) < 0)
         goto out;
     for (int i = 0; i < 16; i++)
-        tag[i] ^= keys[64 + i];
+        tag[i] ^= keys[K_PAD + i];
     if (pnp_mac_tag_cmp(tag, want) != 0) {
         snprintf(err, errlen, "%s: the integrity check failed (damaged, or not made with this bundle); nothing was "
                  "decrypted and the key was kept", pkg_path);

@@ -15,7 +15,7 @@ flip_byte() { # $1 file, $2 offset: the byte there inverted (always a change, wh
 SET=1380944  # one key set: McEliece 1357824 + FrodoKEM 21520 + ML-KEM 1568 + X25519 32
 SLOT=64088   # its slot: 3 public-key hashes (96) + 17704 + 43088 + 3168 + X25519 32
 SIG=29856    # a composite signature: Ed25519 64 + SLH-DSA-SHAKE-256s 29792
-ENV=53558    # a package's overhead beside its container n: clear header 23540 + sealed header 30018
+ENV=53574    # a package's overhead beside its container n: clear header 23540 + sealed header 30018 + its tag 16
 
 # ---- identities
 check 'as a --remote-identity Alice >"$RD/a/fp2" 2>"$T/err" && as b -q --remote-identity Bob >"$RD/b/fp2" &&
@@ -24,8 +24,8 @@ check 'as a --remote-identity Alice >"$RD/a/fp2" 2>"$T/err" && as b -q --remote-
        [[ $(head -c 8 "$RD/a/Alice.pnp-id") == PNPIS002 && $(head -c 8 "$RD/a/Alice.pnp-id.pub") == PNPIK002 ]] &&
        [[ $(stat -c %a "$RD/a/Alice.pnp-id") == 600 && $(stat -c %a "$RD/a/Alice.pnp-id.pub") == 644 ]] &&
        [[ $(size_of "$RD/a/Alice.pnp-id") == 237 && $(size_of "$RD/a/Alice.pnp-id.pub") == 173 ]] &&
-       grep -Eq "^([0-9a-f]{4} ){15}[0-9a-f]{4}$" "$RD/a/fp" && grep -q "identity key from" "$T/err"' \
-    "--remote-identity: a private identity (PNPIS002, 600) and a public one (PNPIK002, 644), and a 256-bit fingerprint in 16 groups"
+       grep -Eq "^([0-9a-f]{4} ){31}[0-9a-f]{4}$" "$RD/a/fp" && grep -q "identity key from" "$T/err"' \
+    "--remote-identity: a private identity (PNPIS002, 600) and a public one (PNPIK002, 644), and a 512-bit fingerprint in 32 groups"
 check '[[ $(as a --fingerprint Alice.pnp-id.pub | head -1) == "identity Alice (v2 fingerprint): $(cat "$RD/a/fp")" ]] &&
        [[ $(as a --fingerprint Alice.pnp-id | head -1) == "identity Alice (v2 fingerprint): $(cat "$RD/a/fp")" ]] &&
        [[ $(as a --fingerprint Alice.pnp-id | tail -1) == "in words: $(tail -1 "$RD/a/fp2")" ]]' \
@@ -59,7 +59,7 @@ check '! as b -q --remote-keygen 1 --identity Bob.pnp-id.pub --for Alice.pnp-id.
 check 'as b -q --remote-keygen 2 --identity Bob.pnp-id --for Alice.pnp-id.pub 2>"$T/err" &&
        BA=$(ls "$RD/b"/Bob-for-Alice-*.pnp-bundle) && [[ -f $BA.key ]] &&
        [[ $(head -c 8 "$BA") == PNPRB002 && $(head -c 8 "$BA.key") == PNPRS002 && $(stat -c %a "$BA.key") == 600 ]] &&
-       [[ $(size_of "$BA") == $((256 + 2 * SET + SIG)) && $(size_of "$BA.key") == $((64 + 2 + 2 * SLOT)) ]]' \
+       [[ $(size_of "$BA") == $((288 + 2 * SET + SIG)) && $(size_of "$BA.key") == $((96 + 2 + 2 * SLOT)) ]]' \
     "--remote-keygen 2: a public bundle (header, 2 key sets, signature) and a private one (600: header, 2 state bytes, 2 slots)"
 BA=$(ls "$RD/b"/Bob-for-Alice-*.pnp-bundle)
 cp "$BA" "$RD/a/" && cp "$BA" "$RD/c/"
@@ -92,9 +92,9 @@ check '! as b -q -d bad.pnp 2>"$T/err" && grep -q "integrity check failed" "$T/e
 check 'as b -q -d msg.pnp 2>"$T/err" && cmp -s "$RD/b/msg" "$RD/a/msg" && grep -q "WARNING" "$T/err" &&
        as b --bundle-info "$BA.key" | grep -q "used and destroyed: 1, left: 1"' \
     "-d decrypts the package (signature checked), with the warning, and destroys its key"
-slot0=$((64 + 2))
+slot0=$((96 + 2))
 check '[[ $(od -An -v -tx1 -j $slot0 -N $SLOT "$BA.key" | tr -d " \n" | tr -d 0) == "" ]] &&
-       [[ $(od -An -tx1 -j 64 -N 1 "$BA.key" | tr -d " ") == 01 ]]' \
+       [[ $(od -An -tx1 -j 96 -N 1 "$BA.key" | tr -d " ") == 01 ]]' \
     "the used key's slot is overwritten with zeros in place and its state byte set"
 check '! as b -q -d -o again msg2.pnp 2>"$T/err" && grep -q "already used and destroyed" "$T/err" && [[ ! -e "$RD/b/again" ]]' \
     "a second package for the same key (a copy) is refused: each key opens one package"
@@ -150,7 +150,7 @@ check 'as a -q --remote-identity Alice2 --protect --kdf-memory 8 --passphrase-fi
 cp "$RD/a/Alice2.pnp-id.pub" "$RD/b/" && echo yes | as b -q --trust Alice2.pnp-id.pub 2>/dev/null
 check 'as b -q --remote-keygen 1 --identity Bob.pnp-id --for Alice2.pnp-id.pub --protect --kdf-memory 8 --passphrase-file "$RD/pass" 2>/dev/null &&
        BP=$(ls "$RD/b"/Bob-for-Alice2-*.pnp-bundle) && [[ $(head -c 8 "$BP.key") == PNPRP002 ]] &&
-       [[ $(size_of "$BP.key") == $((64 + 52 + 1 + SLOT)) ]]' \
+       [[ $(size_of "$BP.key") == $((96 + 52 + 1 + SLOT)) ]]' \
     "--remote-keygen --protect: a locked private bundle (PNPRP002, with the protection block)"
 BP=$(ls "$RD/b"/Bob-for-Alice2-*.pnp-bundle)
 cp "$BP" "$RD/a/"
@@ -161,7 +161,7 @@ check '! as a -q --to "$(basename "$BP")" --identity Alice2.pnp-id --passphrase-
 cp "$RD/a/p.pnp" "$RD/b/"
 check '! as b -q -d --passphrase-file "$RD/wrong" p.pnp 2>"$T/err" && grep -q "wrong passphrase" "$T/err" && [[ ! -e "$RD/b/p" ]] &&
        as b -q -d --passphrase-file "$RD/pass" p.pnp 2>/dev/null && cmp -s "$RD/b/p" "$RD/a/msg" &&
-       [[ $(od -An -tx1 -j $((64 + 52)) -N 1 "$BP.key" | tr -d " ") == 01 ]]' \
+       [[ $(od -An -tx1 -j $((96 + 52)) -N 1 "$BP.key" | tr -d " ") == 01 ]]' \
     "a locked private bundle decrypts only with its passphrase, and its slot is destroyed after"
 
 # ---- several files in one package: names inside, decrypted into a new folder
@@ -201,7 +201,7 @@ check 'as b -q -d -f two.pnp 2>"$T/err" && grep -q "now two.old-1" "$T/err" && [
 check '! as b -q --remote-drop 2 2>"$T/err" && grep -q "needs --identity" "$T/err"' "--remote-drop needs the owner's identity"
 check 'as b --remote-drop 2 --identity Bob.pnp-id 2>"$T/err" && DB=$(ls "$RD/b"/Bob-drop-$(date -u +%Y-%m-%d)-*.pnp-drop) &&
        [[ $(head -c 8 "$DB") == PNPRD002 && $(head -c 8 "$DB.key") == PNPRK002 && $(stat -c %a "$DB.key") == 600 ]] &&
-       [[ $(size_of "$DB") == $((256 + 2 * SET + SIG)) && $(size_of "$DB.key") == $((64 + 2 + 2 * SLOT)) ]] &&
+       [[ $(size_of "$DB") == $((288 + 2 * SET + SIG)) && $(size_of "$DB.key") == $((96 + 2 + 2 * SLOT)) ]] &&
        grep -q "no forward secrecy within a key.s lifetime" "$T/err" && grep -qxF "$DB.key" "$RD/b/state/pnp/drops"' \
     "--remote-drop 2: a public drop bundle (PNPRD002) and a private one (PNPRK002, 600), recorded for expiry, with the reuse note"
 DB=$(ls "$RD/b"/Bob-drop-*.pnp-drop) && DBN=$(basename "$DB")
@@ -269,7 +269,7 @@ check '! as b -q --remote-drop 2 --identity Bob.pnp-id --start $(date -u -d "-40
 check 'PNP_TEST_NOW=$(date -u -d "+13 days" +%Y-%m-%d) as b --bundle-info "$DB.key" 2>"$T/err" | grep -q "live: 2" &&
        PNP_TEST_NOW=$(date -u -d "+14 days" +%Y-%m-%d) as b --bundle-info "$DB.key" 2>"$T/err" >"$T/out" &&
        grep -q "destroyed 1 drop key in $DB.key" "$T/err" && grep -q "live: 1, destroyed or retired: 1" "$T/out" &&
-       [[ $(od -An -v -tx1 -j $((64 + 2)) -N $SLOT "$DB.key" | tr -d " \n" | tr -d 0) == "" ]]' \
+       [[ $(od -An -v -tx1 -j $((96 + 2)) -N $SLOT "$DB.key" | tr -d " \n" | tr -d 0) == "" ]]' \
     "a drop key is destroyed at the first run after its days + 7 days of grace (its slot zeroed), not before"
 check '! PNP_TEST_NOW=$(date -u -d "+14 days" +%Y-%m-%d) as b -q -d -o again tip.pnp 2>"$T/err" &&
        grep -q "time is over.*it was destroyed, and the package can.t be read" "$T/err" && [[ ! -e "$RD/b/again" ]]' \
@@ -336,7 +336,7 @@ check '! printf "" | as a -q --remote-sign - --text --identity Alice.pnp-id 2>"$
     "--remote-sign refuses an empty message and a public identity"
 check 'as a --export-identity Alice.pnp-id.pub >"$RD/a/alice.txt" 2>/dev/null &&
        [[ $(head -1 "$RD/a/alice.txt") == "-----BEGIN PNP PUBLIC IDENTITY-----" ]] && grep -qx "Name: Alice" "$RD/a/alice.txt" &&
-       grep -qx "Fingerprint: $(cat "$RD/a/fp")" "$RD/a/alice.txt" && [[ $(wc -c <"$RD/a/alice.txt") -lt 800 ]] &&
+       grep -qx "Fingerprint: $(cat "$RD/a/fp")" "$RD/a/alice.txt" && [[ $(wc -c <"$RD/a/alice.txt") -lt 1200 ]] &&
        [[ $(as a --fingerprint alice.txt | head -1) == "identity Alice (v2 fingerprint): $(cat "$RD/a/fp")" ]] &&
        cmp -s "$RD/a/alice.txt" <(as a --export-identity Alice.pnp-id 2>/dev/null)' \
     "--export-identity: a public identity as a few lines of text (the same from the private one); --fingerprint reads it"

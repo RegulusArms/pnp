@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Writes tests/c25519_vectors.h: expected values for Remote v2's primitives, from implementations independent of
-pnp's C code: hashlib (SHA-512), the cryptography package (X25519, Ed25519; OpenSSL underneath), and the fingerprint
-words written out here from their definition (docs/remote-format.md). Each run draws fresh keys, so the file changes
+pnp's C code: hashlib (SHA-512, SHA3-512, SHAKE256), the cryptography package (X25519, Ed25519; OpenSSL underneath),
+and the fingerprints, their words and the composite digests written out here from their definitions
+(docs/remote-format.md). Each run draws fresh keys, so the file changes
 every time; any run's output is a valid test. Run by hand (CI has no Python):
     python3 tests/c25519_vectors.py > tests/c25519_vectors.h
 The message for length n is bytes (i*7+3) mod 256, as msg() in tests/test_pq.c."""
@@ -51,15 +52,33 @@ for line in open(os.path.join(os.path.dirname(__file__), "..", "data", "eff_larg
     words.append(m.group(1))
 assert len(words) == 7776
 
-def fp_words(fp):
+def fp_words(fp):  # a 64-byte fingerprint: 40 digits base 7776, most significant first
     v, out = int.from_bytes(fp, "big"), []
-    for _ in range(20):
+    for _ in range(40):
         v, d = divmod(v, 7776)
         out.append(words[d])
+    assert v == 0
     return " ".join(reversed(out))
 
 print("struct wordsv { const char *fp, *words; };")
 print("static const struct wordsv words_vectors[] = {")
-for fp in [bytes(32), b"\xff" * 32, bytes(31) + b"\x01"] + [os.urandom(32) for _ in range(5)]:
+for fp in [bytes(64), b"\xff" * 64, bytes(63) + b"\x01"] + [os.urandom(64) for _ in range(5)]:
     print(f'    {{"{fp.hex()}", "{fp_words(fp)}"}},')
+print("};")
+
+# the v2 fingerprint: SHAKE256(I, 32) || SHA-512(I)[:32], I = "PNP identity v2" || SLH-DSA pk (64) || Ed25519 pk (32)
+print("struct fpv { const char *slh_pk, *ed_pk, *fp; };")
+print("static const struct fpv fp_vectors[] = {")
+for _ in range(4):
+    slh, ed = os.urandom(64), os.urandom(32)
+    i = b"PNP identity v2" + slh + ed
+    fp = hashlib.shake_256(i).digest(32) + hashlib.sha512(i).digest()[:32]
+    print(f'    {{"{slh.hex()}", "{ed.hex()}", "{fp.hex()}"}},')
+print("};")
+
+# composite signatures' digests: D = SHA3-512(m) || SHA-512(m)
+print("struct dgv { size_t len; const char *hex; };")
+print("static const struct dgv dg_vectors[] = {")
+for n in [0, 71, 72, 73, 127, 128, 129, 1000]:
+    print(f'    {{{n}, "{(hashlib.sha3_512(msg(n)).digest() + hashlib.sha512(msg(n)).digest()).hex()}"}},')
 print("};")

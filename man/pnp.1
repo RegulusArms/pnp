@@ -507,16 +507,18 @@ earlier read them); its formats stay described in docs/remote\-format.md.
 and
 .B \-\-upgrade\-identity
 are refused the same way.
-Every fingerprint is shown twice: as 16 groups of 4 hex digits and as 20 words from the EFF large word list, the
-same 256 bits (docs/remote-format.md).
+Every fingerprint (64 bytes: a SHAKE256 half and a SHA\-512 half) is shown twice: as 32 groups of 4 hex digits
+and as 40 words from the EFF large word list, the same 512 bits (docs/remote-format.md).
+A new identity's name can't hold control characters, and every name pnp shows has them replaced by "?".
 .TP
 .BI \-\-remote\-identity " NAME"
 Makes
 .IR NAME .pnp\-id
 (your private identity, mode 600) and
 .IR NAME .pnp\-id.pub
-(give it to your correspondents), and prints the identity's fingerprint: 16 groups of 4 hex digits, then the same
-in 20 words.
+(give it to your correspondents), and prints the identity's fingerprint: 32 groups of 4 hex digits, then the same
+in 40 words.
+NAME is 1\-64 bytes of UTF\-8 text without control characters.
 With
 .BR \-\-protect ,
 the private identity is locked with a passphrase (computationally secure).
@@ -527,7 +529,7 @@ Shows the identity's fingerprint (hex and words) and trusts it only if you type
 Compare the fingerprint with its owner over another channel first: in person, by phone, a printed card, or carry
 the .pub file on a pad from a meeting. With
 .BR \-\-expect ,
-the fingerprint from that other source (64 hex digits, or the 20 words; up to 8, from several sources) is compared
+the fingerprint from that other source (128 hex digits, or the 40 words; up to 8, from several sources) is compared
 exactly, and any difference refuses before the question. An identity named like one you already trust but with
 another key gets a loud warning. Nothing is ever trusted automatically.
 .TP

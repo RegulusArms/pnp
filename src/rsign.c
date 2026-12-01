@@ -48,14 +48,14 @@ static uint64_t get64(const uint8_t *p) { return get32(p) | (uint64_t)get32(p + 
 
 /* ---- hashing */
 
-void rs_hash_buf(const void *b, size_t n, uint8_t digest[64]) { pnp_sha3_512(digest, b, n); }
+void rs_hash_buf(const void *b, size_t n, uint8_t digest[RM_DG]) { rm_dg(digest, b, n); }
 
-int rs_hash_fd(int fd, uint8_t digest[64], uint64_t *len)
+int rs_hash_fd(int fd, uint8_t digest[RM_DG], uint64_t *len)
 {
-    struct pnp_keccak s;
+    struct rm_dg s;
     uint8_t buf[65536];
     uint64_t total = 0;
-    pnp_keccak_init(&s, PNP_SHA3_512_RATE, 0x06);
+    rm_dg_init(&s);
     for (;;) {
         ssize_t r = read(fd, buf, sizeof buf);
         if (r < 0 && errno == EINTR)
@@ -64,31 +64,31 @@ int rs_hash_fd(int fd, uint8_t digest[64], uint64_t *len)
             return -1;
         if (r == 0)
             break;
-        pnp_keccak_absorb(&s, buf, (size_t)r);
+        rm_dg_update(&s, buf, (size_t)r);
         total += (uint64_t)r;
     }
-    pnp_keccak_squeeze(&s, digest, 64);
+    rm_dg_final(&s, digest);
     *len = total;
     return 0;
 }
 
 /* ---- the signature block */
 
-/* what the composite signs: SHA3-512 of the block's header || the content's digest */
-static void signed_digest2(const uint8_t hdr[RS_HDR2], const uint8_t digest[64], uint8_t d[64])
+/* what the composite signs: the digests (rm_dg) of the block's header || the content's digests */
+static void signed_digest2(const uint8_t hdr[RS_HDR2], const uint8_t digest[RM_DG], uint8_t d[RM_DG])
 {
-    uint8_t m[RS_HDR2 + 64];
+    uint8_t m[RS_HDR2 + RM_DG];
     memcpy(m, hdr, RS_HDR2);
-    memcpy(m + RS_HDR2, digest, 64);
-    pnp_sha3_512(d, m, sizeof m);
+    memcpy(m + RS_HDR2, digest, RM_DG);
+    rm_dg(d, m, sizeof m);
 }
 
 /* the header's fields, from the kind on: kind (8), made (9), name (13), SLH-DSA key (78), Ed25519 key (142), length
  * (174) */
-int rs_sign(uint8_t *out, size_t *outlen, int kind, const uint8_t digest[64], uint64_t len,
+int rs_sign(uint8_t *out, size_t *outlen, int kind, const uint8_t digest[RM_DG], uint64_t len,
             const struct rm_id *signer, struct pnp_rng *rng, char *err, size_t errlen)
 {
-    uint8_t d[64];
+    uint8_t d[RM_DG];
     size_t ll = strlen(signer->label);
     if (!signer->has_sk || ll < 1 || ll > RM_LABEL_MAX) {
         snprintf(err, errlen, "signing needs a private identity");
@@ -143,11 +143,11 @@ int rs_parse(const uint8_t *b, size_t n, struct rs_info *s, char *err, size_t er
     return 0;
 }
 
-int rs_check(const uint8_t *b, size_t n, const uint8_t digest[64])
+int rs_check(const uint8_t *b, size_t n, const uint8_t digest[RM_DG])
 {
     struct rs_info in;
     char err[128];
-    uint8_t d[64];
+    uint8_t d[RM_DG];
     if (rs_parse(b, n, &in, err, sizeof err) < 0)
         return 0;
     signed_digest2(b, digest, d);
@@ -307,7 +307,7 @@ static void day_str(int32_t day, char out[16])
 static void info_lines(struct sb *sb, int id, const char *label, const uint8_t pk[PNP_SLH_PK],
                        const uint8_t ed_pk[PNP_ED_PK], int32_t created)
 {
-    char name[RM_LABEL_MAX + 1], fps[80], day[16], line[512], words[RS_WORDS_MAX + 16] = "Words: ";
+    char name[RM_LABEL_MAX + 1], fps[RM_FP_STR], day[16], line[1024], words[RS_WORDS_MAX + 16] = "Words: ";
     uint8_t fp[RM_FP_LEN];
     shown_name(label, name);
     rm_fingerprint2(pk, ed_pk, fp); /* the fingerprint in hex, and again in words */
@@ -405,7 +405,7 @@ static int read_block(const char *t, size_t n, size_t *pos, const char *end, str
             snprintf(err, errlen, "this is Remote v1 text, refused: %s", RM_RETIRED_NOTE);
             return -1;
         }
-        if (info->n > 1024) {
+        if (info->n > 2048) {
             snprintf(err, errlen, "damaged text: too many lines above the base64");
             return -1;
         }

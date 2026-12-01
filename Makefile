@@ -89,8 +89,11 @@ build/test_uss: tests/test_uss.c tests/uss_vectors.h src/uss.c src/uss.h src/mac
 # PNP Remote's primitives (unit tests; pnp itself links them through REMOTE_SRC)
 PQ_SRC := src/keccak.c src/sha512.c src/c25519.c src/words.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c
 PQ_HDR := src/keccak.h src/sha512.h src/c25519.h src/words.h build/wordlist.h src/slhdsa.h src/frodo.h src/mlkem.h src/mceliece.h
-build/test_pq: tests/test_pq.c tests/pq_vectors.h tests/oqs_vectors.h tests/c25519_vectors.h $(PQ_SRC) $(PQ_HDR) | build
-	$(CC) $(ALL_CFLAGS) -Isrc -Itests -Ibuild -o $@ tests/test_pq.c $(PQ_SRC) $(ALL_LDFLAGS)
+# remote.c too, for the fingerprint and the composite signatures (and what it links: files, dates, the MAC, rng)
+PQ_REMOTE := src/remote.c src/fileio.c src/group.c src/uss.c src/mac.c src/blake2b.c src/chacha20.c src/protect.c \
+	src/kdf.c src/rng.c
+build/test_pq: tests/test_pq.c tests/pq_vectors.h tests/oqs_vectors.h tests/c25519_vectors.h $(PQ_SRC) $(PQ_REMOTE) $(HDR) | build
+	$(CC) $(ALL_CFLAGS) -Isrc -Itests -Ibuild -o $@ tests/test_pq.c $(PQ_SRC) $(PQ_REMOTE) $(ALL_LDFLAGS)
 
 build/xorcheck: tests/xorcheck.c | build
 	$(CC) $(ALL_CFLAGS) -o $@ tests/xorcheck.c $(ALL_LDFLAGS)

@@ -17,7 +17,7 @@ hexof() { od -An -v -tx1 "$@" | tr -d " \n"; } # a file (or standard input) as o
 SET2=1380944  # a v2 key set: McEliece 1357824 + FrodoKEM 21520 + ML-KEM 1568 + X25519 32
 SLOT2=64088   # its slot: 3 public-key hashes (96) + 17704 + 43088 + 3168 + X25519 32
 CSIG=29856    # a composite signature: Ed25519 64 + SLH-DSA 29792
-ENV=53558     # a v2 package's overhead beside n: clear header 23540 + sealed header 30018
+ENV=53574     # a v2 package's overhead beside n: clear header 23540 + sealed header 30018 + its tag 16
 NOW=$(date -u +%Y-%m-%d)
 
 # ---- identities: v2 by default, the fingerprint in hex and in words
@@ -27,16 +27,17 @@ check 'as a --remote-identity Alice >"$R2/a/fp2" 2>"$T/err" && as b -q --remote-
        [[ $(head -c 8 "$R2/a/Alice.pnp-id") == PNPIS002 && $(head -c 8 "$R2/a/Alice.pnp-id.pub") == PNPIK002 ]] &&
        [[ $(size_of "$R2/a/Alice.pnp-id") == 237 && $(size_of "$R2/a/Alice.pnp-id.pub") == 173 ]] &&
        grep -q "Remote v2 identity" "$T/err" &&
-       grep -Eq "^([0-9a-f]{4} ){15}[0-9a-f]{4}$" "$R2/a/fp" && [[ $(wc -w <"$R2/a/words") == 20 ]]' \
-    "--remote-identity makes a v2 identity (PNPIS002 237 bytes, PNPIK002 173) by default, its fingerprint in hex and 20 words"
+       grep -Eq "^([0-9a-f]{4} ){31}[0-9a-f]{4}$" "$R2/a/fp" && [[ $(wc -w <"$R2/a/words") == 40 ]]' \
+    "--remote-identity makes a v2 identity (PNPIS002 237 bytes, PNPIK002 173) by default, its fingerprint in hex and 40 words"
 check '[[ $(as a --fingerprint Alice.pnp-id.pub) == "identity Alice (v2 fingerprint): $(cat "$R2/a/fp")"$'"'"'\n'"'"'"in words: $(cat "$R2/a/words")" ]] &&
        [[ $(as a --fingerprint Alice.pnp-id | head -1) == "identity Alice (v2 fingerprint): $(cat "$R2/a/fp")" ]]' \
-    "--fingerprint: the v2 fingerprint with its version, and the same 256 bits in words, from either half"
+    "--fingerprint: the v2 fingerprint with its version, and the same 512 bits in words, from either half"
 check 'as a --fingerprint --card Alice.pnp-id.pub >"$T/out" && [[ $(sed -n 1p "$T/out") == "PNP Remote identity: Alice" ]] &&
-       [[ $(sed -n 2p "$T/out") == "Fingerprint (v2):" ]] && [[ $(sed -n 3,4p "$T/out" | tr -d " \n") == $(tr -d " \n" <"$R2/a/fp") ]] &&
-       [[ $(sed -n 5p "$T/out") == "In words:" ]] && [[ $(sed -n 6,10p "$T/out" | tr -s " \n" " " | sed "s/^ //; s/ $//") == $(cat "$R2/a/words") ]] &&
-       [[ $(sed -n 6p "$T/out" | wc -w) == 4 && $(wc -l <"$T/out") == 10 ]]' \
-    "--fingerprint --card: the block an owner publishes (hex in two lines, words four to a line)"
+       [[ $(sed -n 2p "$T/out") == "Fingerprint (v2):" ]] && [[ $(sed -n 3,6p "$T/out" | tr -d " \n") == $(tr -d " \n" <"$R2/a/fp") ]] &&
+       [[ $(sed -n 3p "$T/out" | wc -w) == 8 ]] &&
+       [[ $(sed -n 7p "$T/out") == "In words:" ]] && [[ $(sed -n 8,17p "$T/out" | tr -s " \n" " " | sed "s/^ //; s/ $//") == $(cat "$R2/a/words") ]] &&
+       [[ $(sed -n 8p "$T/out" | wc -w) == 4 && $(wc -l <"$T/out") == 17 ]]' \
+    "--fingerprint --card: the block an owner publishes (hex eight groups a line, words four to a line)"
 check 'as a --export-identity Alice.pnp-id.pub >"$R2/a/alice.txt" 2>/dev/null &&
        grep -qx "Identity: PNP Remote v2, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s + Ed25519)" "$R2/a/alice.txt" &&
        grep -qx "Words: $(cat "$R2/a/words")" "$R2/a/alice.txt" && grep -qx "Fingerprint: $(cat "$R2/a/fp")" "$R2/a/alice.txt" &&
@@ -54,7 +55,7 @@ check '! echo yes | as b --trust Alice.pnp-id.pub --expect "$(awk "{c = substr(\
        ! echo yes | as b --trust Alice.pnp-id.pub --expect "$(cat "$R2/a/fp")" --expect "$(cat "$R2/m/words")" 2>"$T/err" &&
        grep -q "(2 of 2) doesn.t match" "$T/err"' \
     "--expect: one different fingerprint (or one of several) refuses before asking, and trusts nothing"
-check '! echo yes | as b --trust Alice.pnp-id.pub --expect "abacus zoom" 2>"$T/err" && grep -q "20 words" "$T/err"' \
+check '! echo yes | as b --trust Alice.pnp-id.pub --expect "abacus zoom" 2>"$T/err" && grep -q "40 words" "$T/err"' \
     "--expect: something that isn't a fingerprint is refused"
 check 'echo yes | as b --trust Alice.pnp-id.pub --expect "$(tr a-z A-Z <"$R2/a/words")" --expect "$(cat "$R2/a/fp")" 2>"$T/err" &&
        grep -q "matches the fingerprints you gave with --expect, exactly" "$T/err" &&
@@ -71,8 +72,8 @@ echo yes | as c -q --trust Bob.pnp-id.pub 2>/dev/null
 # ---- bundles
 check 'as b -q --remote-keygen 2 --identity Bob.pnp-id --for Alice.pnp-id.pub 2>"$T/err" &&
        BA=$(ls "$R2/b"/Bob-for-Alice-*.pnp-bundle) && [[ $(head -c 8 "$BA") == PNPRB002 && $(head -c 8 "$BA.key") == PNPRS002 ]] &&
-       [[ $(size_of "$BA") == $((256 + 2 * SET2 + CSIG)) && $(size_of "$BA.key") == $((64 + 2 + 2 * SLOT2)) ]]' \
-    "--remote-keygen: a v2 bundle (PNPRB002: 256-byte header, key sets with X25519, composite signature) and private half"
+       [[ $(size_of "$BA") == $((288 + 2 * SET2 + CSIG)) && $(size_of "$BA.key") == $((96 + 2 + 2 * SLOT2)) ]]' \
+    "--remote-keygen: a v2 bundle (PNPRB002: 288-byte header, key sets with X25519, composite signature) and private half"
 BA=$(ls "$R2/b"/Bob-for-Alice-*.pnp-bundle) && BAN=$(basename "$BA")
 cp "$BA" "$R2/a/"
 check 'as a --bundle-info "$BAN" >"$T/out" && grep -q "public key bundle .* (Remote v2)" "$T/out" &&
@@ -87,22 +88,30 @@ check 'as a -q --to "$BAN" --identity Alice.pnp-id msg 2>"$T/err" && [[ $(head -
        ! grep -qa Alice "$R2/a/msg.pnp" && hexof "$R2/a/msg.pnp" >"$T/pkg.hex" &&
        ! grep -qF "$(tail -c 32 "$R2/a/Alice.pnp-id.pub" | hexof)" "$T/pkg.hex" &&
        ! grep -qF "$(tail -c 96 "$R2/a/Alice.pnp-id.pub" | head -c 64 | hexof)" "$T/pkg.hex"' \
-    "--to a v2 bundle: a PNPRE002 package (n + 53558 bytes), the sender's name and keys nowhere in the clear"
+    "--to a v2 bundle: a PNPRE002 package (n + 53574 bytes), the sender's name and keys nowhere in the clear"
 cp "$R2/a/msg.pnp" "$R2/b/" && cp "$R2/a/msg.pnp" "$R2/b/copy.pnp" && cp "$R2/a/msg.pnp" "$R2/b/bad.pnp" && cp "$R2/a/msg.pnp" "$R2/b/bad2.pnp"
 flip_byte "$R2/b/bad.pnp" $((ENV + 5000))
 flip_byte "$R2/b/bad2.pnp" $((23540 + 30000))
 check '! as b -q -d bad.pnp 2>"$T/err" && grep -q "integrity check failed" "$T/err" && [[ ! -e "$R2/b/bad" ]] &&
        ! as b -q -d bad2.pnp 2>"$T/err" && [[ ! -e "$R2/b/bad2" ]] && as b --bundle-info "$BA.key" | grep -q "destroyed: 0"' \
     "a changed byte in the container or the sealed header is refused before anything is decrypted; the key kept"
+SEAL=23540 # the sealed header: kind 0, SLH-DSA key 1, Ed25519 key 65, name length 97, name 98, padding, signature 162
+check '(for off in 0 1 66 97 98 150 $((162 + 10)) $((162 + 64 + 500)) 30017 30018 30033; do
+           cp "$R2/a/msg.pnp" "$R2/b/sealed.pnp" && flip_byte "$R2/b/sealed.pnp" $((SEAL + off)) &&
+           ! as b -q -d sealed.pnp 2>"$T/err.$off" && [[ ! -e "$R2/b/sealed" ]] && cmp -s "$T/err.$off" "$T/err.0" || exit 1
+       done) && grep -q "integrity check of its sealed header failed" "$T/err.0" &&
+       ! grep -q Alice "$T/err.0" && as b --bundle-info "$BA.key" | grep -q "destroyed: 0"' \
+    "any change to the sealed header (kind, keys, name length, name, padding, signature) or its tag: one error, the key kept"
 check 'as b -q --verify msg.pnp 2>/dev/null && [[ ! -e "$R2/b/msg" ]] && as b -q -d msg.pnp 2>"$T/err" && cmp -s "$R2/b/msg" "$R2/a/msg" &&
        as b --bundle-info "$BA.key" | grep -q "used and destroyed: 1"' \
     "-d: checked (tag, then the composite signature, over the encrypted container), decrypted, the key destroyed"
 check '! as b -q -d -o again copy.pnp 2>"$T/err" && grep -q "already used and destroyed" "$T/err"' \
     "a copy of the package is refused: the key opened one package"
 check 'PNP_TEST_WRONG_SIGNER=1 as a -q --to "$BAN" --identity Alice.pnp-id -o forged.pnp msg 2>/dev/null && cp "$R2/a/forged.pnp" "$R2/b/" &&
-       ! as b -q -d forged.pnp 2>"$T/err" && grep -q "isn.t from the identity its bundle was made for" "$T/err" &&
+       ! as b -q -d forged.pnp 2>"$T/err" && grep -q "isn.t signed by the identity its bundle was made for" "$T/err" &&
+       ! grep -q Alice "$T/err" &&
        [[ ! -e "$R2/b/forged" ]] && as b --bundle-info "$BA.key" | grep -q "used and destroyed: 1, left: 1"' \
-    "a sealed header naming someone other than the bundle's identity is refused before the container is read"
+    "a sealed header naming someone other than the bundle's identity is refused before the container is read (unnamed)"
 
 # ---- --reply on a paired v2 package
 cp "$R2/a/msg" "$R2/a/ask"
@@ -118,7 +127,7 @@ check 'as b -q --remote-keygen 1 --identity Bob.pnp-id --for Alice.pnp-id.pub -o
 # ---- drop bundles, the same package layout; drop notices
 check 'as b --remote-drop 2 --identity Bob.pnp-id 2>/dev/null && DB=$(ls "$R2/b"/Bob-drop-*.pnp-drop) &&
        [[ $(head -c 8 "$DB") == PNPRD002 && $(head -c 8 "$DB.key") == PNPRK002 ]] &&
-       [[ $(size_of "$DB") == $((256 + 2 * SET2 + CSIG)) && $(size_of "$DB.key") == $((64 + 2 + 2 * SLOT2)) ]]' \
+       [[ $(size_of "$DB") == $((288 + 2 * SET2 + CSIG)) && $(size_of "$DB.key") == $((96 + 2 + 2 * SLOT2)) ]]' \
     "--remote-drop: a v2 drop bundle (PNPRD002) and its private half (PNPRK002)"
 DB=$(ls "$R2/b"/Bob-drop-*.pnp-drop) && DBN=$(basename "$DB")
 cp "$DB" "$R2/a/"
@@ -211,6 +220,35 @@ check 'as a -q --remote-sign note --text --identity Alice.pnp-id 2>/dev/null &&
        sed "s/^Words: [a-z]*/Words: zoom/" "$R2/b/note.pnp-rsig.txt" >"$R2/b/w.txt" && ! as b -q --remote-verify w.txt 2>/dev/null' \
     "--remote-sign --text v2: a Words line under the fingerprint, which must match too"
 
+# ---- names: control characters refused in a new name, and shown as "?" wherever a name from a file is printed. Eve's
+# name is patched into her identity files (a public identity isn't signed; older pnp, or another program, could
+# have made such a name): "E", ESC [ 8 m (conceal), CR, "vil"
+mkdir -p "$R2/e"
+check '! as e --remote-identity "$(printf "Bad\033[8mName")" 2>"$T/err" && grep -q "control characters" "$T/err" &&
+       ! as e --remote-identity "$(printf "Car\rriage")" 2>/dev/null && ! as e --remote-identity "$(printf "C1 \302\233")" 2>/dev/null &&
+       ! as e --remote-identity "$(printf "raw \233")" 2>/dev/null && [[ -z $(ls "$R2/e") ]] &&
+       as e -q --remote-identity "Ève Zoë" >/dev/null 2>&1' \
+    "--remote-identity refuses a name with control characters (C0, C1, a stray byte), and takes UTF-8 text"
+as e -q --remote-identity Eve >/dev/null 2>&1
+for f in Eve.pnp-id Eve.pnp-id.pub; do
+    printf '\011E\033[8m\rvil' | dd of="$R2/e/$f" bs=1 seek=12 conv=notrunc 2>/dev/null
+done
+EVIL='E?[8m?vil'
+noraw() { ! grep -qaF "$(printf '\033[8m')" "$1" && ! grep -qa "$(printf '\r')" "$1"; } # no ESC [ 8 m, no CR
+check 'as e --fingerprint Eve.pnp-id.pub >"$T/out" 2>&1 && grep -qF "identity $EVIL (v2 fingerprint)" "$T/out" && noraw "$T/out" &&
+       as e --fingerprint --card Eve.pnp-id.pub >"$T/out" 2>&1 && grep -qF "identity: $EVIL" "$T/out" && noraw "$T/out" &&
+       as e --export-identity Eve.pnp-id.pub >"$T/out" 2>&1 && noraw "$T/out"' \
+    "--fingerprint (and --card, --export-identity): a name with control characters is shown with them as ?"
+cp "$R2/e/Eve.pnp-id.pub" "$R2/b/" && cp "$R2/b/Bob.pnp-id.pub" "$R2/e/" && echo yes | as e -q --trust Bob.pnp-id.pub 2>/dev/null
+check 'echo yes | as b --trust Eve.pnp-id.pub >"$T/out" 2>&1 && noraw "$T/out" &&
+       as e -q --remote-keygen 1 --identity Eve.pnp-id --for Bob.pnp-id.pub -o "$R2/e" 2>/dev/null &&
+       as b -q --remote-keygen 1 --identity Bob.pnp-id --for Eve.pnp-id.pub -o "$R2/b" 2>/dev/null &&
+       EB=$(ls "$R2/e"/E_*-for-Bob-*.pnp-bundle) && BE=$(ls "$R2/b"/Bob-for-E_*-*.pnp-bundle) &&
+       as b --bundle-info "$EB" >"$T/out" 2>&1 && grep -qF "owner: $EVIL" "$T/out" && noraw "$T/out" &&
+       as b --bundle-info "$BE" >"$T/out" 2>&1 && grep -qF "for: $EVIL" "$T/out" && noraw "$T/out" &&
+       as b --bundle-info "$BE.key" >"$T/out" 2>&1 && grep -qF "for: $EVIL" "$T/out" && noraw "$T/out"' \
+    "--bundle-info: the owner's name, and a trusted identity's name on the for: line, shown with control characters as ?"
+
 # ---- the interactive mode: v2, --expect, drop notices, sending; a retired v1 file shown as such
 rtui2() { # $1: folder, $2: whose state, $3: keys (printf format); the screen goes to $T/tui.out
     (cd "$1" && printf "$3" | TERM=xterm XDG_STATE_HOME="$2" PNP_TEST_MEDIA="$R2/media" timeout "$GUARD" script -qec "$PNP" \
@@ -245,3 +283,11 @@ cp "$DB" "$DB.key" "$R2/b/Bob.pnp-id" "$R2/t/" 2>/dev/null
 rtui2 "$R2/t" "$TS" 'Rjjjjjjjjjj\r\r\r\nqq' # R, Make a drop notice, the drop bundle, the identity
 check 'ls "$R2/t"/*.pnp-drop.notice >/dev/null 2>&1 && grep -qx "PNP drop notice" "$R2/t"/*.pnp-drop.notice' \
     "interactive: Make a drop notice signs a notice for the drop bundle"
+mkdir -p "$R2/te" && cp "$R2/e/Eve.pnp-id.pub" "$R2/e"/E_*-for-Bob-*.pnp-bundle "$R2/te/"
+rawname() { grep -qaF "E$(printf '\033[8m')" "$1"; } # the name's raw bytes on the screen
+rtui2 "$R2/te" "$TS" 'G\r\r\nq' # Eve.pnp-id.pub (the last entry), Enter, Show its fingerprint
+check 'grep -qF "identity $EVIL (v2 fingerprint)" "$T/tui.out" && ! rawname "$T/tui.out"' \
+    "interactive: an identity's fingerprint shows a name with control characters as ?"
+rtui2 "$R2/te" "$TS" 'Gk\r\nq' # the bundle above it, Enter: its details
+check 'grep -qF "owner: $EVIL" "$T/tui.out" && ! rawname "$T/tui.out"' \
+    "interactive: a bundle's details show its owner's name with control characters as ?"

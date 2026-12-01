@@ -110,8 +110,8 @@ mkdir -p "$W/r" && (cd "$W/r" && XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-ide
     >"$OUT/remote/fp-words"
 { printf '\x0a'; head -1 <(cd "$W/r" && XDG_STATE_HOME="$W/r/st" "$PNP" --fingerprint Seed.pnp-id.pub) | sed "s/.*: //"; } \
     >"$OUT/remote/fp-hex"
-{ printf '\x01PNPRB002'; head -c 248 /dev/zero; } >"$OUT/remote/bundle2-header"
-{ printf '\x02PNPRS002'; head -c 16 /dev/urandom; printf '\x01\x00\x00\x00'; head -c 36 /dev/zero; printf '\x00'; } \
+{ printf '\x01PNPRB002'; head -c 280 /dev/zero; } >"$OUT/remote/bundle2-header"
+{ printf '\x02PNPRS002'; head -c 16 /dev/urandom; printf '\x01\x00\x00\x00'; head -c 68 /dev/zero; printf '\x00'; } \
     >"$OUT/remote/bkey2-header"
 { printf '\x03PNPRE002'; head -c 4000 /dev/zero; } >"$OUT/remote/package2-start"
 # a v1 public identity (magic, created, name length, name padded to 64, SLH-DSA key) and v1 headers, to each reader
@@ -126,9 +126,9 @@ done
 { printf '\x00'; head -c 100 "$W/r/Seed.pnp-id.pub"; } >"$OUT/remote/id-short"
 # drop bundles (public: start, days 7, count 1, a label; private: count 1, days 7, grace 7)
 { printf '\x01PNPRD002'; head -c 20 /dev/zero; printf '\x00\x50\x00\x00\x07\x00\x00\x00\x01\x00\x00\x00';
-  head -c 96 /dev/zero; printf '\x04Seed'; head -c 60 /dev/zero; printf '\x07'; head -c 54 /dev/zero; } >"$OUT/remote/drop2-header"
+  head -c 96 /dev/zero; printf '\x04Seed'; head -c 60 /dev/zero; printf '\x07'; head -c 86 /dev/zero; } >"$OUT/remote/drop2-header"
 { printf '\x02PNPRK002'; head -c 16 /dev/urandom; printf '\x01\x00\x00\x00\x00\x50\x00\x00\x07\x00\x00\x00';
-  printf '\x07\x00\x00\x00'; head -c 24 /dev/zero; printf '\x00'; } >"$OUT/remote/dkey2-header"
+  printf '\x07\x00\x00\x00'; head -c 56 /dev/zero; printf '\x00'; } >"$OUT/remote/dkey2-header"
 (cd "$W/r" && printf 'a seed message\n-dash\n' >msg && XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-sign msg --text \
     --identity Seed.pnp-id 2>/dev/null && XDG_STATE_HOME="$W/r/st" "$PNP" -q --export-identity Seed.pnp-id.pub >id.txt)
 # v1 text forms (retired): the first readable line names v1's algorithm

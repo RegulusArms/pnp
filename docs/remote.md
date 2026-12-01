@@ -104,7 +104,7 @@ something named.
 | | Means | Carried by | Rests on |
 | --- | --- | --- | --- |
 | Hard to trace | an observer can't tell who sent a package, or whether it was sent with a paired bundle or a drop bundle | the sealed signature header, one package magic, the same size for paired and drop packages, size buckets, random bundle IDs | the package key staying secret (the four KEMs) |
-| Hard to fake | nobody passes as someone else, sends a package the recipient accepts without being its intended sender, or passes one package off as another | fingerprints checked out of band, composite Ed25519 + SLH-DSA signatures (both must verify) over the encrypted container and the header (recipient's bundle, key, all four ciphertexts), bundles made for one identity, the tag | SLH-DSA (SHAKE256) **or** Ed25519 (SHA-512) holding, and the sender's private identity staying private |
+| Hard to fake | nobody passes as someone else, sends a package the recipient accepts without being its intended sender, or passes one package off as another | fingerprints checked out of band, composite Ed25519 + SLH-DSA signatures (both must verify) over the encrypted container and the header (recipient's bundle, key, all four ciphertexts), bundles made for one identity, the tag | SLH-DSA (SHAKE256) **or** Ed25519 (SHA-512) holding, SHAKE256 **or** SHA-512 for the fingerprints, and the sender's private identity staying private |
 | Hard to break | the contents stay secret | four KEMs combined (codes, two kinds of lattice, curves), ChaCha20, single-use paired keys, slots destroyed after use | one of the four KEMs holding, and SHAKE256 as a combiner |
 
 None of the three survives a practical P = NP algorithm: v2 changes nothing there, and nothing public-key does.
@@ -120,8 +120,16 @@ and the three post-quantum KEMs and SLH-DSA carry the whole load, as in v1. They
 | codes and lattices both collapse, to a classical attacker | falls | holds while X25519 holds |
 | a flaw shared by pnp's three post-quantum implementations | falls | holds while X25519 holds |
 | a flaw in pnp's SLH-DSA (forgery) | signatures fall | hold while Ed25519 holds (classical attacker) |
-| SHAKE256 weakened (signatures) | fall | hold while Ed25519 and SHA-512 hold |
+| SHAKE256 weakened (signatures, fingerprints) | fall | hold while Ed25519 and SHA-512 hold |
+| SHA-512 weakened | not used | hold while SLH-DSA and SHAKE256 hold |
 | practical P = NP | falls | falls |
+
+The SHAKE256 row holds because Ed25519 signs two digests of what is signed, SHA3-512 and SHA-512 side by side, and
+every fingerprint is a SHAKE256 half and a SHA-512 half side by side (64 bytes, 40 words): forging either then means
+a collision, or a second preimage, in both hash families at once (concatenation keeps collision resistance while
+either hash has it; docs/research.md, hash combiners). With one hash broken outright, a fingerprint is as strong as
+the other's 256-bit half. Until 0.1.1-alpha.13 Ed25519 signed the SHA3-512 digest alone and fingerprints were
+SHAKE256 alone, so this row didn't yet hold.
 
 SHAKE256 is also the key combiner, in both versions: a weakness that breaks it as a random oracle hurts both, and v2
 doesn't claim otherwise.
@@ -129,35 +137,48 @@ doesn't claim otherwise.
 **Packages.** Paired and drop packages share one layout and one magic (`PNPRE002`). After the clear header (bundle
 ID, key number, the four ciphertexts, the container size) comes the **sealed signature header**: the kind of
 contents (one file or several), the sender's public keys and name, and the sender's composite signature, all
-encrypted with the package key. The signature covers the clear header, the sender's keys and name, and the
-**encrypted** container, so the recipient checks it before decrypting anything. Signing the header ties the
+encrypted with the package key, and followed by a **tag of its own** (a one-time MAC under a key from the same
+derivation), which the recipient checks before reading a byte of it. The signature covers the clear header, the
+sender's keys and name, and the **encrypted** container, so the recipient checks it before decrypting anything. Signing the header ties the
 signature to this bundle, this key and these ciphertexts: the recipient can't re-encrypt a signed package to someone
 else as if it had been sent to them, and an outsider can't swap the signature, which is sealed and under the tag
 (docs/research.md, Davis 2001).
 
-Receiving goes in this order: the private bundle; the four decapsulations; the sealed header (for a paired bundle,
-the sender must be the identity the bundle was made for, or the package is refused before its container is read);
+Receiving goes in this order: the private bundle; the four decapsulations; the sealed header's tag (any change to
+the sealed header gives this one error, so the errors can't be used to read it byte by byte); the sealed header (for
+a paired bundle, the sender must be the identity the bundle was made for, or the package is refused before its
+container is read; no error repeats a name from the sealed header before the signature checks out);
 **pass 1**, one read of the encrypted container to check the tag and then both signatures, decrypting nothing;
 **pass 2**, decrypting into hidden part files, which are put in place only if pass 2 read exactly the bytes pass 1
 checked. No plaintext from an unauthenticated package is written anywhere, at the price of reading the package
 twice. Replies work on paired packages too now (`--reply N`).
 
 **Identities, fingerprints in words.** A v2 identity holds an SLH-DSA and an Ed25519 key pair, made independently;
-its fingerprint covers both (SHAKE256("PNP identity v2" || both public keys)). pnp shows every fingerprint twice,
-together: as 64 hex digits and as **20 words** from the EFF large word list (the same 256 bits in base 7776, no
-shortening), easier to print, read aloud or recognise. `--fingerprint --card` prints the block an owner publishes:
+its fingerprint covers both, twice: SHAKE256 and SHA-512 of "PNP identity v2" || both public keys, 32 bytes of each
+(64 bytes). pnp shows every fingerprint twice, together: as 128 hex digits and as **40 words** from the EFF large
+word list (the same 512 bits in base 7776, no shortening), easier to print, read aloud or recognise. A name is 1-64
+bytes of UTF-8 text without control characters; pnp shows every name it reads with control characters as `?`, so a
+name can't move the cursor or rewrite the lines around it. `--fingerprint --card` prints the block an owner
+publishes:
 
 ```
 PNP Remote identity: Jane Reporter
 Fingerprint (v2):
-  7112 477f 0c1e 93d8 5a40 21bb 6e95 f3c0
-  2d1a 88e4 b07c 41f9 c6a3 0d52 9e17 64b8
+  63fb 7884 d665 6cd6 7424 0719 7096 6f16
+  fbd4 f9c0 f406 74df 3741 d652 6ac6 3b88
+  a4e2 8bb5 7283 1230 30f7 c064 a410 58e9
+  c2cc 01a7 eefe 92a3 3fb7 59b8 d564 0441
 In words:
-  bondless scant antacid founder
-  macaroni chummy upstairs diffuser
-  discolor many lurch exerciser
-  wildland sabbath mangy amplifier
-  apple undress companion switch
+  agreeable handed estate eradicate
+  reemerge vascular freeing blimp
+  submitter parakeet backer registrar
+  ceramics pagan sloped repeater
+  tantrum thriving pasty coerce
+  matchbox drained floss recycling
+  zesty snack crushed unstylish
+  denial rotting pliable zoologist
+  gratify overlaid rocker landscape
+  mardi scrap repayment chloride
 ```
 
 **Checking a fingerprint exactly.** `pnp --trust FILE --expect "FINGERPRINT"` compares the identity's fingerprint

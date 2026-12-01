@@ -1,5 +1,5 @@
 /* Unit tests of PNP Remote's primitives: SHA-3/SHAKE, SLH-DSA, FrodoKEM, ML-KEM and Classic McEliece; and Remote
- * v2's SHA-512, X25519, Ed25519 and fingerprint words. Expected values come from implementations independent of pnp's
+ * v2's SHA-512, X25519, Ed25519, fingerprints (and their words) and composite signatures. Expected values come from implementations independent of pnp's
  * C code (tests/pq_vectors.py writes tests/pq_vectors.h: hashlib, OpenSSL 3.5; tests/oqs_vectors.c writes
  * tests/oqs_vectors.h: liboqs; tests/c25519_vectors.py writes tests/c25519_vectors.h: hashlib, cryptography) and
  * from FIPS 202's, RFC 7748's and RFC 8032's published examples. Prints PASS/FAIL lines; exits with the number of
@@ -10,6 +10,7 @@
 #include "frodo.h"
 #include "mceliece.h"
 #include "mlkem.h"
+#include "remote.h"
 #include "sha512.h"
 #include "slhdsa.h"
 #include "words.h"
@@ -477,33 +478,111 @@ static void test_ed25519(void)
     check(ok, "Ed25519 refuses a public key of small order, or written non-canonically (strict verification)");
 }
 
+/* n copies of word w, separated by spaces */
+static void repeat(char *out, const char *w, int n)
+{
+    out[0] = 0;
+    for (int i = 0; i < n; i++)
+        strcat(strcat(out, i ? " " : ""), w);
+}
+
 static void test_words(void)
 {
-    uint8_t fp[32], back[32];
+    uint8_t fp[RS_FP_LEN], back[RS_FP_LEN];
     char w[RS_WORDS_MAX], err[256], shout[RS_WORDS_MAX + 64];
     int ok = 1;
     for (size_t i = 0; i < sizeof words_vectors / sizeof words_vectors[0]; i++) {
-        from_hex(fp, 32, words_vectors[i].fp);
+        from_hex(fp, RS_FP_LEN, words_vectors[i].fp);
         rs_fp_words(fp, w);
         ok &= !strcmp(w, words_vectors[i].words);
-        ok &= rs_fp_parse(w, back, err, sizeof err) == 0 && !memcmp(back, fp, 32);
-        ok &= rs_fp_parse(words_vectors[i].fp, back, err, sizeof err) == 0 && !memcmp(back, fp, 32);
+        ok &= rs_fp_parse(w, back, err, sizeof err) == 0 && !memcmp(back, fp, RS_FP_LEN);
+        ok &= rs_fp_parse(words_vectors[i].fp, back, err, sizeof err) == 0 && !memcmp(back, fp, RS_FP_LEN);
         size_t j = 0; /* capitals and line breaks are fine */
         for (const char *p = w; *p; p++, j++)
             shout[j] = *p == ' ' ? (j % 3 ? '\n' : ' ') : (char)(*p >= 'a' && *p <= 'z' ? *p - 32 : *p);
         shout[j] = 0;
-        ok &= rs_fp_parse(shout, back, err, sizeof err) == 0 && !memcmp(back, fp, 32);
+        ok &= rs_fp_parse(shout, back, err, sizeof err) == 0 && !memcmp(back, fp, RS_FP_LEN);
     }
-    check(ok, "fingerprint words match their definition (base 7776, big-endian), and read back in hex or words");
+    check(ok, "fingerprint words match their definition (40 words, base 7776, big-endian), and read back in hex or "
+              "words");
+    char many[RS_WORDS_MAX + 64];
     ok = rs_fp_parse("abacus", back, err, sizeof err) < 0; /* too few, too many, a word not in the list, too large */
-    ok &= rs_fp_parse("abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus "
-                      "abacus abacus abacus abacus abacus abacus abacus abacus", back, err, sizeof err) < 0;
-    ok &= rs_fp_parse("abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus abacus "
-                      "abacus abacus abacus abacus abacus abacus zebraa", back, err, sizeof err) < 0;
-    ok &= rs_fp_parse("zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom zoom "
-                      "zoom zoom", back, err, sizeof err) < 0;
+    repeat(many, "abacus", 39);
+    ok &= rs_fp_parse(many, back, err, sizeof err) < 0;
+    repeat(many, "abacus", 41);
+    ok &= rs_fp_parse(many, back, err, sizeof err) < 0;
+    repeat(many, "abacus", 39);
+    strcat(many, " zebraa");
+    ok &= rs_fp_parse(many, back, err, sizeof err) < 0;
+    repeat(many, "zoom", 40);
+    ok &= rs_fp_parse(many, back, err, sizeof err) < 0;
+    repeat(many, "abacus", 20); /* the old 20-word form */
+    ok &= rs_fp_parse(many, back, err, sizeof err) < 0;
     ok &= rs_fp_parse("00ff", back, err, sizeof err) < 0;
-    check(ok, "fingerprint words: too few, too many, unknown or too large refused");
+    ok &= rs_fp_parse("0000000000000000000000000000000000000000000000000000000000000000", back, err, sizeof err) < 0;
+    check(ok, "fingerprint words: too few (or the old 20), too many, unknown or too large refused; 64 hex digits too");
+}
+
+/* Remote v2's fingerprint (SHAKE256 || SHA-512 halves) and composite signatures (remote.c) */
+static void test_composite(void)
+{
+    int ok = 1;
+    for (size_t i = 0; i < sizeof fp_vectors / sizeof fp_vectors[0]; i++) {
+        uint8_t pk[PNP_SLH_PK], ed[PNP_ED_PK], fp[RM_FP_LEN];
+        from_hex(pk, sizeof pk, fp_vectors[i].slh_pk);
+        from_hex(ed, sizeof ed, fp_vectors[i].ed_pk);
+        rm_fingerprint2(pk, ed, fp);
+        ok &= same_hex(fp, RM_FP_LEN, fp_vectors[i].fp);
+    }
+    check(ok, "v2 fingerprint = SHAKE256(I, 32) || SHA-512(I)[0..32], as hashlib computes it");
+    ok = 1;
+    for (size_t i = 0; i < sizeof dg_vectors / sizeof dg_vectors[0]; i++) {
+        uint8_t m[1000], d[RM_DG];
+        struct rm_dg g;
+        msg(m, dg_vectors[i].len);
+        rm_dg(d, m, dg_vectors[i].len);
+        ok &= same_hex(d, RM_DG, dg_vectors[i].hex);
+        rm_dg_init(&g); /* in pieces, as files are hashed */
+        for (size_t at = 0; at < dg_vectors[i].len; at += 50)
+            rm_dg_update(&g, m + at, dg_vectors[i].len - at < 50 ? dg_vectors[i].len - at : 50);
+        rm_dg_final(&g, d);
+        ok &= same_hex(d, RM_DG, dg_vectors[i].hex);
+    }
+    check(ok, "composite digests D = SHA3-512 || SHA-512, whole and in pieces, as hashlib computes them");
+
+    /* a signature made by hand from docs/remote-format.md's description verifies; Ed25519 over the SHA3-512 digest
+     * alone (as before 0.1.1-alpha.14), or a D differing only in its SHA-512 half, doesn't */
+    static const char ctx[] = "PNP Remote signature v2", pre[] = "PNP composite v2";
+    uint8_t seeds[3 * PNP_SLH_N], pk[PNP_SLH_PK], sk[PNP_SLH_SK], eseed[32], epk[32], m[100], d[RM_DG];
+    static uint8_t sig[RM_CSIG];
+    for (size_t i = 0; i < sizeof seeds; i++)
+        seeds[i] = (uint8_t)(i * 13 + 1);
+    for (size_t i = 0; i < sizeof eseed; i++)
+        eseed[i] = (uint8_t)(i * 29 + 5);
+    pnp_slh_keygen(pk, sk, seeds);
+    pnp_ed25519_pub(epk, eseed);
+    msg(m, sizeof m);
+    rm_dg(d, m, sizeof m);
+    pnp_slh_sign(sig + PNP_ED_SIG, d, 64, (const uint8_t *)ctx, sizeof ctx - 1, sk, NULL);
+    uint8_t em[sizeof pre + 1 + sizeof ctx + RM_DG];
+    size_t n = sizeof pre - 1;
+    memcpy(em, pre, n);
+    em[n++] = (uint8_t)(sizeof ctx - 1);
+    memcpy(em + n, ctx, sizeof ctx - 1);
+    n += sizeof ctx - 1;
+    memcpy(em + n, d, RM_DG);
+    pnp_ed25519_sign(sig, em, n + RM_DG, eseed);
+    ok = rm_cverify(sig, ctx, d, pk, epk) == 1;
+    check(ok, "a composite signature built from its description verifies (Ed25519 over both digests)");
+    pnp_ed25519_sign(sig, em, n + 64, eseed); /* the old form: Ed25519 over the SHA3-512 digest only */
+    ok = rm_cverify(sig, ctx, d, pk, epk) == 0;
+    pnp_ed25519_sign(sig, em, n + RM_DG, eseed);
+    d[100] ^= 1; /* the SHA-512 half alone differs: the SLH-DSA half still verifies, Ed25519's doesn't */
+    ok &= pnp_slh_verify(sig + PNP_ED_SIG, PNP_SLH_SIG, d, 64, (const uint8_t *)ctx, sizeof ctx - 1, pk) == 1;
+    ok &= rm_cverify(sig, ctx, d, pk, epk) == 0;
+    check(ok, "a composite whose Ed25519 half signs the SHA3-512 digest alone is refused, and so is a changed "
+              "SHA-512 digest");
+    explicit_bzero(sk, sizeof sk);
 }
 
 int main(void)
@@ -512,6 +591,7 @@ int main(void)
     test_x25519();
     test_ed25519();
     test_words();
+    test_composite();
     test_mceliece();
     test_mlkem();
     test_frodo();

@@ -9,14 +9,16 @@
 #define PNP_NWORDS 7776
 extern const char *const pnp_words[PNP_NWORDS];
 
-/* A 32-byte fingerprint as 20 words (docs/remote-format.md): its bytes as a big-endian number in base 7776, most
- * significant digit first, 20 digits with leading zeros kept, digit d being word d of the list (abacus = 0). All
- * 256 bits, no shortening (7776^20 > 2^256, so the first word is always one of the first 1,379). out: at least
- * RS_WORDS_MAX bytes, words separated by single spaces. */
-#define RS_WORDS_MAX 220
-void rs_fp_words(const uint8_t fp[32], char *out);
-/* Reads a fingerprint given as 64 hex digits (spaces allowed) or as 20 words (any whitespace, any case, each in
- * the list, the value below 2^256): 0, or -1 with err. */
-int rs_fp_parse(const char *text, uint8_t fp[32], char *err, size_t errlen);
+/* A 64-byte fingerprint (PNP Remote's, remote.h) as 40 words (docs/remote-format.md): its bytes as a big-endian
+ * number in base 7776, most significant digit first, 40 digits with leading zeros kept, digit d being word d of the
+ * list (abacus = 0). All 512 bits, no shortening (7776^40 > 2^512, so the first word is always one of the first
+ * 245). out: at least RS_WORDS_MAX bytes, words separated by single spaces (the longest word has 9 letters). */
+#define RS_FP_LEN 64
+#define RS_FP_WORDS 40
+#define RS_WORDS_MAX (RS_FP_WORDS * 10 + 8)
+void rs_fp_words(const uint8_t fp[RS_FP_LEN], char *out);
+/* Reads a fingerprint given as 128 hex digits (spaces allowed) or as 40 words (any whitespace, any case, each in
+ * the list, the value below 2^512): 0, or -1 with err. */
+int rs_fp_parse(const char *text, uint8_t fp[RS_FP_LEN], char *err, size_t errlen);
 
 #endif

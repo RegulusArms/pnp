@@ -18,8 +18,8 @@ static const char RS_MAGIC2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'G', '0', '0', 
 
 /* the signature block: magic, kind (1), made (LE32 days since 1970), signer's name length (1) and name (64,
  * zero-padded), signer's SLH-DSA public key (64) and Ed25519 public key (32), the signed content's length (LE64);
- * then a composite signature (RM_CSIG) of SHA3-512 of that header || SHA3-512(content), context "PNP Remote
- * signature v2" */
+ * then a composite signature (RM_CSIG) of the digests (rm_dg) of that header || the content's digests, context "PNP
+ * Remote signature v2" */
 #define RS_HDR2 (RM_MAGIC_LEN + 1 + 4 + 1 + RM_LABEL_MAX + PNP_SLH_PK + PNP_ED_PK + 8)
 #define RS_LEN2 (RS_HDR2 + RM_CSIG)
 #define RS_TEXT_MAX ((size_t)1 << 20) /* a signed message's text: at most 1 MiB */
@@ -33,19 +33,19 @@ struct rs_info {
     uint64_t len;
 };
 
-/* SHA3-512 of a buffer, or of everything left in fd (len set to the bytes read; -1 on a read error, errno set) */
-void rs_hash_buf(const void *b, size_t n, uint8_t digest[64]);
-int rs_hash_fd(int fd, uint8_t digest[64], uint64_t *len);
+/* The digests (rm_dg: SHA3-512 || SHA-512) of a buffer, or of everything left in fd (len set to the bytes read; -1 on a read error, errno set) */
+void rs_hash_buf(const void *b, size_t n, uint8_t digest[RM_DG]);
+int rs_hash_fd(int fd, uint8_t digest[RM_DG], uint64_t *len);
 
-/* Signs content (its SHA3-512 digest and length) as signer (a private identity); hedged with fresh bytes from rng.
+/* Signs content (its digests and length) as signer (a private identity); hedged with fresh bytes from rng.
  * Several seconds. *outlen: RS_LEN2. 0, or -1 with err. */
-int rs_sign(uint8_t *out, size_t *outlen, int kind, const uint8_t digest[64], uint64_t len,
+int rs_sign(uint8_t *out, size_t *outlen, int kind, const uint8_t digest[RM_DG], uint64_t len,
             const struct rm_id *signer, struct pnp_rng *rng, char *err, size_t errlen);
 /* Reads a signature block's header (checks magic, kind, name, length). 0, or -1 with err. */
 int rs_parse(const uint8_t *b, size_t n, struct rs_info *s, char *err, size_t errlen);
 /* 1 if the block (n bytes, as rs_parse accepted) is valid for content with this digest under the public key(s) it
  * names, else 0. Whether that identity is trusted is the caller's question. */
-int rs_check(const uint8_t *b, size_t n, const uint8_t digest[64]);
+int rs_check(const uint8_t *b, size_t n, const uint8_t digest[RM_DG]);
 
 /* A message's canonical form, the bytes that are signed: lines split at "\n", each line's trailing spaces, tabs and
  * CRs removed, trailing empty lines dropped, joined with "\n" (no final newline). So line endings and trailing

@@ -155,16 +155,22 @@ static void hex(const uint8_t *b, size_t n, char *out)
 }
 
 /* the trusted identity with fingerprint fp, into id: 0, or -1 if it isn't trusted (or unreadable: a retired v1
- * identity left in the store is never matched) */
+ * identity left in the store is never matched). Before 0.1.1-alpha.14 a v2 fingerprint was 32 bytes, SHAKE256 alone:
+ * the first half of today's, so an identity trusted then is filed under that half's hex and is found there too. What
+ * the file holds is the identity that was trusted; it matches only if its whole fingerprint is fp. */
 static int trusted(const uint8_t fp[RM_FP_LEN], struct rm_id *id)
 {
     char h[2 * RM_FP_LEN + 1], err[512], *dir = state_dir("identities"), *path = NULL;
     int ret = -1;
-    hex(fp, RM_FP_LEN, h);
-    if (dir && asprintf(&path, "%s/%s.pnp-id.pub", dir, h) >= 0 && rm_id_read(id, path, NULL, err, sizeof err) == 0) {
-        uint8_t got[RM_FP_LEN];
-        rm_id_fp(id, got);
-        ret = memcmp(got, fp, RM_FP_LEN) ? -1 : 0;
+    for (int half = 0; dir && ret < 0 && half < 2; half++) {
+        hex(fp, half ? RM_FP_LEN / 2 : RM_FP_LEN, h);
+        free(path);
+        path = NULL;
+        if (asprintf(&path, "%s/%s.pnp-id.pub", dir, h) >= 0 && rm_id_read(id, path, NULL, err, sizeof err) == 0) {
+            uint8_t got[RM_FP_LEN];
+            rm_id_fp(id, got);
+            ret = memcmp(got, fp, RM_FP_LEN) ? -1 : 0;
+        }
     }
     free(dir);
     free(path);
@@ -201,7 +207,7 @@ static int same_name(const char *label, const uint8_t fp[RM_FP_LEN], uint8_t oth
 static void warn_same_name(const char *label, const uint8_t fp[RM_FP_LEN], const char *what)
 {
     uint8_t other[RM_FP_LEN];
-    char fa[80], fb[80], l[RM_LABEL_MAX + 1];
+    char fa[RM_FP_STR], fb[RM_FP_STR], l[RM_LABEL_MAX + 1];
     if (!same_name(label, fp, other))
         return;
     rm_fp_str(other, fa);
@@ -346,7 +352,7 @@ static int cmd_identity(const char *name, const struct ropts *o)
         goto out;
     }
     uint8_t fp[RM_FP_LEN];
-    char fps[80], words[RS_WORDS_MAX];
+    char fps[RM_FP_STR], words[RS_WORDS_MAX];
     rm_id_fp(&id, fp);
     rm_fp_str(fp, fps);
     rs_fp_words(fp, words);
@@ -354,7 +360,7 @@ static int cmd_identity(const char *name, const struct ropts *o)
     fflush(stdout);
     note("made %s (keep it private%s) and %s (give it to your correspondents): a Remote v2 identity", priv,
          o->po.on ? ", locked with your passphrase" : "", pub);
-    note("its fingerprint (above, in hex and in words: the same 256 bits twice): read it to each correspondent over "
+    note("its fingerprint (above, in hex and in words: the same 512 bits twice): read it to each correspondent over "
          "another channel, or carry the .pub file to them on a pad (pnp FILE) at a meeting, so they can check it "
          "before trusting it");
     ret = 0;
@@ -371,21 +377,24 @@ out0:
 /* a fingerprint as pnp always shows it: hex and words, with its version */
 static void print_fp(const char *what, const char *label, const uint8_t fp[RM_FP_LEN])
 {
-    char fps[80], words[RS_WORDS_MAX];
+    char fps[RM_FP_STR], words[RS_WORDS_MAX], l[RM_SHOWN];
     rm_fp_str(fp, fps);
     rs_fp_words(fp, words);
-    printf("%s %s (v2 fingerprint): %s\nin words: %s\n", what, label, fps, words);
+    printf("%s %s (v2 fingerprint): %s\nin words: %s\n", what, rm_shown(label, l), fps, words);
 }
 
-/* --card: the block an owner publishes (under a column, on a profile), four groups of hex or words a line */
+/* --card: the block an owner publishes (under a column, on a profile), eight groups of hex or four words a line */
 static void print_card(const char *label, const uint8_t fp[RM_FP_LEN])
 {
-    char fps[80], words[RS_WORDS_MAX], l[RM_LABEL_MAX + 1];
+    char fps[RM_FP_STR], words[RS_WORDS_MAX], l[RM_LABEL_MAX + 1];
     snprintf(l, sizeof l, "%s", label);
     pnp_clean(l);
     rm_fp_str(fp, fps);
     rs_fp_words(fp, words);
-    printf("PNP Remote identity: %s\nFingerprint (v2):\n  %.39s\n  %.39s\nIn words:\n", l, fps, fps + 40);
+    printf("PNP Remote identity: %s\nFingerprint (v2):\n", l);
+    for (int i = 0; i < RM_FP_STR - 1; i += 40) /* eight groups a line */
+        printf("  %.39s\n", fps + i);
+    printf("In words:\n");
     int k = 0;
     for (char *w = strtok(words, " "); w; w = strtok(NULL, " "), k++) /* four words a line */
         printf("%s%s%s", k % 4 ? " " : "  ", w, k % 4 == 3 ? "\n" : "");
@@ -527,7 +536,7 @@ static int keep_trusted(const struct rm_id *id)
  * after a typed yes. Exit status. */
 static int trust_id(struct rm_id *idp, const char *const *expect, int nexpect)
 {
-    char err[1024], fps[80], words[RS_WORDS_MAX], line[64];
+    char err[1024], fps[RM_FP_STR], words[RS_WORDS_MAX], line[64];
     struct rm_id id = *idp;
     explicit_bzero(idp, sizeof *idp);
     if (id.has_sk) {
@@ -934,7 +943,7 @@ static int sha3_256_file(const char *path, uint8_t out[32])
 static char *notice_body(const char *path, const struct rm_bundle *b, const uint8_t *retired)
 {
     uint8_t fp[RM_FP_LEN], sha[32];
-    char fps[80], idh[2 * RM_ID_LEN + 1], shah[65], d1[16], d2[16], list[8192] = "", label[RM_LABEL_MAX + 1];
+    char fps[RM_FP_STR], idh[2 * RM_ID_LEN + 1], shah[65], d1[16], d2[16], list[8192] = "", label[RM_LABEL_MAX + 1];
     int32_t first, last;
     if (sha3_256_file(path, sha) < 0)
         return NULL;
@@ -1080,7 +1089,7 @@ static int check_notice(const char *bundle, const struct rm_bundle *b, uint32_t 
 {
     char *path = NULL, *t = NULL, *msg = NULL, *want = NULL, err[1024], day[16];
     size_t n, mlen, siglen;
-    uint8_t *sig = malloc(RS_LEN2), digest[64], retired[RM_MAX_KEYS];
+    uint8_t *sig = malloc(RS_LEN2), digest[RM_DG], retired[RM_MAX_KEYS];
     struct rs_info in;
     int ret = -1;
     if (!sig || (given ? !(path = strdup(given)) : asprintf(&path, "%s.notice", bundle) < 0))
@@ -1262,7 +1271,7 @@ static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ro
         fence(paths, np);
     if (b.drop) {
         int32_t first, last;
-        char d1[16], d2[16], fps[80];
+        char d1[16], d2[16], fps[RM_FP_STR];
         rm_drop_window(b.start, b.days, idx, &first, &last);
         grp_day_str(first, d1), grp_day_str(last, d2), rm_fp_str(myfp, fps);
         note("drop key %u of %u (for %s to %s; everyone sending to %s in those days uses it)", idx + 1, b.count, d1, d2,
@@ -1375,7 +1384,7 @@ static int cmd_info(const char *path)
         return 1;
     }
     uint8_t ofp[RM_FP_LEN];
-    char ofps[80], owords[RS_WORDS_MAX];
+    char ofps[RM_FP_STR], owords[RS_WORDS_MAX], sl[RM_SHOWN];
     if (isb) { /* the owner's fingerprint, and a loud word if the name is a trusted identity's and the key isn't */
         struct rm_id t;
         rm_fingerprint2(b.owner_pk, b.owner_ed, ofp);
@@ -1387,19 +1396,19 @@ static int cmd_info(const char *path)
     if (isb && b.drop) {
         hex(b.id, RM_ID_LEN, h);
         printf("public drop bundle %s (Remote v2)\nowner: %s\nowner's fingerprint (v2): %s\nin words: %s\n", h,
-               b.owner_label, ofps, owords);
+               rm_shown(b.owner_label, sl), ofps, owords);
         drop_days(b.start, b.days, b.count, b.grace, 0, NULL);
         return 0;
     }
     if (isb) {
         hex(b.id, RM_ID_LEN, h);
         printf("public key bundle %s (Remote v2)\nowner: %s\nowner's fingerprint (v2): %s\nin words: %s\n", h,
-               b.owner_label, ofps, owords);
+               rm_shown(b.owner_label, sl), ofps, owords);
         struct rm_id f;
-        char fps[80];
+        char fps[RM_FP_STR];
         rm_fp_str(b.for_fp, fps);
         if (trusted(b.for_fp, &f) == 0)
-            printf("for: %s\n", f.label);
+            printf("for: %s\n", rm_shown(f.label, sl));
         else
             printf("for: the identity %s (yours, if this bundle was sent to you)\n", fps);
         grp_day_str(b.created, day);
@@ -1435,7 +1444,7 @@ static int cmd_info(const char *path)
         hex(k.id, RM_ID_LEN, h);
         printf("private key bundle %s (Remote v2)%s\n", h, k.prot ? " (locked with a passphrase)" : "");
         struct rm_id f;
-        printf("for: %s\n", trusted(k.for_fp, &f) == 0 ? f.label : "(an identity no longer trusted)");
+        printf("for: %s\n", trusted(k.for_fp, &f) == 0 ? rm_shown(f.label, sl) : "(an identity no longer trusted)");
         grp_day_str(k.expires, day);
         printf("expires: %s\n", k.expires ? day : "never");
         uint32_t n = 0;
@@ -1488,7 +1497,7 @@ static int sign_text(const char *id_path, const char *text, size_t len, char **a
     size_t clen, siglen;
     struct rm_id me;
     struct pnp_rng rng;
-    uint8_t digest[64], *sig = malloc(RS_LEN2);
+    uint8_t digest[RM_DG], *sig = malloc(RS_LEN2);
     int ret = 1;
     *armored = NULL;
     memset(&me, 0, sizeof me);
@@ -1566,7 +1575,7 @@ static int cmd_sign(const char *in, const struct ropts *o)
     }
     struct rm_id me;
     struct pnp_rng rng;
-    uint8_t digest[64], *sig = malloc(RS_LEN2);
+    uint8_t digest[RM_DG], *sig = malloc(RS_LEN2);
     uint64_t len;
     size_t siglen;
     char *out = NULL;
@@ -1618,7 +1627,7 @@ out:
 static int report_signer(const struct rs_info *in, const char *what)
 {
     uint8_t fp[RM_FP_LEN];
-    char fps[80], day[16], words[RS_WORDS_MAX];
+    char fps[RM_FP_STR], day[16], words[RS_WORDS_MAX];
     struct rm_id t;
     rm_fingerprint2(in->pk, in->ed_pk, fp);
     rm_fp_str(fp, fps);
@@ -1665,7 +1674,7 @@ static int verify_text(const char *text, size_t n)
 {
     char err[1024], *msg = NULL;
     size_t mlen, siglen;
-    uint8_t digest[64], *sig = malloc(RS_LEN2);
+    uint8_t digest[RM_DG], *sig = malloc(RS_LEN2);
     struct rs_info in;
     int ret = 1;
     if (!sig)
@@ -1730,7 +1739,7 @@ static int cmd_verify(const char *sigpath, const char *file)
         return r;
     }
     /* a detached signature, and its file (by default the signature's name without .pnp-rsig) */
-    uint8_t *sig = malloc(RS_LEN2 + 1), digest[64];
+    uint8_t *sig = malloc(RS_LEN2 + 1), digest[RM_DG];
     char *fname = NULL;
     struct rs_info in;
     uint64_t len;
@@ -1950,7 +1959,7 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
     char who[RM_LABEL_MAX + 32] = "";
     if (drop) { /* who signed it: nothing more is known than this identity, unless it's one you trust */
         uint8_t fp[RM_FP_LEN];
-        char fps[80], words[RS_WORDS_MAX], label[RM_LABEL_MAX + 1];
+        char fps[RM_FP_STR], words[RS_WORDS_MAX], label[RM_LABEL_MAX + 1];
         struct rm_id t;
         rm_id_fp(&di.sender, fp);
         rm_fp_str(fp, fps);

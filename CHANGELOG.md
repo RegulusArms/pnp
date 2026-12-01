@@ -2,6 +2,30 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.14
+
+Remote v2 changes its layouts in this version (v2 isn't final yet): identities stay as they were, but bundles, drop
+bundles, packages and signatures made by earlier versions are refused. Make new bundles and drop bundles, and sign
+again.
+
+- **Signatures and fingerprints now survive a weakness in SHAKE256.** Ed25519 used to sign the same SHA3-512
+  digest as SLH-DSA, and a fingerprint was SHAKE256 alone, so a flaw in that one hash family would have reached both
+  halves of a signature. Now Ed25519 signs a SHA3-512 and a SHA-512 digest of the same bytes, and a fingerprint is a
+  SHAKE256 half and a SHA-512 half (64 bytes). Forging a signature or matching a fingerprint then takes a break of
+  both hash families. As written in docs/remote.md: "SHAKE256 weakened: hold while Ed25519 and SHA-512 hold".
+  - **Fingerprints are twice as long:** 32 groups of hex digits, or 40 words, wherever pnp shows them, on cards,
+    and with `--expect`. Every correspondent compares the new, longer fingerprint once. The first half is the old
+    fingerprint, so identities you trusted before stay trusted.
+- **A package's sealed header has a tag of its own,** checked before pnp reads anything in it. Before, a package
+  changed in transit could give different errors depending on what was changed. Someone who could send the
+  recipient altered copies and see the errors could have learned the sender's name, one byte at a time. Now every
+  change to the sealed header gives the same error. Errors no longer repeat the name in a sealed header before its
+  signature checks out.
+- **Names are cleaned wherever they're shown.** `--fingerprint` and `--bundle-info` printed names from files as
+  they were, so a name with terminal control characters could rewrite the lines around it, such as an owner's
+  fingerprint. Those characters now show as `?`, as they already did everywhere else. `--remote-identity` refuses
+  a new name with control characters, or one that isn't UTF-8 text.
+
 ## 0.1.1-alpha.13
 
 - **Remote v1 is retired.** pnp no longer makes or reads Remote v1 files (identities, bundles, drop bundles,

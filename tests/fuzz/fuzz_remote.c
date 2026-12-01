@@ -38,11 +38,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             if (l < 1 || l > RM_LABEL_MAX)
                 abort();
             uint8_t fp[RM_FP_LEN];
-            char s[80];
+            char s[RM_FP_STR], shown[RM_SHOWN];
             rm_id_fp(&id, fp);
             rm_fp_str(fp, s);
-            if (strlen(s) != 79)
+            if (strlen(s) != RM_FP_STR - 1)
                 abort();
+            /* a name as shown: no control character left (C0, DEL, C1) */
+            for (const unsigned char *q = (const unsigned char *)rm_shown(id.label, shown); *q; q++)
+                if (*q < 0x20 || *q == 0x7f || (q[0] == 0xc2 && q[1] >= 0x80 && q[1] < 0xa0))
+                    abort();
         }
         break;
     }
@@ -74,7 +78,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             if (l < 1 || l > RM_LABEL_MAX || (in.kind != RS_KIND_FILE && in.kind != RS_KIND_TEXT) ||
                 size - 1 != RS_LEN2)
                 abort();
-            uint8_t d[64] = {0};
+            uint8_t d[RM_DG] = {0};
             (void)rs_check(data + 1, size - 1, d);
         }
         break;
@@ -143,7 +147,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
         break;
     }
-    case 10: { /* a fingerprint typed or pasted (--expect): hex or 20 words; what reads back writes back */
+    case 10: { /* a fingerprint typed or pasted (--expect): 128 hex digits or 40 words; what reads back writes back */
         char *t = malloc(size), w[RS_WORDS_MAX];
         uint8_t fp[RM_FP_LEN], fp2[RM_FP_LEN];
         if (!t)

@@ -3204,7 +3204,7 @@ static int ask_expect(char *expect, size_t len)
                  "From somewhere the identity didn't come from: in person, a printed card, their profile", how, 2);
     expect[0] = 0;
     if (c == 1)
-        return input_line_t("Expected fingerprint", "Its 64 hex digits, or its 20 words:",
+        return input_line_t("Expected fingerprint", "Its 128 hex digits, or its 40 words:",
                             "Type or paste it, Enter to use it, Esc to cancel.", expect, len);
     return c == 0;
 }
@@ -3213,7 +3213,7 @@ static void remote_trust(void)
 {
     const char *how[] = {"A public identity (.pnp-id.pub or its text), in this folder",
                          "Paste the text of their public identity"};
-    char expect[256];
+    char expect[RS_WORDS_MAX + 64];
     int c = menu("Trust whose identity?", "Then compare its fingerprint with its owner over another channel", how, 2);
     if (c < 0 || !ask_expect(expect, sizeof expect))
         return;

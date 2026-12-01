@@ -144,8 +144,11 @@ strong as v1. On top of that it assumes:
 
 - **Fingerprints compared out of band:** trusting a `.pub` file without comparing its fingerprint lets whoever
   swapped it read and forge everything. pnp never trusts on its own.
-- **SHAKE256 and SHA3-512 behave like good hashes:** signatures (SLH-DSA), the combiner and the fingerprints all
-  rest on them. A signature also needs Ed25519 (with SHA-512) broken to be forged, by a classical attacker.
+- **SHAKE256 behaves like a good hash, as the key combiner:** the package key rests on it. Signatures and
+  fingerprints rest on SHAKE256/SHA3-512 *or* SHA-512: Ed25519 signs a SHA3-512 and a SHA-512 digest side by side,
+  and every fingerprint is a SHAKE256 half and a SHA-512 half (since 0.1.1-alpha.14). A forged signature needs
+  both halves forged: a weakness in SHAKE256 alone reaches the SLH-DSA half, not the Ed25519 half (that also needs
+  Ed25519 or SHA-512 broken, by a classical attacker). Matching a fingerprint needs both hash families broken.
 - **Fingerprints checked against a source the attacker doesn't control:** for a drop bundle, the page a source
   downloads from can replace the identity and the bundle together. `--expect` makes the comparison exact and the
   same-name warning catches the obvious impersonation, but neither helps if every place the fingerprint appears is
