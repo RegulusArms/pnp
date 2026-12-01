@@ -61,6 +61,12 @@ inside every package, fingerprints in words, `--expect`, upgrade statements, dro
 
 ## Interactive mode
 
+- [ ] **Remote identities and bundles on the code cylinder:** when a code cylinder is chosen, the Remote screen
+  (R) should list the identities and private bundles kept on it, not only those in the current folder, when signing,
+  sharing, upgrading an identity, making bundles or drop notices, or choosing whom to send as. Identities and keys
+  on the cylinder show in green, those in the current folder in yellow. New private
+  identities and bundles should be offered the cylinder as their destination.
+
 - [ ] **Prepare drives from the interactive mode:** set up each kind of drive pnp uses without leaving it: a
   code cylinder (a key drive, with LUKS2 encryption if wanted) and the raw pnp drives used by pairs and groups
   (courier, self drive, kill card), followed by the capacity check. Today that takes `cryptsetup` and
