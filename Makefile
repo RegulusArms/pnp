@@ -4,7 +4,7 @@
 #   sudo make install     /usr/local/bin/pnp and its manual (PREFIX, DESTDIR)
 #   sudo make install-udev  the udev rule and the pnp group, so the group can read /dev/hwrng
 #   make sanitize         the tests again, built with AddressSanitizer and UndefinedBehaviorSanitizer
-#                         (SAN_PARTS="remote remote2": only those parts of tests/run.sh)
+#                         (SAN_PARTS="remote-pkg group": only those parts of tests/run.sh)
 #   make analyze          static analysis: gcc -fanalyzer, cppcheck, clang's scan-build (-j N: side by side)
 #   make deb              build/pnp_<version>_<arch>.deb
 #   make xcheck           build/pnp-xcheck: Remote cross-checked against liboqs and OpenSSL (never packaged)
@@ -160,9 +160,8 @@ test: build/pnp build/pnp-test build/test_health build/test_mac build/test_kdf b
 	tests/run.sh
 
 # Memory errors and undefined behaviour (out-of-bounds, use-after-free, overflow...) stop the run. build/ is wiped
-# before and after, so a sanitized binary never ends up installed or packaged. SAN_PARTS="remote" (parts of
-# tests/run.sh, side by side) runs only those: CI splits the run into jobs, since the Remote parts take ~20 minutes
-# each under the sanitizers.
+# before and after, so a sanitized binary never ends up installed or packaged. SAN_PARTS="remote-pkg group" (parts
+# of tests/run.sh, side by side) runs only those: CI runs each long part on a runner of its own.
 SAN := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 SAN_PARTS ?=
 sanitize:

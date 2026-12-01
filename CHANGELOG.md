@@ -24,9 +24,11 @@ message saying so); identities, bundles, drop bundles and signatures are unchang
   each, and why a pnp file on a LUKS drive is under two independent implementations.
 - For developers: known-answer tests for both combiners, the outer keystream and keyed BLAKE2b, from hashlib
   (tests/remote_vectors.py); tests of the layer processes (PNP_TEST_LAYER_PROBE, PNP_TEST_LAYER_CRASH); the cross-check
-  build's own suite (tests/xcheck/run.sh), which makes each comparison fail in turn. The sanitizer run is split
-  into three CI jobs by test part (`make sanitize SAN_PARTS="remote"`), so the two long Remote parts each get a
-  runner of their own.
+  build's own suite (tests/xcheck/run.sh), which makes each comparison fail in turn. PNP Remote's tests, which
+  were split between v1-era and v2-specific files, are one suite again, in five self-contained parts (tests/remote/:
+  identities, packages, drop bundles, signatures, the interactive mode) with the duplicated checks dropped; the
+  sanitizer run is split by part across five CI runners (`make sanitize SAN_PARTS="remote-pkg"`), so it takes as long
+  as its slowest part rather than all of them.
 
 ## 0.1.1-alpha.14
 

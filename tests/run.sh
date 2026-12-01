@@ -16,27 +16,30 @@
 #                                printed in order once all are done, each part's time in its heading
 #   tests/run.sh PART...         just those parts, one after another, output as it goes
 # Parts: unit (the unit test programs), core (tests/core.sh: files, keys, the interactive mode, crash safety), hidden
-# (tests/hidden.sh), group (tests/group.sh), remote (tests/remote.sh, PNP Remote), remote2 (tests/remote2.sh, v2's
-# design and the retired v1), build (the fuzz harnesses on their seeds, constant time, hardening, no test hooks in build/pnp).
+# (tests/hidden.sh), group (tests/group.sh), PNP Remote in five self-contained parts (tests/remote/: remote-ids
+# identities, trust and retired v1 files; remote-pkg bundles and packages; remote-drop drop bundles and notices;
+# remote-sign signatures; remote-tui the interactive mode), build (the fuzz harnesses on their seeds, constant time,
+# hardening, no test hooks in build/pnp).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 B="$PWD/build"
 PNP="$B/pnp-test"
-PARTS=(unit core hidden group remote remote2 build)
+PARTS=(unit core hidden group remote-ids remote-pkg remote-drop remote-sign remote-tui build)
 
 if (($# == 0)); then
     # every part side by side (or those PNP_TEST_PARTS names, as make sanitize SAN_PARTS=... gives it: CI splits the
-    # sanitizer run into jobs that way); the longest (Remote v1 and v2, then groups) start first
+    # sanitizer run into jobs that way); the longest (the interactive mode's and packages' Remote parts) start first
     if [[ -n ${PNP_TEST_PARTS:-} ]]; then
         read -ra PARTS <<<"$PNP_TEST_PARTS"
         for p in "${PARTS[@]}"; do
-            [[ " unit core hidden group remote remote2 build " == *" $p "* ]] || { echo "no such part: $p"; exit 2; }
+            [[ " unit core hidden group remote-ids remote-pkg remote-drop remote-sign remote-tui build " == *" $p "* ]] ||
+                { echo "no such part: $p"; exit 2; }
         done
     fi
     L="$(mktemp -d)"
     trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$L"' EXIT
     width=${PNP_TEST_JOBS:-$(nproc 2>/dev/null || echo 1)}
-    for p in remote remote2 group unit core hidden build; do
+    for p in remote-tui remote-pkg remote-drop group remote-sign remote-ids unit core hidden build; do
         [[ " ${PARTS[*]} " == *" $p "* ]] || continue
         while (($(jobs -rp | wc -l) >= width)); do wait -n; done
         (
@@ -181,7 +184,8 @@ part_build() {
 for part in "$@"; do
     case "$part" in
     unit | build) "part_$part" ;;
-    core | hidden | remote | remote2) source "$R/tests/$part.sh" ;;
+    core | hidden) source "$R/tests/$part.sh" ;;
+    remote-ids | remote-pkg | remote-drop | remote-sign | remote-tui) source "$R/tests/remote/${part#remote-}.sh" ;;
     group) cd "$T" && source "$R/tests/group.sh" ;;
     *) echo "run.sh: no part called $part (parts: ${PARTS[*]})" >&2 && exit 2 ;;
     esac

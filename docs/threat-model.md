@@ -223,8 +223,8 @@ computational only, and for a one-time pad the inner layer is the one that needs
 | Kill notices, leaving | src/kill.c | tests/group.sh, tests/fuzz/fuzz_kill.c |
 | Group file parsing | src/group.c | tests/fuzz/fuzz_group.c |
 | PNP Remote primitives (computational) | src/keccak.c, sha512.c, c25519.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c | tests/test_pq.c (OpenSSL, liboqs, hashlib, `cryptography` and RFC vectors), tests/run.sh (c25519.c's swaps and scalar reduction jump-free) |
-| PNP Remote's two layers and their processes | src/rlayer.c, sandbox.c (PNP_SB_LAYER), blake2b.c (keyed) | tests/test_pq.c (hashlib vectors: both combiners, outer keystream, keyed BLAKE2b), tests/remote2.sh (PNP_TEST_LAYER_PROBE, PNP_TEST_LAYER_CRASH, both layers' tags) |
+| PNP Remote's two layers and their processes | src/rlayer.c, sandbox.c (PNP_SB_LAYER), blake2b.c (keyed) | tests/test_pq.c (hashlib vectors: both combiners, outer keystream, keyed BLAKE2b), tests/remote/pkg.sh (PNP_TEST_LAYER_PROBE, PNP_TEST_LAYER_CRASH, both layers' tags) |
 | The cross-check build (optional, never packaged) | src/xcheck.c | tests/xcheck/run.sh (PNP_TEST_XCHECK_BREAK: each comparison made to fail) |
-| PNP Remote files, trust, single use | src/remote.c, rcli.c, rsign.c, words.c | tests/remote.sh, tests/remote2.sh, tests/fuzz/fuzz_remote.c |
-| v2: the sealed sender, composite signatures, `--expect`, drop notices; v1 files refused | src/remote.c (rm_env_*, rm_csign, rm_retired), rcli.c | tests/remote2.sh (PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |
-| Drop bundles: key windows, expiry, retirement, the sender inside | src/remote.c, rcli.c (pnp_remote_sweep) | tests/remote.sh, tests/remote2.sh (PNP_TEST_NOW, PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |
+| PNP Remote files, trust, single use | src/remote.c, rcli.c, rsign.c, words.c | tests/remote/ids.sh, pkg.sh, tests/fuzz/fuzz_remote.c |
+| v2: the sealed sender, composite signatures, `--expect`, drop notices; v1 files refused | src/remote.c (rm_env_*, rm_csign, rm_retired), rcli.c | tests/remote/pkg.sh, ids.sh, sign.sh, drop.sh (PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |
+| Drop bundles: key windows, expiry, retirement, the sender inside | src/remote.c, rcli.c (pnp_remote_sweep) | tests/remote/drop.sh (PNP_TEST_NOW, PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |
