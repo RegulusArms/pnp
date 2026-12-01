@@ -128,7 +128,8 @@ The SHAKE256 row holds because Ed25519 signs two digests of what is signed, SHA3
 every fingerprint is a SHAKE256 half and a SHA-512 half side by side (64 bytes, 40 words): forging either then means
 a collision, or a second preimage, in both hash families at once (concatenation keeps collision resistance while
 either hash has it; docs/research.md, hash combiners). With one hash broken outright, a fingerprint is as strong as
-the other's 256-bit half. Until 0.1.1-alpha.13 Ed25519 signed the SHA3-512 digest alone and fingerprints were
+the other's 256-bit half. The pair is a hedge, not extra strength: two hashes side by side are about as strong as the
+stronger one, not as both together (Joux, CRYPTO 2004). Until 0.1.1-alpha.13 Ed25519 signed the SHA3-512 digest alone and fingerprints were
 SHAKE256 alone, so this row didn't yet hold.
 
 SHAKE256 is also the key combiner, in both versions: a weakness that breaks it as a random oracle hurts both, and v2

@@ -356,10 +356,36 @@ weakness in one family (SHA-3 or SHA-2) isn't enough.
   abstract and section 1.
   - Used: that a robust black-box combiner for collision resistance can't have an output much shorter than the
     concatenation's: for two components of output length l, none with output 2l - omega(log l) exists (Theorem 1 as
-    stated in section 1), answering the question of Boneh and Boyen (CRYPTO 2006, not read: still to pin) and
-    extending Pietrzak (EUROCRYPT 2007, IACR ePrint 2006/348, abstract read). This is why pnp's fingerprint is 64
-    bytes rather than 32 with the two hashes mixed.
+    stated in section 1), answering the question of Boneh and Boyen (below) and extending Pietrzak (EUROCRYPT 2007,
+    IACR ePrint 2006/348, abstract read). This is why pnp's fingerprint is 64 bytes rather than 32 with the two
+    hashes mixed.
   - Where: the fingerprint's length (src/remote.h RM_FP_LEN, src/words.h).
+- **Boneh and Boyen 2006:** D. Boneh, X. Boyen, "On the Impossibility of Efficiently Combining Collision Resistant
+  Hash Functions", CRYPTO 2006, LNCS 4117, pp. 570-583, 2006 (DOI 10.1007/11818175_34, from the PDF's file name).
+  Read: the published version, in full.
+  - Used: concatenation H1(M) || H2(M) is a secure combiner because "any collision on H leads to a collision on
+    both H1 and H2" (property (*), section 1; Definition 1 makes it exact, with advantage 1 for concatenation), and
+    Theorem 1: a black-box combiner that calls each Hi at most once and outputs n < v1 + ... + vl bits can't be
+    proven secure (relative to some H1..Hl the reduction succeeds with probability at most q^2 / 2^(v+1)). Combiners
+    that call a hash more than once are left open there (section 4); Pietrzak 2008 (above) closes most of that gap.
+  - pnp's changes: each half is truncated to 256 bits before concatenating (Theorem 1's case l = 1, also noted in
+    its section 1.1 after Kelsey: truncating a collision-resistant hash need not keep it collision resistant, so the
+    truncated halves are an assumption about SHAKE256 and SHA-512 themselves, as with any 256-bit hash).
+  - Where: src/remote.c (rm_fingerprint2, rm_dg), the fingerprint's length.
+- **Joux 2004:** A. Joux, "Multicollisions in Iterated Hash Functions. Application to Cascaded Constructions",
+  CRYPTO 2004, LNCS 3152, pp. 306-316, 2004 (DOI 10.1007/978-3-540-28628-8_19, from the PDF's file name). Read: the
+  published version, in full.
+  - Used: the limit of concatenation. For an iterated F with an n_f-bit chaining value, 2^t-collisions cost about
+    t * 2^(n_f/2) (section 3), so a collision on F || G costs about n_g * 2^(n_f/2) + 2^(n_g/2) for n_f <= n_g,
+    and a preimage about n_g * 2^(n_f/2) + 2^(n_f) + 2^(n_g) (sections 4.1, 4.2), even when G is a random oracle:
+    the pair is about as strong as its stronger half, not as strong as both together. Section 5: the attack needs
+    collisions on the full internal state, so it doesn't apply to truncations of a hash with a large state.
+  - pnp's reading: the concatenation is a hedge (one hash family broken still leaves the other), not extra
+    strength, and pnp's text claims only the hedge. Both halves are truncations of large-state hashes (SHA-512's
+    512-bit chaining value; SHAKE256's 512-bit capacity), so the multicollision step costs about 2^256 on either,
+    no less than a birthday search on a 256-bit half. That the sponge's capacity plays the chaining value's part
+    here is pnp's reasoning, not a claim of the paper (which treats Merkle-Damgard iteration).
+  - Where: docs/remote.md (the SHAKE256 row's explanation), docs/remote-format.md (fingerprints).
 - **OpenSSL 3.5.5** (27 January 2026), the system library on the development machine: the source of the SLH-DSA
   and ML-KEM vectors in tests/pq_vectors.h (tests/pq_vectors.py).
 
