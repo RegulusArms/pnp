@@ -145,14 +145,15 @@ strong as v1. On top of that it assumes:
 - **Fingerprints compared out of band:** trusting a `.pub` file without comparing its fingerprint lets whoever
   swapped it read and forge everything. pnp never trusts on its own.
 - **SHAKE256 and SHA3-512 behave like good hashes:** signatures (SLH-DSA), the combiner and the fingerprints all
-  rest on them. In v2 a signature also needs Ed25519 (with SHA-512) broken to be forged, by a classical attacker.
+  rest on them. A signature also needs Ed25519 (with SHA-512) broken to be forged, by a classical attacker.
 - **Fingerprints checked against a source the attacker doesn't control:** for a drop bundle, the page a source
   downloads from can replace the identity and the bundle together. `--expect` makes the comparison exact and the
   same-name warning catches the obvious impersonation, but neither helps if every place the fingerprint appears is
   the attacker's. A drop notice shows which bundle the owner calls current as of its date; it can't prove it is the
   latest notice.
-- **Upgrade statements carry v1 trust as it is:** a v2 identity trusted through an upgrade statement is exactly as
-  trustworthy as the v1 key that signed it (whoever holds that key can make one).
+- **No v1 signature is accepted:** Remote v1 (SLH-DSA alone) was retired in 0.1.1-alpha.13, and with it the
+  upgrade statements that carried v1 trust over to v2; pnp refuses every v1 file, so no signature it accepts lacks
+  its Ed25519 half.
 - **Single use is kept:** the sender's record (`~/.local/state/pnp/remote/`) and the recipient's slot destruction.
   A private bundle copied (or backed up) before a slot is destroyed keeps that key alive in the copy, and overwriting
   in place isn't guaranteed on flash or copy-on-write filesystems.
@@ -187,6 +188,6 @@ strong as v1. On top of that it assumes:
 | Kill notices, leaving | src/kill.c | tests/group.sh, tests/fuzz/fuzz_kill.c |
 | Group file parsing | src/group.c | tests/fuzz/fuzz_group.c |
 | PNP Remote primitives (computational) | src/keccak.c, sha512.c, c25519.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c | tests/test_pq.c (OpenSSL, liboqs, hashlib, `cryptography` and RFC vectors), tests/run.sh (c25519.c's swaps and scalar reduction jump-free) |
-| PNP Remote files, trust, single use, v1 and v2 | src/remote.c, rcli.c, rsign.c, words.c | tests/remote.sh (v1), tests/remote2.sh (v2), tests/fuzz/fuzz_remote.c |
-| v2: the sealed sender, composite signatures, upgrade statements, `--expect`, drop notices | src/remote.c (rm_env_*, rm_csign, rm_upgrade_*), rcli.c | tests/remote2.sh (PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |
+| PNP Remote files, trust, single use | src/remote.c, rcli.c, rsign.c, words.c | tests/remote.sh, tests/remote2.sh, tests/fuzz/fuzz_remote.c |
+| v2: the sealed sender, composite signatures, `--expect`, drop notices; v1 files refused | src/remote.c (rm_env_*, rm_csign, rm_retired), rcli.c | tests/remote2.sh (PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |
 | Drop bundles: key windows, expiry, retirement, the sender inside | src/remote.c, rcli.c (pnp_remote_sweep) | tests/remote.sh, tests/remote2.sh (PNP_TEST_NOW, PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |

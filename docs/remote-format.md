@@ -1,12 +1,14 @@
 # PNP Remote file formats
 
-The files of [remote.md](remote.md), both versions: computationally secure only, each with its own magic so that
-none is ever taken for a Native file, and none of one version for the other. Numbers are little-endian; days are
+The files of [remote.md](remote.md): computationally secure only, each with its own magic so that none is ever
+taken for a Native file, and none of one version for the other. Numbers are little-endian; days are
 counted from 1970-01-01 (UTC). Labels are UTF-8, 1-64 bytes, zero-padded, with no NUL inside.
 
-- [Remote v2](#remote-v2) (`PNP...002`, the default since 0.1.1-alpha.11): four key encapsulations, composite
-  signatures, the sender sealed inside every package.
-- [Remote v1](#remote-v1) (`PNP...001`): readable for good, and still written with `--remote-format 1`.
+- [Remote v2](#remote-v2) (`PNP...002`, since 0.1.1-alpha.11, the only version since 0.1.1-alpha.13): four key
+  encapsulations, composite signatures, the sender sealed inside every package.
+- [Remote v1, retired](#remote-v1-retired) (`PNP...001`): written and read up to 0.1.1-alpha.12. Since
+  0.1.1-alpha.13 pnp recognises these files only by their magic, to refuse them with the reason; their layouts are
+  kept here for the record, and because v2's are described from them.
 - [Magics](#magics), [state files](#state-files) and [suite names](#suite-names), for both.
 
 ## Remote v2
@@ -43,8 +45,8 @@ signature = E (64) || S (29,792)                      29,856 bytes
 ```
 
 A verifier checks both and refuses if either fails. The contexts, one per kind of file, are "PNP Remote bundle v2",
-"PNP Remote drop bundle v2", "PNP Remote package v2", "PNP Remote signature v2" and "PNP identity upgrade v2"; no v1
-context ends in "v2", so no v1 signature passes for a v2 one or the other way round.
+"PNP Remote drop bundle v2", "PNP Remote package v2" and "PNP Remote signature v2" (and "PNP identity upgrade v2",
+retired with v1); no v1 context ends in "v2", so no v1 signature passed for a v2 one or the other way round.
 
 ### Identities
 
@@ -71,9 +73,10 @@ from its own bytes of pnp's random sources.
 exactly 20 digits (leading zeros kept); digit *d* is line *d*, counting from 0, of the EFF large word list
 (`data/eff_large_wordlist.txt`: `abacus` is 0, `zoom` 7775). 7776^20 > 2^256, so all 256 bits are kept and the
 first word is always among the first 1,379. Reading: words separated by any whitespace, any case, each in the list,
-exactly 20, and the value below 2^256. v1 fingerprints are written in words the same way.
+exactly 20, and the value below 2^256. v1 fingerprints were written in words the same way.
 
-**Upgrade statement** (`NAME.pnp-id-upgrade`, 30,178 bytes):
+**Upgrade statement** (`NAME.pnp-id-upgrade`, 30,178 bytes; retired with v1 in 0.1.1-alpha.13, refused by its
+magic since):
 
 | Offset | Length | Field |
 | --- | --- | --- |
@@ -83,8 +86,8 @@ exactly 20, and the value below 2^256. v1 fingerprints are written in words the 
 | 322 | 29,856 | composite signature, context "PNP identity upgrade v2", of SHA3-512(bytes 0-321) |
 
 The SLH-DSA half is made with the key both identities share, so the v1 identity signs the upgrade; the Ed25519 half
-shows that whoever made it holds the new key. `--trust` takes the v2 identity without a new fingerprint check only
-when the v1 identity it names is already trusted.
+shows that whoever made it holds the new key. `--trust` took the v2 identity without a new fingerprint check only
+when the v1 identity it named was already trusted.
 
 ### Key sets, bundles and drop bundles
 
@@ -242,8 +245,7 @@ the 173-byte public identity in base64, 64 characters a line
 -----END PNP PUBLIC IDENTITY-----
 ```
 
-**Drop notice** (`DROP.pnp-drop.notice`): a signed message (v2, or v1 for a v1 drop bundle) by the drop bundle's
-owner, whose message is exactly:
+**Drop notice** (`DROP.pnp-drop.notice`): a signed message by the drop bundle's owner, whose message is exactly:
 
 ```
 PNP drop notice
@@ -261,7 +263,11 @@ retired keys from its last line, rebuilds the whole message from the bundle it w
 refuses the bundle unless the two are identical; then refuses today's key if it is retired. The signature's date
 is the notice's date.
 
-## Remote v1
+## Remote v1, retired
+
+Written and read by pnp 0.1.1-alpha.0 to 0.1.1-alpha.12 (each file from the version that brought it). Since
+0.1.1-alpha.13 every file below is refused by its magic, with a message naming the last version that reads it, and
+v1's text forms by their algorithm line. The layouts are kept as they were.
 
 
 **Identity, public** (`NAME.pnp-id.pub`, 141 bytes):
@@ -462,23 +468,25 @@ marker line and after the last is ignored.
 
 ## Magics
 
+Every `...001` magic, and `PNPIU002`, is retired: refused with the reason since 0.1.1-alpha.13.
+
 | Magic | File | v | Status |
 | --- | --- | --- | --- |
-| `PNPIK001` / `PNPIK002` | public identity | 1 / 2 | written (v1 with `--remote-format 1`), read |
-| `PNPIS001` / `PNPIS002` | private identity | 1 / 2 | written, read |
-| `PNPIP001` / `PNPIP002` | private identity, locked | 1 / 2 | written, read |
-| `PNPIU002` | identity upgrade statement | 2 | written (`--upgrade-identity`), read |
-| `PNPRB001` / `PNPRB002` | key bundle, public | 1 / 2 | written, read |
-| `PNPRS001` / `PNPRS002` | key bundle, private | 1 / 2 | written, read |
-| `PNPRP001` / `PNPRP002` | key bundle, private, locked | 1 / 2 | written, read |
-| `PNPRD001` / `PNPRD002` | drop bundle, public | 1 / 2 | written, read |
-| `PNPRK001` / `PNPRK002` | drop bundle, private | 1 / 2 | written, read |
-| `PNPRL001` / `PNPRL002` | drop bundle, private, locked | 1 / 2 | written, read |
-| `PNPRC001` | package, one file | 1 | written for a v1 bundle, read |
-| `PNPRC002` | package, several files | 1 | written for a v1 bundle, read |
-| `PNPRA001` / `PNPRA002` | drop package, one file / several | 1 | written for a v1 drop bundle, read |
+| `PNPIK001` / `PNPIK002` | public identity | 1 / 2 | v1 retired / written, read |
+| `PNPIS001` / `PNPIS002` | private identity | 1 / 2 | v1 retired / written, read |
+| `PNPIP001` / `PNPIP002` | private identity, locked | 1 / 2 | v1 retired / written, read |
+| `PNPIU002` | identity upgrade statement | 2 | retired with v1 |
+| `PNPRB001` / `PNPRB002` | key bundle, public | 1 / 2 | v1 retired / written, read |
+| `PNPRS001` / `PNPRS002` | key bundle, private | 1 / 2 | v1 retired / written, read |
+| `PNPRP001` / `PNPRP002` | key bundle, private, locked | 1 / 2 | v1 retired / written, read |
+| `PNPRD001` / `PNPRD002` | drop bundle, public | 1 / 2 | v1 retired / written, read |
+| `PNPRK001` / `PNPRK002` | drop bundle, private | 1 / 2 | v1 retired / written, read |
+| `PNPRL001` / `PNPRL002` | drop bundle, private, locked | 1 / 2 | v1 retired / written, read |
+| `PNPRC001` | package, one file | 1 | retired |
+| `PNPRC002` | package, several files | 1 | retired |
+| `PNPRA001` / `PNPRA002` | drop package, one file / several | 1 | retired |
 | `PNPRE002` | package, every kind | 2 | written, read |
-| `PNPRG001` / `PNPRG002` | signature block | 1 / 2 | written, read |
+| `PNPRG001` / `PNPRG002` | signature block | 1 / 2 | v1 retired / written, read |
 
 ## State files
 
@@ -486,7 +494,7 @@ Under `$XDG_STATE_HOME/pnp` (`~/.local/state/pnp`), folders 0700, files 0600:
 
 | Path | What |
 | --- | --- |
-| `identities/FINGERPRINT.pnp-id.pub` | the identities you trust (`--trust`), each its public identity file, named by its own fingerprint in hex (v1 or v2: the magic says which). An upgraded identity has both files, which share their SLH-DSA key. A v1 fingerprint also finds a trusted v2 identity with the same SLH-DSA key. |
+| `identities/FINGERPRINT.pnp-id.pub` | the identities you trust (`--trust`), each its public identity file, named by its own fingerprint in hex. A v1 identity trusted before 0.1.1-alpha.13 may still be there; it no longer matches anything (pnp can't read it), and can be deleted. |
 | `remote/BUNDLEID` | the sender's record of a bundle made for them: one byte per key, 1 once used (set and synced before a package is written) |
 | `drops` | the private drop bundles made here, one absolute path per line: their keys are destroyed when their time is over, at every run |
 
@@ -494,5 +502,5 @@ Under `$XDG_STATE_HOME/pnp` (`~/.local/state/pnp`), folders 0700, files 0600:
 
 | Version | Suite |
 | --- | --- |
-| v1 | `PNP-R256/Q128 (PNP-REMOTE-v1_MCE8192128-FRODO1344-MLKEM1024_SHAKE256_CHACHA20-WC127_SLHDSA-SHAKE-256s)` |
+| v1 (retired) | `PNP-R256/Q128 (PNP-REMOTE-v1_MCE8192128-FRODO1344-MLKEM1024_SHAKE256_CHACHA20-WC127_SLHDSA-SHAKE-256s)` |
 | v2 | `PNP-R256/Q128 (PNP-REMOTE-v2_MCE8192128-FRODO1344-MLKEM1024-X25519_SHAKE256_CHACHA20-WC127_SLHDSA-SHAKE-256s+ED25519)` |

@@ -2,6 +2,23 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.13
+
+- **Remote v1 is retired.** pnp no longer makes or reads Remote v1 files (identities, bundles, drop bundles,
+  packages, signatures, signed messages and identities as text), nor the upgrade statements that carried a v1
+  identity over to v2. Each is refused with a message saying v1 was retired and that pnp 0.1.1-alpha.12 and earlier
+  read it; the interactive mode lists such a file as "Remote v1 (retired)". `--remote-format` and
+  `--upgrade-identity` are refused the same way, and the remote screen's format and upgrade rows are gone.
+  - Why: while pnp read both versions, a v1 file signed with the SLH-DSA key of someone trusted only as a v2
+    identity was accepted on that key alone. Against a forged SLH-DSA signature, the case v2's Ed25519 half is there
+    for, v1 was a way around it. Now every signature pnp accepts carries both halves.
+  - If you have a v1 identity, make a new one (`pnp --remote-identity`) and have each correspondent check its
+    fingerprint. A v1 identity left among your trusted identities is ignored and can be deleted.
+  - v1's design and byte layouts stay described in docs/remote.md and docs/remote-format.md, and the v1 drop page
+    stays on the site, marked retired.
+- The same-name warning now compares whole fingerprints, so a second identity with a trusted one's name and
+  SLH-DSA key but another Ed25519 key is flagged too.
+
 ## 0.1.1-alpha.12
 
 - **Fixed: reading a text identity or signature could write one or two bytes past the end of a buffer.** When the

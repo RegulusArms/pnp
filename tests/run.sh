@@ -16,8 +16,8 @@
 #                                printed in order once all are done, each part's time in its heading
 #   tests/run.sh PART...         just those parts, one after another, output as it goes
 # Parts: unit (the unit test programs), core (tests/core.sh: files, keys, the interactive mode, crash safety), hidden
-# (tests/hidden.sh), group (tests/group.sh), remote (tests/remote.sh, Remote v1), remote2 (tests/remote2.sh, Remote v2),
-# build (the fuzz harnesses on their seeds, constant time, hardening, no test hooks in build/pnp).
+# (tests/hidden.sh), group (tests/group.sh), remote (tests/remote.sh, PNP Remote), remote2 (tests/remote2.sh, v2's
+# design and the retired v1), build (the fuzz harnesses on their seeds, constant time, hardening, no test hooks in build/pnp).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 B="$PWD/build"

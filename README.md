@@ -8,7 +8,7 @@
 [![C11, libc only](https://img.shields.io/badge/C11-libc%20only-A8B9CC?logo=c&logoColor=white)](#building-from-source)
 [![License: MIT](https://img.shields.io/github/license/RegulusArms/pnp)](LICENSE)
 
-**Version 0.1.1-alpha.12**: early alpha. See [Installing](#installing).
+**Version 0.1.1-alpha.13**: early alpha. See [Installing](#installing).
 
 **Two experimental cryptography and communications suites in one tool, one for each of two futures:**
 
@@ -214,8 +214,7 @@ and its key to /media/you/KEYS/report.pdf.pnp.key
   the file under the cursor, or the files selected with Space in one package, with a key bundle; make an identity,
   trust one (comparing its fingerprint exactly with one from a second source, if you have it), make a bundle, sign
   the file, write a message and sign it, check a pasted signed message, share your identity as text, make a drop
-  bundle, retire drop keys, upgrade your identity to v2, make a drop notice, and switch what it makes between v2
-  and v1). A signed message or identity can be copied to the terminal's clipboard (`c`), saved (`w`) or
+  bundle, retire drop keys, make a drop notice). A signed message or identity can be copied to the terminal's clipboard (`c`), saved (`w`) or
   shown to select (`p`). Enter on a remote package decrypts it after a flashing warning screen whose default is
   "No, go back"; Enter on a signature checks it. The remote screen lists identities and bundles from the folder
   you're browsing (browse to your code cylinder to use the ones kept there); decrypting also looks on the cylinder.
@@ -329,14 +328,15 @@ pnp --remote-drop 13 --identity Bob.pnp-id      # Bob-drop-DATE-XXXX.pnp-drop: 1
 pnp --drop-notice Bob-drop-DATE-XXXX.pnp-drop --identity Bob.pnp-id   # signed: the current bundle, retired keys
 pnp --to Bob-drop-DATE-XXXX.pnp-drop tip.pdf    # a stranger: the notice checked; signed by a new identity
 pnp -d tip.pdf.pnp                              # Bob: decrypted; the signer shown as an unknown identity
-pnp --upgrade-identity Alice.pnp-id             # a v1 identity becomes v2; Alice.pnp-id-upgrade for her contacts
 ```
 
-**Remote v2** is the default: an X25519 key beside the three post-quantum ones in every key, an Ed25519 signature
+**Remote v2**: an X25519 key beside the three post-quantum ones in every key, an Ed25519 signature
 beside every SLH-DSA one (both must verify), and the sender's identity and signature sealed inside every package,
 so an observer can't tell who sent a package or what kind it is. X25519 and Ed25519 fall to a quantum computer;
-they're there in case the post-quantum schemes, or pnp's code for them, fail to a classical attacker. v1 files stay
-readable, and `--remote-format 1` still makes them, for comparison ([docs/remote.md](docs/remote.md#remote-v2-hard-to-trace-hard-to-fake-hard-to-break)).
+they're there in case the post-quantum schemes, or pnp's code for them, fail to a classical attacker
+([docs/remote.md](docs/remote.md#remote-v2-hard-to-trace-hard-to-fake-hard-to-break)). Remote v1 (SLH-DSA alone,
+three key encapsulations) was retired in 0.1.1-alpha.13: pnp refuses its files, saying so, and its formats stay
+described in [docs/remote-format.md](docs/remote-format.md).
 
 - **Four key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024, X25519): codes,
   lattices and an elliptic curve, unrelated hard problems, so one breakthrough isn't enough. The largest instances on offer (a 1.4 MB key each),
@@ -355,7 +355,7 @@ readable, and `--remote-format 1` still makes them, for comparison ([docs/remote
   notice that `--to` checks (the current bundle, keys retired early). A drop key gives up
   forward secrecy for its lifetime, so it is destroyed a grace period after its days end
   ([docs/remote.md](docs/remote.md#drop-bundles-anyone-may-send-without-saying-who-they-are);
-  an example drop page for [v2](https://pnp.regulusarms.com/drop-example.html) and
+  an example drop page for [v2](https://pnp.regulusarms.com/drop-example.html), and the one for the retired
   [v1](https://pnp.regulusarms.com/drop-example-v1.html)).
 
 ## Options
@@ -392,8 +392,6 @@ readable, and `--remote-format 1` still makes them, for comparison ([docs/remote
 | `--courier-check DEVICE` | Write a whole pnp drive and read it back, once per new drive |
 | `--groups FOLDER`, `--group NAME` | Where pnp looks for your groups (default: mounted drives), and which one to use |
 | `--remote-identity NAME`, `--trust ID.pub [--expect FP]`, `--fingerprint FILE [--card]` | PNP Remote (computational only): make an identity, trust someone's after comparing its fingerprint (exactly, with `--expect`), or show a fingerprint in hex and words |
-| `--upgrade-identity MY.pnp-id`, `--trust NAME.pnp-id-upgrade` | Make a v1 identity v2 (same SLH-DSA key, a new Ed25519 key) with an upgrade statement; trust the v2 identity of a v1 identity you trust |
-| `--remote-format 1` | Make v1 identities, bundles and signatures, for comparison (v2 is the default) |
 | `--remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub` | A bundle of `N` single-use keys for one correspondent (`--expires DAYS` or `--indefinite`; default a year) |
 | `--to BUNDLE --identity MY.pnp-id FILE...`, `--bundle-info FILE` | Encrypt and sign a remote package with the next key of a bundle (several files go in one package, decrypted into a new folder); show a bundle's owner, recipient, expiry and keys left. Decrypt with `-d` as usual |
 | `--remote-sign FILE --identity MY.pnp-id [--text]`, `--remote-verify SIG [FILE]` | Sign a file (a detached `.pnp-rsig`) or a message (a signed message as text); check either against your trusted identities |
@@ -581,7 +579,7 @@ MIT. See [LICENSE](LICENSE).
 | [docs/code-cylinder.md](docs/code-cylinder.md) | Setting up an encrypted key drive (an external hard disk) to carry with you, and why pnp relies on physical security |
 | [docs/hidden.md](docs/hidden.md) | Hidden files and decoy keys: several files in one container, keys made later that open part of it to an innocent file, and the rules for using them under coercion |
 | [docs/format.md](docs/format.md) | The file formats (containers, ranges and keys, format 002, key shares, keys locked with a passphrase), and how to decrypt without pnp |
-| [docs/remote-format.md](docs/remote-format.md) | PNP Remote's file formats, v1 and v2: identities, bundles, packages, signatures, upgrade statements, drop notices |
+| [docs/remote-format.md](docs/remote-format.md) | PNP Remote's file formats: v2's identities, bundles, packages, signatures and drop notices, and the retired v1's |
 | [docs/threat-model.md](docs/threat-model.md) | Who pnp defends against, who it can't, and every assumption the guarantee rests on |
 | [docs/recovery.md](docs/recovery.md) | What an interrupted run can leave behind, and how to recover |
 | [docs/reproducible.md](docs/reproducible.md) | Rebuilding a published package bit for bit, and checking the signed checksums |

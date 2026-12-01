@@ -23,9 +23,6 @@ young program into a hardened one.
 
 The first version is in 0.1.0-alpha.9 ([docs/group.md](docs/group.md)). Still to come:
 
-- [ ] **Retire Remote v1:** Remote v2 replaces it. v1's formats and design stay described in the documentation
-  (docs/remote-format.md, docs/remote.md), but pnp will stop making and reading v1 files, so v1 material can no
-  longer be accepted on the strength of its SLH-DSA signature alone.
 - [ ] **Clean every name pnp prints:** some commands (`--fingerprint`, `--bundle-info`) print a name from a file
   without replacing control characters, and `--remote-identity` accepts them in a new name.
 - [ ] **Check the sealed header's integrity before reading it:** a tag of its own over a v2 package's sealed

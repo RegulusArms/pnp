@@ -470,8 +470,7 @@ each file expensive to recover, not impossible.
 P = NP comes with a practical algorithm. A `.pub` file trusted without comparing its fingerprint lets whoever
 swapped it read and forge everything. If Sam and Rae ever do meet, they should switch to Part 2, or at least carry
 each other's `.pub` files home on a pad from that meeting ([remote.md](remote.md)). If Sam's identity is an old v1
-one, `pnp --upgrade-identity Sam.pnp-id` makes it v2, and Rae trusts the upgrade statement it writes without a new
-check.
+one (retired in 0.1.1-alpha.13), he makes a new one, and Rae checks its fingerprint again.
 
 ### 19. A drop for strangers
 

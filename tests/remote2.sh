@@ -1,7 +1,8 @@
 # PNP Remote v2 (docs/remote.md "Remote v2", docs/remote-format.md): X25519 beside the three post-quantum KEMs,
 # Ed25519 beside SLH-DSA in every signature, the sender sealed inside every package, fingerprints in words, --expect,
-# upgrade statements, drop notices. Sourced by tests/run.sh after tests/remote.sh (v1), which provides check, $PNP and
-# $T. Alice, Bob and Carol have their own state folders; Mallory picks the name "Alice". Key generation (~1.5 s a key
+# drop notices; and Remote v1, retired, refused with the reason. Sourced by tests/run.sh (tests/remote.sh has the
+# rest of PNP Remote's command line and interactive mode), which provides check, $PNP and $T. Alice, Bob and Carol
+# have their own state folders; Mallory picks the name "Alice". Key generation (~1.5 s a key
 # set) and signing (~5 s) are slow by design, so the bundles are small.
 
 R2="$T/remote2"
@@ -21,11 +22,11 @@ NOW=$(date -u +%Y-%m-%d)
 
 # ---- identities: v2 by default, the fingerprint in hex and in words
 check 'as a --remote-identity Alice >"$R2/a/fp2" 2>"$T/err" && as b -q --remote-identity Bob >"$R2/b/fp2" &&
-       as c -q --remote-format 1 --remote-identity Carol >"$R2/c/fp2" && as m -q --remote-identity Alice >"$R2/m/fp2" &&
+       as c -q --remote-identity Carol >"$R2/c/fp2" && as m -q --remote-identity Alice >"$R2/m/fp2" &&
        for w in a b c m; do head -1 "$R2/$w/fp2" >"$R2/$w/fp"; tail -1 "$R2/$w/fp2" >"$R2/$w/words"; done &&
        [[ $(head -c 8 "$R2/a/Alice.pnp-id") == PNPIS002 && $(head -c 8 "$R2/a/Alice.pnp-id.pub") == PNPIK002 ]] &&
        [[ $(size_of "$R2/a/Alice.pnp-id") == 237 && $(size_of "$R2/a/Alice.pnp-id.pub") == 173 ]] &&
-       [[ $(head -c 8 "$R2/c/Carol.pnp-id") == PNPIS001 ]] && grep -q "Remote v2 identity" "$T/err" &&
+       grep -q "Remote v2 identity" "$T/err" &&
        grep -Eq "^([0-9a-f]{4} ){15}[0-9a-f]{4}$" "$R2/a/fp" && [[ $(wc -w <"$R2/a/words") == 20 ]]' \
     "--remote-identity makes a v2 identity (PNPIS002 237 bytes, PNPIK002 173) by default, its fingerprint in hex and 20 words"
 check '[[ $(as a --fingerprint Alice.pnp-id.pub) == "identity Alice (v2 fingerprint): $(cat "$R2/a/fp")"$'"'"'\n'"'"'"in words: $(cat "$R2/a/words")" ]] &&
@@ -78,14 +79,6 @@ check 'as a --bundle-info "$BAN" >"$T/out" && grep -q "public key bundle .* (Rem
        grep -q "owner.s fingerprint (v2): $(cat "$R2/b/fp")" "$T/out" && grep -q "in words: $(cat "$R2/b/words")" "$T/out" &&
        as b --bundle-info "$BA.key" | grep -q "(Remote v2)"' \
     "--bundle-info shows the version, and the owner's fingerprint in hex and words"
-check '! as b -q --remote-keygen 1 --identity Bob.pnp-id --for Carol.pnp-id.pub 2>"$T/err" && grep -q "Carol.pnp-id.pub is a v1 identity" "$T/err" &&
-       grep -q "upgrade-identity" "$T/err" && ! as c -q --remote-keygen 1 --identity Carol.pnp-id --for Alice.pnp-id.pub 2>"$T/err" &&
-       grep -q "Carol.pnp-id is a v1 identity" "$T/err"' \
-    "a v2 bundle isn't made for a v1 identity, nor signed by one: the error names --upgrade-identity"
-check 'as b -q --remote-format 1 --remote-keygen 2 --identity Bob.pnp-id --for Carol.pnp-id.pub 2>/dev/null &&
-       [[ $(head -c 8 "$(ls "$R2/b"/Bob-for-Carol-*.pnp-bundle)") == PNPRB001 ]]' \
-    "--remote-format 1 makes a v1 bundle (a v2 owner signs it with its SLH-DSA key)"
-cp "$R2/b"/Bob-for-Carol-*.pnp-bundle "$R2/c/" && BCN=$(basename "$(ls "$R2/b"/Bob-for-Carol-*.pnp-bundle)")
 
 # ---- packages: one layout, the sender sealed inside
 head -c 300000 /dev/urandom >"$R2/a/msg"
@@ -110,11 +103,6 @@ check 'PNP_TEST_WRONG_SIGNER=1 as a -q --to "$BAN" --identity Alice.pnp-id -o fo
        ! as b -q -d forged.pnp 2>"$T/err" && grep -q "isn.t from the identity its bundle was made for" "$T/err" &&
        [[ ! -e "$R2/b/forged" ]] && as b --bundle-info "$BA.key" | grep -q "used and destroyed: 1, left: 1"' \
     "a sealed header naming someone other than the bundle's identity is refused before the container is read"
-head -c 1000 /dev/urandom >"$R2/c/msg"
-check 'as c --to "$BCN" --identity Carol.pnp-id msg 2>"$T/err" && [[ $(head -c 8 "$R2/c/msg.pnp") == PNPRC001 ]] &&
-       grep -q "this is a v1 bundle: the package will be v1" "$T/err" && cp "$R2/c/msg.pnp" "$R2/b/cmsg.pnp" &&
-       as b -q -d cmsg.pnp 2>/dev/null && cmp -s "$R2/b/cmsg" "$R2/c/msg"' \
-    "a v1 bundle gives a v1 package (PNPRC001), with a note, and it decrypts"
 
 # ---- --reply on a paired v2 package
 cp "$R2/a/msg" "$R2/a/ask"
@@ -167,31 +155,39 @@ check 'as b -q --remote-drop 1 --identity Bob.pnp-id -o "$R2/b" 2>/dev/null && D
        ! as a -q --to "$DBN" --notice "$D2.notice" -o n4.pnp msg 2>"$T/err" && grep -q "about a different drop bundle" "$T/err"' \
     "a notice for another drop bundle is refused: the bundle isn't the owner's current one"
 
-# ---- upgrading a v1 identity
-check 'as c --upgrade-identity Carol.pnp-id >"$R2/c/fp2v2" 2>"$T/err" &&
-       [[ $(head -c 8 "$R2/c/Carol.pnp-id") == PNPIS002 && $(head -c 8 "$R2/c/Carol.pnp-id.pub") == PNPIK002 ]] &&
-       [[ $(head -c 8 "$R2/c/Carol.pnp-id.v1") == PNPIS001 && $(head -c 8 "$R2/c/Carol.pnp-id.pub.v1") == PNPIK001 ]] &&
-       [[ $(head -c 8 "$R2/c/Carol.pnp-id-upgrade") == PNPIU002 && $(size_of "$R2/c/Carol.pnp-id-upgrade") == 30178 ]] &&
-       [[ $(head -1 "$R2/c/fp2v2") == $(as c --fingerprint Carol.pnp-id.pub | head -1 | sed "s/.*: //") ]] &&
-       [[ $(tail -c 96 "$R2/c/Carol.pnp-id.pub" | head -c 64 | od -An -tx1) == $(tail -c 64 "$R2/c/Carol.pnp-id.pub.v1" | od -An -tx1) ]]' \
-    "--upgrade-identity: the v2 identity keeps the SLH-DSA key, the v1 files kept as .v1, a 30178-byte upgrade statement (PNPIU002)"
-check '! as c -q --upgrade-identity Carol.pnp-id 2>"$T/err" && grep -q "already a v2 identity" "$T/err"' \
-    "--upgrade-identity refuses a v2 identity"
-cp "$R2/c/Carol.pnp-id-upgrade" "$R2/b/" && cp "$R2/c/Carol.pnp-id-upgrade" "$R2/a/" && cp "$R2/c/Carol.pnp-id-upgrade" "$R2/b/bad-upgrade"
-flip_byte "$R2/b/bad-upgrade" 200
-check '! as b -q --trust bad-upgrade 2>"$T/err" && grep -q "signature doesn.t match" "$T/err"' "an altered upgrade statement is refused"
-check 'as b --trust Carol.pnp-id-upgrade </dev/null 2>"$T/err" && grep -q "the upgrade is signed by the v1 identity you already trust" "$T/err" &&
-       [[ -f "$R2/b/state/pnp/identities/$(head -1 "$R2/c/fp2v2" | tr -d " ").pnp-id.pub" ]]' \
-    "--trust on an upgrade statement from a trusted v1 identity: the v2 identity trusted without a new check"
-check '! echo no | as a --trust Carol.pnp-id-upgrade 2>"$T/err" && grep -q "checked like any new one" "$T/err" &&
-       grep -q "Type yes only if" "$T/err" && [[ ! -f "$R2/a/state/pnp/identities/$(head -1 "$R2/c/fp2v2" | tr -d " ").pnp-id.pub" ]]' \
-    "an upgrade statement from a v1 identity that isn't trusted: an ordinary new identity, checked by fingerprint"
-check 'as c -q --to "$BCN" --identity Carol.pnp-id -f msg 2>/dev/null && [[ $(head -c 8 "$R2/c/msg.pnp") == PNPRC001 ]] &&
-       cp "$R2/c/msg.pnp" "$R2/b/cmsg2.pnp" && as b -q -d cmsg2.pnp 2>/dev/null' \
-    "an upgraded identity still sends with the v1 bundles made for it (the same SLH-DSA key)"
-check 'cp "$R2/c/Carol.pnp-id.pub" "$R2/b/Carol2.pnp-id.pub" && as b -q --remote-keygen 1 --identity Bob.pnp-id --for Carol2.pnp-id.pub 2>/dev/null &&
-       [[ $(head -c 8 "$(ls "$R2/b"/Bob-for-Carol-*.pnp-bundle | xargs ls -t | head -1)") == PNPRB002 ]]' \
-    "after the upgrade statement, Bob makes Carol a v2 bundle (her v2 identity is trusted)"
+# ---- Remote v1, retired: every v1 file is refused with the reason (made by hand from its layout in
+# docs/remote-format.md: pnp no longer writes them), and so are the v1 options
+mkdir -p "$R2/old" && cd "$R2/old"
+{ printf 'PNPIK001\x00\x50\x00\x00\x03Old'; head -c 125 /dev/zero; } >old.pnp-id.pub
+{ printf 'PNPIS001\x00\x50\x00\x00\x03Old'; head -c 189 /dev/zero; } >old.pnp-id
+for m in PNPRB001:old.pnp-bundle PNPRS001:old.pnp-bundle.key PNPRD001:old.pnp-drop PNPRC001:old.pnp \
+         PNPRA002:oldd.pnp PNPRG001:old.pnp-rsig PNPIU002:old.pnp-id-upgrade; do
+    { printf %s "${m%%:*}"; head -c 30000 /dev/zero; } >"${m#*:}"
+done
+printf '%s\n' "-----BEGIN PNP PUBLIC IDENTITY-----" "Identity: PNP Remote, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s)" \
+    "Name: Old" "" "AAAA" "-----END PNP PUBLIC IDENTITY-----" >old.txt
+cd - >/dev/null
+retired() { grep -q "$1, refused: Remote v1 was retired in pnp 0.1.1-alpha.13" "$T/err" && grep -q "0.1.1-alpha.12 and earlier read it" "$T/err"; }
+check '! as old --fingerprint old.pnp-id.pub 2>"$T/err" && retired "a Remote v1 public identity" &&
+       ! as old --fingerprint old.pnp-id 2>"$T/err" && retired "a Remote v1 private identity" &&
+       ! echo yes | as old --trust old.pnp-id.pub 2>"$T/err" && retired "a Remote v1 public identity" &&
+       ! echo yes | as old --trust old.pnp-id-upgrade 2>"$T/err" && retired "an identity upgrade statement (from a Remote v1 identity)" &&
+       [[ -z $(ls "$R2/old/state/pnp/identities" 2>/dev/null) ]]' \
+    "a Remote v1 identity or upgrade statement is refused, saying v1 was retired and which pnp still reads it"
+check '! { cat "$R2/old/old.txt"; echo yes; } | as old --trust - 2>"$T/err" && grep -q "Remote v1 text, refused" "$T/err"' \
+    "a Remote v1 identity as text is refused (its first readable line names v1's algorithm)"
+check '! as old --bundle-info old.pnp-bundle 2>"$T/err" && retired "a Remote v1 key bundle" &&
+       ! as old --bundle-info old.pnp-bundle.key 2>"$T/err" && retired "a Remote v1 private bundle" &&
+       ! as old -q --to old.pnp-drop msg 2>"$T/err" && retired "a Remote v1 drop bundle"' \
+    "a Remote v1 bundle, private bundle or drop bundle is refused"
+check '! as old -q -d old.pnp 2>"$T/err" && retired "a Remote v1 package" && [[ ! -e "$R2/old/old" ]] &&
+       ! as old -q -d oldd.pnp 2>"$T/err" && retired "a Remote v1 drop package" &&
+       ! as old -q --remote-verify old.pnp-rsig 2>"$T/err" && retired "a Remote v1 signature"' \
+    "a Remote v1 package, drop package or signature is refused"
+check '! as a -q --remote-format 1 --remote-identity Old 2>"$T/err" && grep -q "remote-format was retired with Remote v1" "$T/err" &&
+       [[ ! -e "$R2/a/Old.pnp-id" ]] && ! as a -q --upgrade-identity Alice.pnp-id 2>"$T/err" &&
+       grep -q "upgrade-identity was retired with Remote v1" "$T/err" && [[ $(head -c 8 "$R2/a/Alice.pnp-id") == PNPIS002 ]]' \
+    "--remote-format and --upgrade-identity are refused, naming the retirement; nothing is made or changed"
 
 # ---- signatures v2
 head -c 70000 /dev/urandom >"$R2/a/doc"
@@ -204,12 +200,9 @@ flip_byte "$R2/b/ed.pnp-rsig" $((182 + 40))
 flip_byte "$R2/b/slh.pnp-rsig" $((182 + 64 + 1000))
 check '! as b -q --remote-verify ed.pnp-rsig 2>/dev/null && ! as b -q --remote-verify slh.pnp-rsig 2>/dev/null' \
     "the composite: a changed byte in either half (Ed25519 or SLH-DSA) refuses the signature"
-check 'as a -q --remote-format 1 --remote-sign doc --identity Alice.pnp-id -o doc.v1.pnp-rsig 2>/dev/null &&
-       [[ $(head -c 8 "$R2/a/doc.v1.pnp-rsig") == PNPRG001 && $(size_of "$R2/a/doc.v1.pnp-rsig") == 29942 ]] &&
-       cp "$R2/a/doc.v1.pnp-rsig" "$R2/b/" && cp "$R2/b/doc.v1.pnp-rsig" "$R2/b/as2.pnp-rsig" && cp "$R2/b/doc" "$R2/b/as2" &&
-       printf 2 | dd of="$R2/b/as2.pnp-rsig" bs=1 seek=7 conv=notrunc 2>/dev/null &&
-       ! as b -q --remote-verify as2.pnp-rsig 2>"$T/err" && grep -q "damaged signature" "$T/err"' \
-    "--remote-format 1 signs v1 (PNPRG001); a v1 block relabelled as v2 is refused"
+check 'cp "$R2/b/doc.pnp-rsig" "$R2/b/v1.pnp-rsig" && printf 1 | dd of="$R2/b/v1.pnp-rsig" bs=1 seek=7 conv=notrunc 2>/dev/null &&
+       ! as b -q --remote-verify v1.pnp-rsig doc 2>"$T/err" && retired "a Remote v1 signature"' \
+    "a trusted signer's v2 signature relabelled as v1 (PNPRG001) is refused: no v1 signature is accepted"
 printf 'Meet at noon.\n' >"$R2/a/note"
 check 'as a -q --remote-sign note --text --identity Alice.pnp-id 2>/dev/null &&
        grep -qx "Signature: PNP Remote v2, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s + Ed25519)" "$R2/a/note.pnp-rsig.txt" &&
@@ -218,7 +211,7 @@ check 'as a -q --remote-sign note --text --identity Alice.pnp-id 2>/dev/null &&
        sed "s/^Words: [a-z]*/Words: zoom/" "$R2/b/note.pnp-rsig.txt" >"$R2/b/w.txt" && ! as b -q --remote-verify w.txt 2>/dev/null' \
     "--remote-sign --text v2: a Words line under the fingerprint, which must match too"
 
-# ---- the interactive mode: v2 by default, the format toggle, --expect, upgrading, drop notices, sending
+# ---- the interactive mode: v2, --expect, drop notices, sending; a retired v1 file shown as such
 rtui2() { # $1: folder, $2: whose state, $3: keys (printf format); the screen goes to $T/tui.out
     (cd "$1" && printf "$3" | TERM=xterm XDG_STATE_HOME="$2" PNP_TEST_MEDIA="$R2/media" timeout "$GUARD" script -qec "$PNP" \
         "$T/tui.out" >/dev/null 2>&1)
@@ -228,13 +221,11 @@ TS="$R2/t/state"
 rtui2 "$R2/t" "$TS" 'Rj\rTed\r\r\nqq' # R, Make my identity, Ted, no passphrase
 check '[[ $(head -c 8 "$R2/t/Ted.pnp-id") == PNPIS002 ]] && grep -q "Remote v2" "$T/tui.out"' \
     "interactive: Make my identity makes a v2 identity by default"
-rtui2 "$R2/t" "$TS" 'Rjjjjjjjjjjjj\rkkkkkkkkkkk\rOld\r\r\nqq' # R, toggle to v1, up to Make my identity, Old
-check '[[ $(head -c 8 "$R2/t/Old.pnp-id") == PNPIS001 ]] && grep -q "What I make .*: Remote v1" "$T/tui.out"' \
-    "interactive: the format row switches what the remote screen makes to v1 (--remote-format 1)"
-rtui2 "$R2/t" "$TS" 'Rjjjjjjjjjj\r\rj\r\nqq' # R, Upgrade my identity, the first private identity (Old), yes
-check '[[ $(head -c 8 "$R2/t/Old.pnp-id") == PNPIS002 && -f "$R2/t/Old.pnp-id.v1" && -f "$R2/t/Old.pnp-id-upgrade" ]]' \
-    "interactive: Upgrade my identity to v2 makes the v2 identity and the upgrade statement"
-mkdir -p "$R2/t/old" && mv "$R2/t"/Old.* "$R2/t/old/" # out of the way: Ted is the folder's one private identity now
+mkdir -p "$R2/t/old" && cp "$R2/old/old.pnp" "$R2/t/old/"
+rtui2 "$R2/t/old" "$TS" 'G\rq' # old.pnp, Enter
+check 'grep -q "Remote v1 (retired)" "$T/tui.out" && grep -q "v1 was retired, and pnp no longer reads it" "$T/tui.out" &&
+       ! grep -q "WARNING: COMPUTATIONAL SECURITY MODE" "$T/tui.out"' \
+    "interactive: a Remote v1 file is listed as retired, and Enter on it says so (nothing is opened)"
 cp "$R2/a/Alice.pnp-id.pub" "$R2/t/"
 rtui2 "$R2/t" "$TS" 'Rjj\r\rj\rzoom\r\ryes\n\nqq' # Trust, from a file, type a fingerprint (wrong), Alice's, yes
 check '! [[ -f "$TS/pnp/identities/$(tr -d " " <"$R2/a/fp").pnp-id.pub" ]] && grep -q "expect" "$T/tui.out"' \
@@ -251,6 +242,6 @@ check '[[ $(head -c 8 "$R2/t/zz.txt.pnp") == PNPRE002 ]] && cp "$R2/t/zz.txt.pnp
        cmp -s "$R2/b/zz.txt" "$R2/t/zz.txt"' \
     "interactive: Send with a v2 bundle makes a v2 package (PNPRE002) that Bob decrypts"
 cp "$DB" "$DB.key" "$R2/b/Bob.pnp-id" "$R2/t/" 2>/dev/null
-rtui2 "$R2/t" "$TS" 'Rjjjjjjjjjjj\r\r\r\nqq' # R, Make a drop notice, the drop bundle, the identity
+rtui2 "$R2/t" "$TS" 'Rjjjjjjjjjj\r\r\r\nqq' # R, Make a drop notice, the drop bundle, the identity
 check 'ls "$R2/t"/*.pnp-drop.notice >/dev/null 2>&1 && grep -qx "PNP drop notice" "$R2/t"/*.pnp-drop.notice' \
     "interactive: Make a drop notice signs a notice for the drop bundle"
