@@ -405,7 +405,9 @@ remote screen also makes drop bundles and retires drop keys, upgrades an identit
 switches what it makes between v2 and v1 (a row of its own). Trusting an identity asks whether you have its
 fingerprint from a second source and, if so, compares it exactly. Sending with a drop bundle asks whom to sign as (a
 new identity, kept or not, or one of yours), and with a drop bundle or a v2 bundle whether to include a reply
-bundle. Enter on an upgrade statement trusts its v2 identity, under the same rule as `--trust`.
+bundle. Enter on an upgrade statement trusts its v2 identity, under the same rule as `--trust`. The remote screen
+lists identities and bundles from the folder you're browsing, and writes new ones there: to use the ones on your
+code cylinder, browse to it first. Only decrypting also looks on the cylinder by itself.
 
 ## What it rests on
 

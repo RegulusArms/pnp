@@ -217,7 +217,8 @@ and its key to /media/you/KEYS/report.pdf.pnp.key
   bundle, retire drop keys, upgrade your identity to v2, make a drop notice, and switch what it makes between v2
   and v1). A signed message or identity can be copied to the terminal's clipboard (`c`), saved (`w`) or
   shown to select (`p`). Enter on a remote package decrypts it after a flashing warning screen whose default is
-  "No, go back"; Enter on a signature checks it.
+  "No, go back"; Enter on a signature checks it. The remote screen lists identities and bundles from the folder
+  you're browsing (browse to your code cylinder to use the ones kept there); decrypting also looks on the cylinder.
 - **Pairs and groups** (see [Pairs and groups](#pairs-and-groups)):
   - **`s` on a file** seals it, signs it, or sends it to a member or everyone.
   - **Enter on a `.pnp.seal`, `.pnp.sig` or group message** checks it or receives it. Enter on a kill notice offers
