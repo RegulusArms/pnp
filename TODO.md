@@ -35,8 +35,8 @@ The first version is in 0.1.0-alpha.9 ([docs/group.md](docs/group.md)). Still to
 
 PNP Remote, the computational suite for people who can't meet, is in 0.1.1-alpha.0, with signatures, drop bundles and
 packages holding several files since 0.1.1-alpha.2, and Remote v2 (X25519 and Ed25519 added, the sender sealed
-inside every package, fingerprints in words, `--expect`, upgrade statements, drop notices) since 0.1.1-alpha.11
-([docs/remote.md](docs/remote.md)). Still to come:
+inside every package, fingerprints in words, `--expect`, drop notices) since 0.1.1-alpha.11, the only version since
+Remote v1 was retired in 0.1.1-alpha.13 ([docs/remote.md](docs/remote.md)). Still to come:
 
 - [ ] **Wipe what Ed25519 signing leaves on the stack:** the point-addition, multiplication and packing helpers
   leave key-dependent intermediate values behind (none of them the key or the nonce). The X25519 code already wipes
@@ -49,9 +49,9 @@ inside every package, fingerprints in words, `--expect`, upgrade statements, dro
 - [ ] **An experimental profile:** oversized, non-standard parameters (larger FrodoKEM and Classic McEliece
   instances), clearly labelled as having no validated security estimate.
 - [ ] **A reference decryptor and composition test vectors for Remote:** a short script, written from
-  docs/remote-format.md alone with independent libraries, that checks a bundle's signature and decrypts a package
-  (v1 and v2), so that anything the format document leaves out shows up; and a small fixed-randomness bundle and
-  package published with their hashes.
+  docs/remote-format.md alone with independent libraries, that checks a bundle's signature and decrypts a package,
+  so that anything the format document leaves out shows up; and a small fixed-randomness bundle and package
+  published with their hashes.
 - [ ] **One table of every magic pnp writes or reads**, across Native, shares, protected keys, pairs and groups,
   couriers, kill notices and Remote (Remote's is in docs/remote-format.md).
 - [ ] **Edge-case vectors for X25519 and Ed25519** from Project Wycheproof, beside the RFC and cross-checked ones.
@@ -71,9 +71,9 @@ inside every package, fingerprints in words, `--expect`, upgrade statements, dro
 
 - [ ] **Remote identities and bundles on the code cylinder:** when a code cylinder is chosen, the Remote screen
   (R) should list the identities and private bundles kept on it, not only those in the current folder, when signing,
-  sharing, upgrading an identity, making bundles or drop notices, or choosing whom to send as. Identities and keys
-  on the cylinder show in green, those in the current folder in yellow. New private
-  identities and bundles should be offered the cylinder as their destination.
+  sharing, making bundles or drop notices, or choosing whom to send as. Identities and keys on the cylinder show in
+  green, those in the current folder in yellow. New private identities and bundles should be offered the cylinder
+  as their destination.
 
 - [ ] **Prepare drives from the interactive mode:** set up each kind of drive pnp uses without leaving it: a
   code cylinder (a key drive, with LUKS2 encryption if wanted) and the raw pnp drives used by pairs and groups
