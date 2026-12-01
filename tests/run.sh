@@ -164,6 +164,10 @@ part_build() {
     # --- the shipped binary has no test hooks
     check 'grep -qa PNP_TEST_HWRNG "$B/pnp-test" && ! grep -qa PNP_TEST_ "$B/pnp"' \
         "the test hooks are only in the test build, not in build/pnp"
+    # (the sanitizers' runtime libraries are allowed in their build, which is never shipped)
+    check 'readelf -d "$B/pnp" | grep -q "NEEDED.*libc.so" && ! readelf -d "$B/pnp" | grep NEEDED | grep -v "libc.so\|libm.so" |
+           grep -qv "libasan\|libubsan\|libstdc++\|libgcc_s"' \
+        "build/pnp needs only libc (and libm): no OpenSSL or liboqs, which only the cross-check build (make xcheck) links"
 }
 
 for part in "$@"; do

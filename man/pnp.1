@@ -497,6 +497,13 @@ Ed25519, and both must verify. The sender's identity and signature travel encryp
 signature header), so an observer can't tell from a package who sent it, or whether it was sent with a bundle made
 for one person or with a drop bundle: both have the same layout and size. X25519 and Ed25519 fall to a quantum
 computer; they hedge the post\-quantum schemes against a classical attack, not against that.
+Every package is in two layers, each run in a process of its own: FrodoKEM and ML\-KEM key the inner one (SHAKE256,
+ChaCha20, a one\-time MAC), Classic McEliece and X25519 the outer one (keyed BLAKE2b throughout), so a coding mistake
+in one layer's combiner, cipher or tag exposes that layer only. Packages made by 0.1.1\-alpha.14 and earlier (one
+layer) are refused.
+.B make xcheck
+builds an optional cross\-check program, never installed by the package, that does all of this a second time with
+liboqs and OpenSSL and stops if they differ.
 Packages hide the file's size like format 003 (a power of two, at least 1 MiB, or
 .BR \-\-size ).
 .PP

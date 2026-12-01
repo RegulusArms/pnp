@@ -6,6 +6,7 @@
 #   make sanitize         the tests again, built with AddressSanitizer and UndefinedBehaviorSanitizer
 #   make analyze          static analysis: gcc -fanalyzer, cppcheck, clang's scan-build (-j N: side by side)
 #   make deb              build/pnp_<version>_<arch>.deb
+#   make xcheck           build/pnp-xcheck: Remote cross-checked against liboqs and OpenSSL (never packaged)
 #   make fuzz-run         fuzz every untrusted-input parser for FUZZ_SECONDS each (needs clang; -j N: N at a time)
 #   make WERROR=1 ...     warnings are errors (CI)
 
@@ -48,14 +49,14 @@ ALL_CFLAGS := $(WARN) $(HARDEN) $(REPRO) -pthread $(CFLAGS) -DPNP_VERSION='"$(VE
 # -lm: the signature scheme's parameter calculator (uss.c: lgamma, exp, log), part of glibc
 ALL_LDFLAGS := $(HARDEN_LD) -pthread $(LDFLAGS) -lm
 
-REMOTE_SRC := src/remote.c src/rsign.c src/words.c src/rcli.c src/keccak.c src/sha512.c src/c25519.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c
-REMOTE_HDR := src/remote.h src/rsign.h src/words.h src/rcli.h src/keccak.h src/sha512.h src/c25519.h src/slhdsa.h src/frodo.h src/mlkem.h src/mceliece.h
+REMOTE_SRC := src/remote.c src/rlayer.c src/rsign.c src/words.c src/rcli.c src/keccak.c src/sha512.c src/c25519.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c
+REMOTE_HDR := src/remote.h src/rlayer.h src/rsign.h src/words.h src/rcli.h src/keccak.h src/sha512.h src/c25519.h src/slhdsa.h src/frodo.h src/mlkem.h src/mceliece.h
 GROUP_SRC := src/group.c src/courier.c src/uss.c src/meeting.c src/gmsg.c src/kill.c src/gcli.c src/gmeet.c
 SRC := src/main.c src/tui.c src/keys.c src/format.c src/sandbox.c src/progress.c src/rng.c src/fileio.c src/mac.c src/protect.c src/kdf.c src/blake2b.c src/chacha20.c $(GROUP_SRC) $(REMOTE_SRC)
 HDR := src/group.h src/courier.h src/uss.h src/meeting.h src/gmsg.h src/kill.h src/gcli.h src/pnp.h src/sandbox.h src/keys.h src/progress.h src/format.h src/rng.h src/fileio.h src/mac.h src/protect.h src/kdf.h src/blake2b.h src/chacha20.h $(REMOTE_HDR) build/wordlist.h
 KDF_SRC := src/kdf.c src/blake2b.c src/chacha20.c
 
-.PHONY: all test sanitize analyze analyze-cppcheck analyze-scan-build install install-udev uninstall deb clean fuzz fuzz-run
+.PHONY: all xcheck xcheck-test test sanitize analyze analyze-cppcheck analyze-scan-build install install-udev uninstall deb clean fuzz fuzz-run
 
 all: build/pnp
 
@@ -90,10 +91,26 @@ build/test_uss: tests/test_uss.c tests/uss_vectors.h src/uss.c src/uss.h src/mac
 PQ_SRC := src/keccak.c src/sha512.c src/c25519.c src/words.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c
 PQ_HDR := src/keccak.h src/sha512.h src/c25519.h src/words.h build/wordlist.h src/slhdsa.h src/frodo.h src/mlkem.h src/mceliece.h
 # remote.c too, for the fingerprint and the composite signatures (and what it links: files, dates, the MAC, rng)
-PQ_REMOTE := src/remote.c src/fileio.c src/group.c src/uss.c src/mac.c src/blake2b.c src/chacha20.c src/protect.c \
+PQ_REMOTE := src/remote.c src/rlayer.c src/sandbox.c src/fileio.c src/group.c src/uss.c src/mac.c src/blake2b.c src/chacha20.c src/protect.c \
 	src/kdf.c src/rng.c
-build/test_pq: tests/test_pq.c tests/pq_vectors.h tests/oqs_vectors.h tests/c25519_vectors.h $(PQ_SRC) $(PQ_REMOTE) $(HDR) | build
+build/test_pq: tests/test_pq.c tests/pq_vectors.h tests/oqs_vectors.h tests/c25519_vectors.h tests/remote_vectors.h $(PQ_SRC) $(PQ_REMOTE) $(HDR) | build
 	$(CC) $(ALL_CFLAGS) -Isrc -Itests -Ibuild -o $@ tests/test_pq.c $(PQ_SRC) $(PQ_REMOTE) $(ALL_LDFLAGS)
+
+# The cross-check build (src/xcheck.c): PNP Remote's cryptography done a second time by liboqs and OpenSSL, refusing
+# to go on when they differ. Never installed or packaged (pnp stays libc only). Needs liboqs built by
+# tests/xcheck/liboqs.sh (OQS, default .oqs) and OpenSSL 3.5's libcrypto (libssl-dev).
+#   make xcheck         build/pnp-xcheck
+#   make xcheck-test    build/pnp-xcheck-test (with the test hooks) and tests/xcheck/run.sh
+OQS ?= .oqs
+XCHECK_FLAGS := -DPNP_XCHECK -I$(OQS)/build/include
+XCHECK_LIBS := $(OQS)/build/lib/liboqs.a -lcrypto
+build/pnp-xcheck: $(SRC) $(HDR) src/xcheck.c src/xcheck.h VERSION | build
+	$(CC) $(ALL_CFLAGS) -Ibuild $(XCHECK_FLAGS) -o $@ $(SRC) src/xcheck.c $(XCHECK_LIBS) $(ALL_LDFLAGS)
+build/pnp-xcheck-test: $(SRC) $(HDR) src/xcheck.c src/xcheck.h VERSION | build
+	$(CC) $(ALL_CFLAGS) -Ibuild -DPNP_TEST $(XCHECK_FLAGS) -o $@ $(SRC) src/xcheck.c $(XCHECK_LIBS) $(ALL_LDFLAGS)
+xcheck: build/pnp-xcheck
+xcheck-test: build/pnp-xcheck-test build/pnp-test
+	tests/xcheck/run.sh
 
 build/xorcheck: tests/xorcheck.c | build
 	$(CC) $(ALL_CFLAGS) -o $@ tests/xorcheck.c $(ALL_LDFLAGS)
@@ -110,7 +127,7 @@ FUZZ_SRC_verify := $(SRC)
 FUZZ_SRC_group := src/group.c src/uss.c src/mac.c src/blake2b.c src/fileio.c
 FUZZ_SRC_kill := src/kill.c src/gmsg.c src/uss.c src/group.c src/mac.c src/blake2b.c src/fileio.c
 FUZZ_SRC_courier := src/courier.c src/blake2b.c src/fileio.c
-FUZZ_SRC_remote := src/remote.c src/rsign.c src/words.c src/keccak.c src/sha512.c src/c25519.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c src/fileio.c src/group.c \
+FUZZ_SRC_remote := src/remote.c src/rlayer.c src/sandbox.c src/rsign.c src/words.c src/keccak.c src/sha512.c src/c25519.c src/slhdsa.c src/frodo.c src/mlkem.c src/mceliece.c src/fileio.c src/group.c \
 	src/uss.c src/mac.c src/blake2b.c src/chacha20.c src/protect.c src/kdf.c src/rng.c
 FUZZ_FLAGS := -DPNP_FUZZ -DPNP_TEST -Dmain=pnp_cli_main -Isrc -Ibuild
 FUZZ_SECONDS ?= 60

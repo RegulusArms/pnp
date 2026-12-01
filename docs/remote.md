@@ -90,6 +90,7 @@ an attacker nothing). So each sacrifice PNP Remote makes names the attack it mak
 | v2: X25519 as a fourth key encapsulation (+32 bytes per key set and per package, under a millisecond) | A third family of hard problem (elliptic-curve discrete logarithms), so a classical attacker must break codes, lattices **and** curves; and a fourth, separate implementation, so a flaw shared by pnp's three post-quantum KEMs isn't enough |
 | v2: Ed25519 beside SLH-DSA in every signature (+32 bytes per identity, +64 per signature) | Forging needs both broken: a flaw in pnp's own SLH-DSA, or a weakness of SHAKE256, isn't enough while Ed25519 (and SHA-512, a different hash design) holds against a classical attacker |
 | v2: the sender's identity and signature sealed inside every package | Telling who sent a package, or testing a suspect's public key against it, needs the package's key: the same four KEMs |
+| Two layers, each with its own combiner, cipher and tags, each in its own process (+16 bytes per package; the outer BLAKE2b keystream is slower than ChaCha20, and decrypting passes the container through the outer layer twice) | One programming mistake in a combiner, cipher or tag isn't enough, and neither is reading one layer's memory: an attacker needs a flaw in each layer's code, or all four KEMs broken |
 | Drop keys rotated every period (a week by default), private halves destroyed after it | Limits what one stolen or broken drop key opens to one period's packages (a drop key gives up single use, see below) |
 
 Costs that would fall only on the user (slow key generation for its own sake, cipher cascades on the file itself)
@@ -105,7 +106,7 @@ something named.
 | --- | --- | --- | --- |
 | Hard to trace | an observer can't tell who sent a package, or whether it was sent with a paired bundle or a drop bundle | the sealed signature header, one package magic, the same size for paired and drop packages, size buckets, random bundle IDs | the package key staying secret (the four KEMs) |
 | Hard to fake | nobody passes as someone else, sends a package the recipient accepts without being its intended sender, or passes one package off as another | fingerprints checked out of band, composite Ed25519 + SLH-DSA signatures (both must verify) over the encrypted container and the header (recipient's bundle, key, all four ciphertexts), bundles made for one identity, the tag | SLH-DSA (SHAKE256) **or** Ed25519 (SHA-512) holding, SHAKE256 **or** SHA-512 for the fingerprints, and the sender's private identity staying private |
-| Hard to break | the contents stay secret | four KEMs combined (codes, two kinds of lattice, curves), ChaCha20, single-use paired keys, slots destroyed after use | one of the four KEMs holding, and SHAKE256 as a combiner |
+| Hard to break | the contents stay secret | four KEMs (codes, two kinds of lattice, curves) in two layers, each with its own combiner, cipher and tags, each in its own process; single-use paired keys, slots destroyed after use | one of the four KEMs holding, with its layer's combiner (SHAKE256 inside, BLAKE2b outside) and cipher (ChaCha20 inside, BLAKE2b outside) |
 
 None of the three survives a practical P = NP algorithm: v2 changes nothing there, and nothing public-key does.
 
@@ -120,6 +121,7 @@ and the three post-quantum KEMs and SLH-DSA carry the whole load, as in v1. They
 | codes and lattices both collapse, to a classical attacker | falls | holds while X25519 holds |
 | a flaw shared by pnp's three post-quantum implementations | falls | holds while X25519 holds |
 | a flaw in pnp's SLH-DSA (forgery) | signatures fall | hold while Ed25519 holds (classical attacker) |
+| a coding mistake in pnp's combiner, cipher or MAC (a wrong length, offset or input) | falls | holds while the other layer's code is right and one of its KEMs holds (since 0.1.1-alpha.15) |
 | SHAKE256 weakened (signatures, fingerprints) | fall | hold while Ed25519 and SHA-512 hold |
 | SHA-512 weakened | not used | hold while SLH-DSA and SHAKE256 hold |
 | practical P = NP | falls | falls |
@@ -132,8 +134,9 @@ the other's 256-bit half. The pair is a hedge, not extra strength: two hashes si
 stronger one, not as both together (Joux, CRYPTO 2004). Until 0.1.1-alpha.13 Ed25519 signed the SHA3-512 digest alone and fingerprints were
 SHAKE256 alone, so this row didn't yet hold.
 
-SHAKE256 is also the key combiner, in both versions: a weakness that breaks it as a random oracle hurts both, and v2
-doesn't claim otherwise.
+Until 0.1.1-alpha.14, SHAKE256 was the one key combiner: a weakness that broke it as a random oracle would have
+exposed every package. Since 0.1.1-alpha.15 there are two (below): SHAKE256 for the inner layer, BLAKE2b for the
+outer, so such a weakness exposes one layer.
 
 **Packages.** Paired and drop packages share one layout and one magic (`PNPRE002`). After the clear header (bundle
 ID, key number, the four ciphertexts, the container size) comes the **sealed signature header**: the kind of
@@ -153,6 +156,64 @@ container is read; no error repeats a name from the sealed header before the sig
 **pass 2**, decrypting into hidden part files, which are put in place only if pass 2 read exactly the bytes pass 1
 checked. No plaintext from an unauthenticated package is written anywhere, at the price of reading the package
 twice. Replies work on paired packages too now (`--reply N`).
+
+## Two layers: different code, not only different mathematics
+
+The four KEMs are independent **mathematically**: a breakthrough against lattices says nothing about codes or curves.
+Until 0.1.1-alpha.14 they were not independent **in code**: all four secrets met in one SHAKE256 combiner, which keyed
+one ChaCha20 stream and one MAC. One programming mistake there (an input dropped or cut short, a key passed twice, a
+wrong offset) would have exposed every package however strong the KEMs, and every package would still have
+decrypted fine, so nothing would have shown it. This was tried: a combiner that took 32 of its 128 secret bytes (so
+McEliece's secret only) passed all of pnp's 247 Remote checks.
+
+Since 0.1.1-alpha.15 the four KEMs are split between **two layers**, one encrypting inside the other
+([remote-format.md](remote-format.md) gives the bytes):
+
+| Layer | KEMs | Combiner | Cipher | Tags |
+| --- | --- | --- | --- | --- |
+| Inner | FrodoKEM, ML-KEM | SHAKE256 | ChaCha20 | pnp's one-time MAC |
+| Outer | Classic McEliece, X25519 | keyed BLAKE2b (no SHA-3) | BLAKE2b keystream | keyed BLAKE2b |
+
+Reading a package needs both layers' keys, and each layer's key needs both of its KEMs broken, so the mathematics is
+unchanged: all four must fall. What changes is that a mistake in one layer's combiner, cipher or tag code now
+exposes that layer only; the other still stands on its own two KEMs and its own code. The outer layer avoids SHA-3
+on purpose: pnp's three post-quantum KEMs all use pnp's Keccak inside, so if that one file were wrong, X25519's
+secret still reaches the outer key through BLAKE2b. (BLAKE2b's round comes from ChaCha's, so the two ciphers are
+related designs in different code; what is diversified here is the code, not the mathematics.)
+
+**Each layer in its own process.** For each package, pnp starts two child processes, one per layer. A layer's
+private keys go to its process, which decapsulates, makes its keys, and from then on only encrypts or decrypts the
+chunks the main process passes it: **the layer keys never exist in the main process**, which reads and writes the
+files, signs and checks signatures, and parses what comes out. Each layer process closes every file but its two pipes
+(and, when encrypting, the hardware random source), and runs under its own seccomp filter: reading and writing
+those, memory and `getrandom`, nothing else, not even opening a file. A memory bug in one layer's code, or in the main
+process's parsing of a package's contents, can then not read the other layer's key. If a layer process stops, the
+run stops and nothing is written. What is still shared: the main process holds the slot's private keys briefly
+when reading a private bundle (until it hands them over and wipes them), and your identity's private key when
+signing; the random sources (rng.c); and one author wrote both layers.
+
+**The cross-check build.** `make xcheck` builds `build/pnp-xcheck`, which does all of PNP Remote's cryptography a
+second time with liboqs (Classic McEliece, FrodoKEM, ML-KEM) and OpenSSL 3.5 (SHA-3, SHA-512, BLAKE2b, ChaCha20,
+X25519, Ed25519, SLH-DSA), from their own results where it can (a layer's keys are recomputed from liboqs's shared
+secrets, not pnp's), and stops as soon as the two disagree: key generation, encapsulation and decapsulation, both
+combiners, every chunk of both keystreams, every tag, the digests and both halves of every signature. pnp's one-time
+MAC has no library version; it is recomputed by plain double-and-add. This catches a wrong answer anywhere on the
+path, not a timing leak. It is never part of pnp or its package, which stay libc only: it is for whoever wants a
+second opinion at run time, built from source:
+
+```
+tests/xcheck/liboqs.sh          # liboqs 0.16.0, the three KEMs only, into .oqs/ (needs git, cmake)
+make xcheck                     # needs libssl-dev (OpenSSL 3.5 or newer)
+build/pnp-xcheck -V             # names the libraries it compares with
+```
+
+It reads and writes exactly the same files as pnp. CI builds it and runs `tests/xcheck/run.sh`, which also makes
+each comparison fail in turn to show the run then stops.
+
+This follows the reasoning of the NSA's Commercial Solutions for Classified programme, which layers two independent
+encryptions so that a flaw in one implementation can't expose both, and wants the layers' code bases independent.
+pnp's layers are CSfC-shaped, not CSfC-approved: one author wrote both, and the algorithms aren't CNSA 2.0's
+(docs/threat-model.md, "One code base").
 
 **Identities, fingerprints in words.** A v2 identity holds an SLH-DSA and an Ed25519 key pair, made independently;
 its fingerprint covers both, twice: SHAKE256 and SHA-512 of "PNP identity v2" || both public keys, 32 bytes of each
@@ -432,14 +493,14 @@ security degrades.
 
 - The KEMs: Classic McEliece 8192128 (random binary Goppa codes), FrodoKEM-1344-SHAKE (plain Learning With
   Errors), ML-KEM-1024 (Module-LWE, FIPS 203) and X25519 (RFC 7748, elliptic-curve Diffie-Hellman, used as
-  a KEM with an ephemeral sender key). Secrecy holds while at least one of them stays unbroken and the combiner
-  (SHAKE256) behaves like a good hash.
+  a KEM with an ephemeral sender key), in two layers. Secrecy holds while at least one of them stays unbroken and
+  its layer's combiner (SHAKE256 inside, BLAKE2b outside) behaves like a good hash.
 - SLH-DSA-SHAKE-256s (FIPS 205) and Ed25519 (RFC 8032, strict verification): every signature (on bundles,
   packages, files and messages) is made with both, both must verify, and forging needs both broken. SLH-DSA
   is stateless: one identity can sign as often as needed (the standard's bound is 2^64 signatures per key).
-- ChaCha20 for the file, keyed once per package.
-- The integrity check: pnp's Wegman-Carter MAC, with its key from the combiner (so here it is only as strong as
-  the combiner's secrecy).
+- ChaCha20 (inner) and a keyed-BLAKE2b keystream (outer) for the file, each keyed once per package.
+- The integrity checks: the inner layer's Wegman-Carter MAC and the outer layer's keyed BLAKE2b tag, each with its
+  key from its layer's combiner (so each is only as strong as its combiner's secrecy).
 - Trust: the fingerprint comparison. A swapped `.pub` file that you trust without comparing defeats everything.
 - Single use: the sender's record and the recipient's slot destruction. Copying a private bundle before a slot is
   destroyed keeps that key alive in the copy.
@@ -451,4 +512,6 @@ security degrades.
 The implementations are pnp's own, in C with libc only, and agree byte for byte with OpenSSL 3.5 (SLH-DSA, ML-KEM)
 and liboqs 0.16 (FrodoKEM, ML-KEM, Classic McEliece) on the test vectors in tests/; SHA-512, X25519 and Ed25519
 agree with RFC 7748's and RFC 8032's examples, FIPS 180-4's, Python's hashlib and the `cryptography` package
-(OpenSSL). Sources: docs/research.md.
+(OpenSSL). Known answers for both layers' combiners and the outer keystream come from hashlib
+(tests/remote_vectors.py). The cross-check build (above) compares every result with liboqs and OpenSSL at run time.
+Sources: docs/research.md.

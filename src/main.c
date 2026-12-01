@@ -28,6 +28,9 @@
 #include "protect.h"
 #include "rng.h"
 #include "sandbox.h"
+#ifdef PNP_XCHECK
+#include "xcheck.h"
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
@@ -119,7 +122,7 @@ static void secure_setup(void)
     }
     madvise(r, SECURE_LEN, MADV_DONTDUMP);
 #ifdef MADV_WIPEONFORK
-    madvise(r, SECURE_LEN, MADV_WIPEONFORK); /* pnp never forks; this is for anything that ever might */
+    madvise(r, SECURE_LEN, MADV_WIPEONFORK); /* a Remote package's layer processes (rlayer.c) start with it zeroed */
 #endif
     buf_in = r, buf_pad = r + CHUNK, buf_out = r + 2 * CHUNK, buf_share = r + 3 * CHUNK;
     pass = (char *)r + 4 * CHUNK, preset = pass + PNP_PASS_MAX;
@@ -152,6 +155,9 @@ static void setup_process(void)
     struct rlimit none = {0, 0};
     setrlimit(RLIMIT_CORE, &none);
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+#ifdef PNP_XCHECK
+    xc_init(); /* the cross-check build's libraries, loaded before any sandbox */
+#endif
     secure_setup();
     sandbox_early = pnp_sandbox_early() == 0;
 }
@@ -2593,7 +2599,12 @@ int main(int argc, char **argv)
         case 'q': quiet = 1; break;
         case 'v': verbose = 1; break;
         case OPT_SOURCES: sources = 1; break;
-        case 'V': printf("pnp %s\n", PNP_VERSION); return 0;
+        case 'V':
+            printf("pnp %s\n", PNP_VERSION);
+#ifdef PNP_XCHECK
+            printf("cross-check build: PNP Remote also computed by %s\n", xc_versions());
+#endif
+            return 0;
         case 'h': usage(stdout); return 0;
         default: usage(stderr); return 2;
         }

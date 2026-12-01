@@ -17,7 +17,7 @@ hexof() { od -An -v -tx1 "$@" | tr -d " \n"; } # a file (or standard input) as o
 SET2=1380944  # a v2 key set: McEliece 1357824 + FrodoKEM 21520 + ML-KEM 1568 + X25519 32
 SLOT2=64088   # its slot: 3 public-key hashes (96) + 17704 + 43088 + 3168 + X25519 32
 CSIG=29856    # a composite signature: Ed25519 64 + SLH-DSA 29792
-ENV=53574     # a v2 package's overhead beside n: clear header 23540 + sealed header 30018 + its tag 16
+ENV=53590     # a v2 package's overhead beside n: clear header 23540 + sealed header 30018 + its two tags (inner, outer) 32
 NOW=$(date -u +%Y-%m-%d)
 
 # ---- identities: v2 by default, the fingerprint in hex and in words
@@ -88,7 +88,7 @@ check 'as a -q --to "$BAN" --identity Alice.pnp-id msg 2>"$T/err" && [[ $(head -
        ! grep -qa Alice "$R2/a/msg.pnp" && hexof "$R2/a/msg.pnp" >"$T/pkg.hex" &&
        ! grep -qF "$(tail -c 32 "$R2/a/Alice.pnp-id.pub" | hexof)" "$T/pkg.hex" &&
        ! grep -qF "$(tail -c 96 "$R2/a/Alice.pnp-id.pub" | head -c 64 | hexof)" "$T/pkg.hex"' \
-    "--to a v2 bundle: a PNPRE002 package (n + 53574 bytes), the sender's name and keys nowhere in the clear"
+    "--to a v2 bundle: a PNPRE002 package (n + 53590 bytes), the sender's name and keys nowhere in the clear"
 cp "$R2/a/msg.pnp" "$R2/b/" && cp "$R2/a/msg.pnp" "$R2/b/copy.pnp" && cp "$R2/a/msg.pnp" "$R2/b/bad.pnp" && cp "$R2/a/msg.pnp" "$R2/b/bad2.pnp"
 flip_byte "$R2/b/bad.pnp" $((ENV + 5000))
 flip_byte "$R2/b/bad2.pnp" $((23540 + 30000))
@@ -96,12 +96,19 @@ check '! as b -q -d bad.pnp 2>"$T/err" && grep -q "integrity check failed" "$T/e
        ! as b -q -d bad2.pnp 2>"$T/err" && [[ ! -e "$R2/b/bad2" ]] && as b --bundle-info "$BA.key" | grep -q "destroyed: 0"' \
     "a changed byte in the container or the sealed header is refused before anything is decrypted; the key kept"
 SEAL=23540 # the sealed header: kind 0, SLH-DSA key 1, Ed25519 key 65, name length 97, name 98, padding, signature 162
-check '(for off in 0 1 66 97 98 150 $((162 + 10)) $((162 + 64 + 500)) 30017 30018 30033; do
+check '(for off in 0 1 66 97 98 150 $((162 + 10)) $((162 + 64 + 500)) 30017 30018 30033 30034 30049; do
            cp "$R2/a/msg.pnp" "$R2/b/sealed.pnp" && flip_byte "$R2/b/sealed.pnp" $((SEAL + off)) &&
            ! as b -q -d sealed.pnp 2>"$T/err.$off" && [[ ! -e "$R2/b/sealed" ]] && cmp -s "$T/err.$off" "$T/err.0" || exit 1
        done) && grep -q "integrity check of its sealed header failed" "$T/err.0" &&
        ! grep -q Alice "$T/err.0" && as b --bundle-info "$BA.key" | grep -q "destroyed: 0"' \
-    "any change to the sealed header (kind, keys, name length, name, padding, signature) or its tag: one error, the key kept"
+    "any change to the sealed header (kind, keys, name length, name, padding, signature) or either layer's tag on it: one error, the key kept"
+check 'for at in 32 17 16 1; do cp "$R2/a/msg.pnp" "$R2/b/tag.pnp" && flip_byte "$R2/b/tag.pnp" $(($(size_of "$R2/a/msg.pnp") - at)) &&
+           ! as b -q -d tag.pnp 2>"$T/err.t$at" && grep -q "integrity check failed" "$T/err.t$at" && [[ ! -e "$R2/b/tag" ]] || exit 1
+       done && as b --bundle-info "$BA.key" | grep -q "destroyed: 0"' \
+    "either layer's tag on the container (inner: the 32nd to 17th bytes from the end; outer: the last 16) changed: refused, the key kept"
+check 'head -c $(($(size_of "$R2/a/msg.pnp") - 16)) "$R2/a/msg.pnp" >"$R2/b/old.pnp" && ! as b -q -d old.pnp 2>"$T/err" &&
+       grep -q "made by pnp 0.1.1-alpha.14 or earlier, with one layer" "$T/err" && [[ ! -e "$R2/b/old" ]]' \
+    "a package in the one-layer layout of 0.1.1-alpha.14 and earlier (16 bytes shorter) is refused, and named as such"
 check 'as b -q --verify msg.pnp 2>/dev/null && [[ ! -e "$R2/b/msg" ]] && as b -q -d msg.pnp 2>"$T/err" && cmp -s "$R2/b/msg" "$R2/a/msg" &&
        as b --bundle-info "$BA.key" | grep -q "used and destroyed: 1"' \
     "-d: checked (tag, then the composite signature, over the encrypted container), decrypted, the key destroyed"
@@ -140,6 +147,22 @@ check 'as b -d dmsg.pnp 2>"$T/err" && cmp -s "$R2/b/dmsg" "$R2/a/msg" && grep -q
        grep -q "in words: " "$T/err" && [[ $(head -c 8 "$R2/b/dmsg.from.pnp-id.pub") == PNPIK002 ]] &&
        as b --bundle-info "$DB.key" | grep -q "live: 2"' \
     "-d on a v2 drop package: the anonymous signer shown (hex and words), its identity written, the key kept"
+# ---- the two layers' processes (src/rlayer.c): each can open nothing and holds only its own pipes (and, encrypting,
+# the random source); one that stops stops the run. Under the sanitizers (no seccomp, no Landlock) the read passes.
+RD="Operation not permitted"
+[[ ${PNP_SANITIZE:-} == 1 ]] && RD=allowed
+check 'PNP_TEST_LAYER_PROBE=/etc/hostname as a -q --forget-identity --to "$DBN" -o lp.pnp msg 2>"$T/err" &&
+       grep -q "^layer inner probe: read: $RD; files open: [0-9]* [0-9]* [0-9]*$" "$T/err" &&
+       grep -q "^layer outer probe: read: $RD; files open: [0-9]* [0-9]* [0-9]*$" "$T/err" && cp "$R2/a/lp.pnp" "$R2/b/" &&
+       PNP_TEST_LAYER_PROBE=/etc/hostname as b -q -d -o lp lp.pnp 2>"$T/err" && cmp -s "$R2/b/lp" "$R2/a/msg" &&
+       grep -q "^layer inner probe: read: $RD; files open: [0-9]* [0-9]*$" "$T/err" &&
+       grep -q "^layer outer probe: read: $RD; files open: [0-9]* [0-9]*$" "$T/err"' \
+    "each layer runs in its own process: no file can be opened, only its two pipes are open (encrypting: and the random source)"
+check '! PNP_TEST_LAYER_CRASH=outer:4 as a -q --forget-identity --to "$DBN" -o lc.pnp msg 2>"$T/err" &&
+       grep -q "the outer layer.s process stopped (exit 9); nothing was written" "$T/err" && [[ ! -e "$R2/a/lc.pnp" ]] &&
+       ! PNP_TEST_LAYER_CRASH=inner:3 as b -q -d -o lc lp.pnp 2>"$T/err" &&
+       grep -q "the inner layer.s process stopped (exit 9); nothing was written" "$T/err" && [[ ! -e "$R2/b/lc" ]] && no_parts' \
+    "a layer process that stops, encrypting or decrypting: the run stops, nothing written, no part files left"
 check 'PNP_TEST_WRONG_SIGNER=1 as a -q --forget-identity --to "$DBN" -o dforged.pnp msg 2>/dev/null && cp "$R2/a/dforged.pnp" "$R2/b/" &&
        ! as b -q -d dforged.pnp 2>"$T/err" && grep -q "signature in its sealed header doesn.t match the sender it names" "$T/err" &&
        [[ ! -e "$R2/b/dforged" ]]' \

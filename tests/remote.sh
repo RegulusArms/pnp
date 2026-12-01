@@ -15,7 +15,7 @@ flip_byte() { # $1 file, $2 offset: the byte there inverted (always a change, wh
 SET=1380944  # one key set: McEliece 1357824 + FrodoKEM 21520 + ML-KEM 1568 + X25519 32
 SLOT=64088   # its slot: 3 public-key hashes (96) + 17704 + 43088 + 3168 + X25519 32
 SIG=29856    # a composite signature: Ed25519 64 + SLH-DSA-SHAKE-256s 29792
-ENV=53574    # a package's overhead beside its container n: clear header 23540 + sealed header 30018 + its tag 16
+ENV=53590    # a package's overhead beside its container n: clear header 23540 + sealed header 30018 + its two tags 32
 
 # ---- identities
 check 'as a --remote-identity Alice >"$RD/a/fp2" 2>"$T/err" && as b -q --remote-identity Bob >"$RD/b/fp2" &&

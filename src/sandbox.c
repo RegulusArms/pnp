@@ -13,6 +13,8 @@
  *       the process. Network calls fail rather than kill because glibc itself may try a socket when looking up
  *       a group (systemd-userdb, sssd), and must just get "no" there. Everything else passes: the interactive
  *       mode and the passphrase hashes' threads need much of it.
+ *       PNP_SB_LAYER, in each layer process of a Remote package (rlayer.c): reading and writing the pipes and
+ *       files it was given, memory, and nothing else, not even opening a file.
  *       PNP_SB_WORK, once a command-line encrypt, decrypt or --verify has its files open: only the calls the
  *       rest of the work makes are allowed (reading, writing, renaming and removing in the output folders,
  *       getrandom, memory, signals). Opening a file is allowed read-only (the folder fsync needs it; Landlock
@@ -104,6 +106,18 @@ static const int work_calls[] = {
 #endif
 };
 
+/* what a Remote layer process (rlayer.c) may do: read and write its pipes (and, encrypting, the random sources it
+ * was started with), memory, getrandom, and end. No opening anything: every other call fails with EPERM. */
+static const int layer_calls[] = {
+    __NR_read, __NR_write, __NR_close, __NR_getrandom, __NR_brk, __NR_mmap, __NR_munmap, __NR_mremap,
+    __NR_mprotect, __NR_madvise, __NR_mlock, __NR_munlock, __NR_futex, __NR_clock_gettime, __NR_nanosleep,
+    __NR_clock_nanosleep, __NR_sched_yield, __NR_rt_sigprocmask, __NR_rt_sigreturn, __NR_restart_syscall,
+    __NR_getpid, __NR_gettid, __NR_tgkill, __NR_exit, __NR_exit_group,
+#ifdef PNP_TEST
+    __NR_fcntl, /* the probe (PNP_TEST_LAYER_PROBE) lists the files still open */
+#endif
+};
+
 #define ARG_LO(i) (offsetof(struct seccomp_data, args) + 8 * (i)) /* the low 32 bits (little-endian) */
 #define STMT(c, k) ((struct sock_filter)BPF_STMT((c), (k)))
 #define JUMP(c, k, t, f) ((struct sock_filter)BPF_JUMP((c), (k), (t), (f)))
@@ -135,6 +149,12 @@ static int load_filter(int mode)
     }
     if (mode == PNP_SB_EARLY) {
         f[n++] = RET(SECCOMP_RET_ALLOW);
+    } else if (mode == PNP_SB_LAYER) {
+        for (size_t i = 0; i < sizeof layer_calls / sizeof *layer_calls; i++) {
+            f[n++] = IF_EQ((unsigned)layer_calls[i], 0, 1);
+            f[n++] = RET(SECCOMP_RET_ALLOW);
+        }
+        f[n++] = RET(DENY);
     } else {
         /* openat: read-only only (no write access, no creating, no truncating). O_TMPFILE includes O_DIRECTORY's
          * bit, so only its own bit is tested: opening a folder to fsync it must pass. */
@@ -276,6 +296,17 @@ void pnp_sandbox_work(char *const *dirs, int ndirs, struct pnp_sandbox_state *st
 #ifdef PNP_AUDIT_ARCH
     st->seccomp = load_filter(PNP_SB_WORK) == 0;
 #endif
+#endif
+}
+
+int pnp_sandbox_layer(void)
+{
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0)
+        return -1;
+#if defined(PNP_AUDIT_ARCH) && !defined(PNP_SANITIZED)
+    return load_filter(PNP_SB_LAYER);
+#else
+    return -1;
 #endif
 }
 

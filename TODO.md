@@ -36,7 +36,14 @@ The first version is in 0.1.0-alpha.9 ([docs/group.md](docs/group.md)). Still to
 PNP Remote, the computational suite for people who can't meet, is in 0.1.1-alpha.0, with signatures, drop bundles and
 packages holding several files since 0.1.1-alpha.2, and Remote v2 (X25519 and Ed25519 added, the sender sealed
 inside every package, fingerprints in words, `--expect`, drop notices) since 0.1.1-alpha.11, the only version since
-Remote v1 was retired in 0.1.1-alpha.13 ([docs/remote.md](docs/remote.md)). Still to come:
+Remote v1 was retired in 0.1.1-alpha.13 ([docs/remote.md](docs/remote.md)), and packages in two layers, each in its
+own process, with an optional cross-check build, since 0.1.1-alpha.15. Still to come:
+
+- [ ] **Keep the private bundle's keys out of the main process too:** today it reads a slot (and unlocks it, for a
+  locked bundle) before handing each layer its two private keys and wiping its copy. Each layer process could read
+  its own part of the slot, with a key of its own for locked bundles, so no single process ever holds all four.
+- [ ] **Pin the CSfC sources:** the NSA documents behind the two-layer reasoning were seen only in search excerpts
+  (docs/research.md); read them in full and cite titles, versions and wording.
 
 - [ ] **Wipe what Ed25519 signing leaves on the stack:** the point-addition, multiplication and packing helpers
   leave key-dependent intermediate values behind (none of them the key or the nonce). The X25519 code already wipes
@@ -104,3 +111,21 @@ Convenient, but each works against part of the design. Only with a good answer t
 - [ ] TPM 2.0 (`/dev/tpmrm0`) as an extra hardware source, for machines whose TPM isn't already behind
   `/dev/hwrng`.
 - [ ] arm64 packages (no RDSEED there: `/dev/hwrng` only).
+
+## Completed
+
+### PNP Remote
+
+- [x] **Known answers for the combiners** (0.1.1-alpha.15): both layers' combiners, the outer keystream and keyed
+  BLAKE2b checked against hashlib working from the format's description (tests/remote_vectors.py), and a check that
+  one bit of any input changes the keys. A combiner using 32 of its 128 secret bytes passed every test before.
+- [x] **The threat model's "one code base" section** (0.1.1-alpha.15): what pnp's layers share in code and what
+  limits each, and pnp on a LUKS drive as two independent implementations for data at rest ("CSfC-shaped, not
+  CSfC-approved").
+- [x] **Two layers in every package** (0.1.1-alpha.15): FrodoKEM + ML-KEM inside (SHAKE256, ChaCha20, one-time MAC),
+  Classic McEliece + X25519 outside (BLAKE2b throughout), so one coding mistake in a combiner, cipher or tag exposes
+  one layer.
+- [x] **Each layer in its own process** (0.1.1-alpha.15): the layer keys never exist in the main process; each layer
+  process can open no file and holds only its pipes (and the random source when encrypting).
+- [x] **The cross-check build** (0.1.1-alpha.15): `make xcheck` builds `pnp-xcheck`, which redoes Remote's
+  cryptography with liboqs and OpenSSL and stops on any difference; never packaged.

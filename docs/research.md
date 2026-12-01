@@ -147,8 +147,12 @@ Open copy: https://eprint.iacr.org/2016/027
   - Where: src/rng.h, src/rng.c, docs/entropy.md, tests/entropy/.
 - **RFC 7693:** M-J. Saarinen, J-P. Aumasson, "The BLAKE2 Cryptographic Hash and Message Authentication Code
   (MAC)", 2015.
-  - Used: BLAKE2b and its test vectors.
-  - Where: src/blake2b.c, tests/test_kdf.c.
+  - Used: BLAKE2b and its test vectors; since 0.1.1-alpha.15 also its keyed mode (section 2.5: the key length in
+    the parameter block, the key zero-padded to one block and hashed first; section 3.3's reference code), for PNP
+    Remote's outer layer (combiner, keystream, tags).
+  - pnp's changes: the outer keystream compresses the key block once and copies that state for each 64-byte block,
+    which gives the same output as the keyed hash of each block's 9-byte message (checked against hashlib).
+  - Where: src/blake2b.c, src/rlayer.c, tests/test_kdf.c, tests/test_pq.c (test_layers), tests/remote_vectors.py.
 - **RFC 8439:** Y. Nir, A. Langley, "ChaCha20 and Poly1305 for IETF Protocols", 2018.
   - Used: ChaCha20, sections 2.3-2.4.
   - Where: src/chacha20.c, docs/format.md.
@@ -388,6 +392,29 @@ weakness in one family (SHA-3 or SHA-2) isn't enough.
   - Where: docs/remote.md (the SHAKE256 row's explanation), docs/remote-format.md (fingerprints).
 - **OpenSSL 3.5.5** (27 January 2026), the system library on the development machine: the source of the SLH-DSA
   and ML-KEM vectors in tests/pq_vectors.h (tests/pq_vectors.py).
+
+### Implementation independence (two layers, 0.1.1-alpha.15)
+
+- **NSA, Commercial Solutions for Classified (CSfC).** Seen only as excerpts in web search results on 2026-12-01;
+  nsa.gov refused automated fetches of the documents themselves (HTTP 403), so none was read in full: **still to
+  pin**, with exact titles, versions and wording. What the excerpts said: the CSfC threat factsheet gives the reason
+  for two layers as keeping an adversary from exploiting a single cryptographic implementation to compromise both
+  layers; the Mobile Access Capability Package (May 2019) allows inner and outer components from the same
+  manufacturer only where NSA has determined they meet its implementation independence criteria, and says the outer
+  and inner endpoints must not use the same operating system; the CSfC Components List asks a manufacturer to show
+  sufficient independence in the code base and cryptographic implementations of each layer; the Data-at-Rest
+  Capability Package (v5.1.0, March 2026) names designs pairing an outer and an inner layer, for example SWFDE/FE
+  (software full-disk encryption outside, file encryption inside).
+  - Used: the reasoning only (layers should fail independently in code, not only in mathematics), for splitting
+    Remote's KEMs into two layers on different primitives, running each in its own process, and the wording
+    "CSfC-shaped, not CSfC-approved" for pnp's layers and for pnp + LUKS at rest. No CSfC requirement is claimed met.
+  - Where: src/rlayer.c, docs/remote.md ("Two layers"), docs/threat-model.md (section 9).
+- **liboqs 0.16.0** (Open Quantum Safe, https://github.com/open-quantum-safe/liboqs, tag 0.16.0) and **OpenSSL 3.5**
+  (libcrypto): the second implementations the cross-check build compares with at run time. liboqs is built with
+  only the three KEMs (tests/xcheck/liboqs.sh); its `OQS_randombytes_custom_algorithm` hook hands it the random
+  bytes pnp drew, as tests/oqs_vectors.c does. Classic McEliece private keys differ in layout (pnp keeps the support,
+  liboqs control bits), so the cross-check regenerates liboqs's from the delta stored in pnp's key.
+  - Where: src/xcheck.c, tests/xcheck/.
 
 ### Background for remote-design.md
 

@@ -180,7 +180,10 @@ order. Any failure refuses the whole bundle.
 ### Packages
 
 One layout and one magic, `PNPRE002`, for packages sent with a bundle made for one person and for drop packages:
-an observer sees a header, a container and a tag of the same size either way.
+an observer sees a header, a container and tags of the same size either way. Since 0.1.1-alpha.15 every package is
+in **two layers**, one inside the other, each with its own keys, cipher and tags ([remote.md](remote.md), "Two
+layers"); packages made by 0.1.1-alpha.14 and earlier (one layer, 16 bytes shorter) are refused with a note saying
+so.
 
 | Offset | Length | Field |
 | --- | --- | --- |
@@ -192,13 +195,16 @@ an observer sees a header, a container and a tag of the same size either way.
 | 21,932 | 1,568 | ML-KEM ciphertext |
 | 23,500 | 32 | X25519 ephemeral public key |
 | 23,532 | 8 | n, the container size (a power of two from 1 MiB, or `--size`; at most 256 GiB) |
-| 23,540 | 30,018 | the sealed signature header: ChaCha20 (nonce 1) of the fields below |
-| 53,558 | 16 | the sealed header's tag, XORed with its tag pad |
-| 53,574 | n - 16 | the container: ChaCha20 (nonce 0) of the contents' length (8), the contents, zeros |
-| 53,558 + n | 16 | the tag, XORed with the tag pad |
+| 23,540 | 30,018 | the sealed signature header, encrypted by the inner layer, then the outer (each its stream's nonce 1) |
+| 53,558 | 16 | the inner layer's tag on the sealed header |
+| 53,574 | 16 | the outer layer's tag on the sealed header |
+| 53,590 | n - 32 | the container: the contents' length (8), the contents, zeros; encrypted by the inner layer, then the outer (nonce 0) |
+| 53,558 + n | 16 | the inner layer's tag |
+| 53,574 + n | 16 | the outer layer's tag |
 
-The package is n + 53,574 bytes. Bytes 0-23,539 are the clear header. (Until 0.1.1-alpha.13 there was no sealed
-header's tag: the container started at 53,558.)
+The package is n + 53,590 bytes. Bytes 0-23,539 are the clear header. (Until 0.1.1-alpha.14 there was one layer:
+one tag on the sealed header and one on the container, n + 53,574 bytes. Until 0.1.1-alpha.13 there was no
+sealed header's tag.)
 
 **Sealed signature header** (30,018 bytes before encryption):
 
@@ -210,10 +216,10 @@ header's tag: the container started at 53,558.)
 | 97 | 1 + 64 | the sender's label (length, then label, zero-padded) |
 | 162 | 29,856 | composite signature, "PNP Remote package v2", of *m* below |
 
-*m* = clear header (23,540 bytes) || sealed header bytes 0-161 as they are before encryption || the **encrypted**
-container (n - 16 bytes): the composite signs its two digests D.
+*m* = clear header (23,540 bytes) || sealed header bytes 0-161 as they are before encryption || the container
+(n - 32 bytes) **as it is in the file** (both layers' encryption): the composite signs its two digests D.
 
-**Contents** (inside the container, after its 8-byte length field; the length is at most n - 24):
+**Contents** (inside the container, after its 8-byte length field; the length is at most n - 40):
 
 | Offset (in the contents) | Length | Field |
 | --- | --- | --- |
@@ -221,44 +227,67 @@ container (n - 16 bytes): the composite signs its two digests D.
 | 8 | R | a public key bundle made by the sender for the recipient |
 | 8 + R | | kind 1: the file; kind 2: the list of files and the files, as in a v1 package with several files |
 
-**Keys:**
+**The inner layer** (FrodoKEM and ML-KEM; SHA-3, ChaCha20 and pnp's one-time MAC):
 
 ```
-ChaCha20 key (32) || MAC key (32) || tag pad (16) || header MAC key (32) || header tag pad (16) = SHAKE256_128(
-    "PNP Remote v2" || ss_McEliece || ss_FrodoKEM || ss_ML-KEM || ss_X25519
+ChaCha20 key (32) || MAC key (32) || tag pad (16) || sealed MAC key (32) || sealed tag pad (16) = SHAKE256_128(
+    "PNP Remote v2 inner" || ss_FrodoKEM || ss_ML-KEM
     || clear header (bytes 0-23,539: every ciphertext, the ephemeral X25519 key, n)
-    || SHA3-256(pk_McEliece) || SHA3-256(pk_FrodoKEM) || SHA3-256(pk_ML-KEM) || pk_X25519)
+    || SHA3-256(pk_FrodoKEM) || SHA3-256(pk_ML-KEM))
 ```
 
-(Until 0.1.1-alpha.13: SHAKE256_80, the first three parts only.)
+Each MAC key's halves have their top bits cleared (a key with a half equal to 2^127 - 1 is refused, chance 2^-125 in
+all). ChaCha20 (RFC 8439, 32-bit block counter from 0): nonce 0 (as 12 bytes: 0, then zeros) for the container,
+nonce 1 for the sealed header. Inner tag on the sealed header = MAC(sealed MAC key; the sealed header as the inner
+layer encrypted it) XOR sealed tag pad. Inner tag = MAC(MAC key; clear header || the container as the inner layer
+encrypted it || the sealed header as the inner layer encrypted it) XOR tag pad.
+
+**The outer layer** (Classic McEliece and X25519; BLAKE2b only, no SHA-3 past the KEMs themselves):
+
+```
+prk = BLAKE2b-512("PNP Remote v2 outer" || ss_McEliece || ss_X25519
+    || clear header (bytes 0-23,539) || SHA3-256(pk_McEliece) || pk_X25519)
+stream key = BLAKE2b-256(key = prk, "stream")
+tag key = BLAKE2b-256(key = prk, "tag")
+sealed tag key = BLAKE2b-256(key = prk, "sealed tag")
+```
+
+BLAKE2b is RFC 7693's, keyed as section 2.5 says (the key, zero-padded, as the first block). Keystream block i (64
+bytes) = BLAKE2b-512(key = stream key, nonce (1 byte) || LE64(i)), nonce 0 for the container, 1 for the sealed
+header. Outer tag on the sealed header = BLAKE2b-128(key = sealed tag key; the sealed header as both layers
+encrypted it, as in the file). Outer tag = BLAKE2b-128(key = tag key; clear header || the container as in the file
+|| the sealed header as in the file). SHA3-256(pk_McEliece) is only a label binding the key (a slot stores it,
+because a McEliece private key doesn't hold its 1.36 MB public key).
 
 ss_X25519 is X25519(ephemeral private key, the recipient's X25519 key) on the sender's side and X25519(the
-recipient's private key, the ephemeral public key) on the recipient's. The X25519 public keys go into the combiner
-raw, as X-Wing does: a Diffie-Hellman shared secret alone isn't bound to the exchange. Each MAC key's halves have
-their top bits cleared (a key with a half equal to 2^127 - 1 is refused, chance 2^-125 in all). One ChaCha20 key,
-two streams: nonce 0 for the container, nonce 1 for the sealed header, each used once.
+recipient's private key, the ephemeral public key) on the recipient's. The X25519 public keys go into the outer
+combiner raw, as X-Wing does: a Diffie-Hellman shared secret alone isn't bound to the exchange.
 
-**Sealed header's tag:** the MAC, under the header MAC key, of the encrypted sealed header (30,018 bytes), XORed
-with the header tag pad. The recipient checks it before reading anything in the sealed header. ChaCha20 is
-malleable: without it, a changed byte of the sealed header would reach the parser, and which error came back would
-tell whoever changed it something about the plaintext (a name's length, each of its bytes, by guessing and
-watching the zero-padding check). With it, any change gives the same error, and the key is kept.
+The two keystreams are XORed into the same bytes with independent keys, so the result is at least as hard to
+predict as the harder of the two; reading the contents needs both layers' keys, so all four KEMs broken. Each layer
+runs in a process of its own (src/rlayer.c), which holds that layer's keys and no others.
 
-**Tag:** the MAC of clear header || encrypted container || encrypted sealed header (23,540 + n - 16 + 30,018
-bytes), XORed with the tag pad. That isn't the order of the file: the sender can sign only once the container is
-encrypted, so it MACs in that order in its one pass and writes the sealed header into its gap last.
+**Sealed header's tags:** checked, outer then inner, before anything in the sealed header is read. Both stream
+ciphers are malleable: without the tags, a changed byte of the sealed header would reach the parser, and which error
+came back would tell whoever changed it something about the plaintext (a name's length, each of its bytes, by
+guessing and watching the zero-padding check). With them, any change gives the same error, and the key is kept.
+
+**Tags in this order:** each layer's container tag covers clear header || its container || its sealed header,
+which isn't the order of the file: the sender can sign only once the container is encrypted, so each layer tags in
+that order in the one pass, and the sealed header goes into its gap last.
 
 **Receiving, in order:** (1) the header's magic, bundle ID, key number and n, and the file's size; (2) the private
-bundle with that ID (a drop key past its days + grace is destroyed and the package refused); (3) the four
-decapsulations and the keys; (4) the sealed header's tag; (5) the sealed header: its kind and label valid, and,
-for a bundle made for one person, the sender's v2 fingerprint equal to the bundle's "for" fingerprint, or the
-package is refused before the container is read (no error names what the sealed header says until the signature
-checks out); (6) pass 1: one read of the encrypted container, computing the tag and D; the tag, then the composite
-signature against the keys in the sealed header; nothing decrypted yet; (7) pass 2: decrypt into part files,
-recomputing the tag and D; the outputs go in place only if both equal pass 1's. Then a paired key's slot
-is destroyed (zeroed, then its state byte set).
+bundle with that ID (a drop key past its days + grace is destroyed and the package refused); (3) each layer's two
+decapsulations and keys, in its own process; (4) the sealed header's outer, then inner tag; (5) the sealed header:
+its kind and label valid, and, for a bundle made for one person, the sender's v2 fingerprint equal to the bundle's
+"for" fingerprint, or the package is refused before the container is read (no error names what the sealed header
+says until the signature checks out); (6) pass 1: one read of the container, computing both tags and D; both tags,
+then the composite signature against the keys in the sealed header; nothing decrypted yet; (7) pass 2: decrypt
+into part files, recomputing both tags and D; the outputs go in place only if both tags check again and D equals
+pass 1's. Then a paired key's slot is destroyed (zeroed, then its state byte set).
 
-**Size:** n - 16 bytes under one ChaCha20 stream keep n at most 256 GiB for every package, drops included.
+**Size:** n - 32 bytes under one ChaCha20 stream (the inner layer's) keep n at most 256 GiB for every package,
+drops included. The outer keystream's 64-bit block counter has no such limit.
 
 ### Signatures and text
 

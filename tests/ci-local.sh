@@ -6,7 +6,7 @@
 #
 #   tests/ci-local.sh                 every job, on the working tree (tracked + new files, as they are now)
 #   tests/ci-local.sh --committed     on HEAD only, as GitHub would check it out
-#   tests/ci-local.sh --only test,analyze      just those jobs (test sanitize analyze fuzz deb package apt apt-check)
+#   tests/ci-local.sh --only test,analyze      just those jobs (test sanitize analyze fuzz xcheck deb package apt apt-check)
 #   tests/ci-local.sh --fuzz-seconds 60        (default 60, as CI)
 #
 # Needs docker. Before starting, containers left from an earlier run are removed; at the end (pass, fail or Ctrl-C)
@@ -21,7 +21,7 @@ cd "$ROOT"
 MIRROR=mirror.gcr.io/library
 TEST_IMAGES=(ubuntu:22.04 ubuntu:26.04 debian:13)
 PKG_IMAGES=(ubuntu:22.04 ubuntu:24.04 ubuntu:26.04 debian:12 debian:13)
-ALL_JOBS="test sanitize analyze fuzz deb package apt apt-check"
+ALL_JOBS="test sanitize analyze fuzz xcheck deb package apt apt-check"
 COMMITTED=0 ONLY="$ALL_JOBS" FUZZ_SECONDS=60
 
 while (($#)); do
@@ -153,9 +153,19 @@ if want fuzz; then
     ' &
     pids+=($!)
 fi
+if want xcheck; then
+    job xcheck "$MIRROR/ubuntu:26.04" '
+        sh .github/apt-mirror.sh && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake git libssl-dev
+        tests/xcheck/liboqs.sh
+        useradd -m tester
+        chown -R tester .
+        su tester -c "make -j$(nproc) WERROR=1 xcheck xcheck-test"
+    ' &
+    pids+=($!)
+fi
 ((${#pids[@]})) && waitall "${pids[@]}"
 
-# --- deb: needs test, sanitize, analyze, fuzz ---------------------------------------------------------------------------------
+# --- deb: needs test, sanitize, analyze, fuzz, xcheck ---------------------------------------------------------------------------------
 if want deb; then
     if ((FAILED)); then
         echo "  SKIP  deb and later (an earlier job failed, as on GitHub)" | tee -a "$RUN/summary"

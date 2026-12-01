@@ -2,6 +2,30 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.15
+
+Remote packages change layout in this version: packages made by 0.1.1-alpha.14 and earlier are refused (with a
+message saying so); identities, bundles, drop bundles and signatures are unchanged. Ask senders to send again.
+
+- **Every Remote package is now in two layers, so one programming mistake can't expose it.** The four key
+  encapsulations were independent mathematically, but all four secrets went through one combiner, one cipher and one
+  integrity check: a single slip there (an input dropped or cut short) would have exposed every package, and
+  packages would still have decrypted, so nothing would have shown it. Now FrodoKEM and ML-KEM key an inner layer
+  (SHAKE256, ChaCha20, the one-time MAC) and Classic McEliece and X25519 an outer one (BLAKE2b throughout, no SHA-3),
+  one inside the other. Reading a package still needs all four broken; a mistake in one layer's code now exposes
+  that layer only. Packages are 16 bytes larger. docs/remote.md, "Two layers".
+- **Each layer runs in its own process.** Its keys never exist in pnp's main process, and it can open no file:
+  it holds only its two pipes (and the random source when encrypting), under a seccomp filter of its own. A memory
+  bug in one layer, or in reading a package's contents, can't reach the other layer's key.
+- **An optional cross-check build:** `make xcheck` (after `tests/xcheck/liboqs.sh`) builds `pnp-xcheck`, which does
+  all of Remote's cryptography a second time with liboqs and OpenSSL and stops if the two ever differ. It is never
+  part of pnp or its package, which stay libc only. CI builds and tests it.
+- **docs/threat-model.md has a new section, "One code base":** what pnp's layers share in code and what limits
+  each, and why a pnp file on a LUKS drive is under two independent implementations.
+- For developers: known-answer tests for both combiners, the outer keystream and keyed BLAKE2b, from hashlib
+  (tests/remote_vectors.py); tests of the layer processes (PNP_TEST_LAYER_PROBE, PNP_TEST_LAYER_CRASH); the cross-check
+  build's own suite (tests/xcheck/run.sh), which makes each comparison fail in turn.
+
 ## 0.1.1-alpha.14
 
 Remote v2 changes its layouts in this version (v2 isn't final yet): identities stay as they were, but bundles, drop

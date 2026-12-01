@@ -17,6 +17,9 @@
 #include "rng.h"
 #include "rsign.h"
 #include "sandbox.h"
+#ifdef PNP_XCHECK
+#include "xcheck.h"
+#endif
 
 #include <dirent.h>
 #include <errno.h>
@@ -87,6 +90,10 @@ void pnp_remote_warning(void)
     for (int i = 0; RM_WARNING_LINES[i]; i++)
         fprintf(stderr, "  %s\n", RM_WARNING_LINES[i]);
     fputc('\n', stderr);
+#ifdef PNP_XCHECK
+    fprintf(stderr, "  Cross-check build: each result is also computed by %s, and pnp-xcheck stops if they "
+            "differ.\n\n", xc_versions());
+#endif
 }
 
 static const char *const COMMANDS[] = {"--remote-identity", "--fingerprint", "--trust", "--remote-keygen", "--to",

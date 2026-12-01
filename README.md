@@ -8,7 +8,7 @@
 [![C11, libc only](https://img.shields.io/badge/C11-libc%20only-A8B9CC?logo=c&logoColor=white)](#building-from-source)
 [![License: MIT](https://img.shields.io/github/license/RegulusArms/pnp)](LICENSE)
 
-**Version 0.1.1-alpha.14**: early alpha. See [Installing](#installing).
+**Version 0.1.1-alpha.15**: early alpha. See [Installing](#installing).
 
 **Two experimental cryptography and communications suites in one tool, one for each of two futures:**
 
@@ -341,6 +341,11 @@ described in [docs/remote-format.md](docs/remote-format.md).
 - **Four key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024, X25519): codes,
   lattices and an elliptic curve, unrelated hard problems, so one breakthrough isn't enough. The largest instances on offer (a 1.4 MB key each),
   since in a P = NP world the instance's size is the only thing left that pushes back.
+- **Two layers, two processes** (since 0.1.1-alpha.15): FrodoKEM and ML-KEM key an inner layer (SHAKE256, ChaCha20),
+  Classic McEliece and X25519 an outer one (BLAKE2b), each in a process of its own, so one coding mistake in a
+  combiner or cipher, or one memory bug, exposes one layer at most. An optional cross-check build (`make xcheck`,
+  never packaged) redoes every Remote computation with liboqs and OpenSSL and stops on any difference
+  ([docs/remote.md](docs/remote.md#two-layers-different-code-not-only-different-mathematics)).
 - **Single-use keys** in bundles made for one correspondent: each opens one package and is then destroyed.
 - **Every package signed** with SLH-DSA (hash-based) and Ed25519, both checked against the identity the bundle was
   made for before anything is decrypted; the signature travels sealed inside the package.
@@ -552,7 +557,7 @@ building from source is the safest way to get pnp:
    (only hardware random sources) and that nothing is sent over the network. Two parts rely on problems being
    hard, and neither touches a Native one-time pad: the optional passphrase lock (`--protect`: src/protect.c,
    kdf.c, blake2b.c, chacha20.c), which only ever adds to the pad's protection, and PNP Remote (src/remote.c,
-   rcli.c, rsign.c, words.c, keccak.c, sha512.c, c25519.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c), a separate
+   rlayer.c, rcli.c, rsign.c, words.c, keccak.c, sha512.c, c25519.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c), a separate
    suite with its own file types. The
    interactive mode (src/tui.c) is the largest file but never touches key bytes: it only reads file headers to
    match files with keys and bundles, then calls the same functions as the command line.

@@ -1,7 +1,8 @@
 /* Unit tests of PNP Remote's primitives: SHA-3/SHAKE, SLH-DSA, FrodoKEM, ML-KEM and Classic McEliece; and Remote
  * v2's SHA-512, X25519, Ed25519, fingerprints (and their words) and composite signatures. Expected values come from implementations independent of pnp's
  * C code (tests/pq_vectors.py writes tests/pq_vectors.h: hashlib, OpenSSL 3.5; tests/oqs_vectors.c writes
- * tests/oqs_vectors.h: liboqs; tests/c25519_vectors.py writes tests/c25519_vectors.h: hashlib, cryptography) and
+ * tests/oqs_vectors.h: liboqs; tests/c25519_vectors.py writes tests/c25519_vectors.h: hashlib, cryptography;
+ * tests/remote_vectors.py writes tests/remote_vectors.h: hashlib, for the two layers' combiners and outer keystream) and
  * from FIPS 202's, RFC 7748's and RFC 8032's published examples. Prints PASS/FAIL lines; exits with the number of
  * failures. */
 #define _GNU_SOURCE
@@ -11,6 +12,8 @@
 #include "mceliece.h"
 #include "mlkem.h"
 #include "remote.h"
+#include "rlayer.h"
+#include "blake2b.h"
 #include "sha512.h"
 #include "slhdsa.h"
 #include "words.h"
@@ -22,6 +25,7 @@
 #include "c25519_vectors.h"
 #include "oqs_vectors.h"
 #include "pq_vectors.h"
+#include "remote_vectors.h"
 
 static int fails;
 
@@ -585,6 +589,91 @@ static void test_composite(void)
     explicit_bzero(sk, sizeof sk);
 }
 
+static void pat(uint8_t *b, size_t n, unsigned a, unsigned c)
+{
+    for (size_t i = 0; i < n; i++)
+        b[i] = (uint8_t)(i * a + c);
+}
+
+/* Remote's two layers (rlayer.c): both combiners, the outer keystream and keyed BLAKE2b, against hashlib working from
+ * their descriptions (tests/remote_vectors.py). A combiner that dropped or mis-sized an input would still decrypt its
+ * own packages; these catch it. */
+static void test_layers(void)
+{
+    static uint8_t hdr[RM2_PKG_HDR];
+    uint8_t pkh[96], ss[5][32], k[RL_IKEYS];
+    msg(hdr, sizeof hdr);
+    pat(pkh, sizeof pkh, 11, 5);
+    static const unsigned ab[2][5][2] = {{{1, 0}, {1, 32}, {3, 1}, {5, 9}, {13, 2}},
+                                         {{17, 4}, {19, 6}, {23, 8}, {29, 10}, {31, 12}}};
+    int ok_i = 1, ok_o = 1;
+    for (int c = 0; c < 2; c++) {
+        for (int j = 0; j < 5; j++)
+            pat(ss[j], 32, ab[c][j][0], ab[c][j][1]);
+        ok_i &= rl_combine_inner(k, ss[0], ss[1], hdr, pkh) == 0 && same_hex(k, RL_IKEYS, layer_vectors[c].inner);
+        rl_combine_outer(k, ss[2], ss[3], hdr, pkh, ss[4]);
+        ok_o &= same_hex(k, RL_OKEYS, layer_vectors[c].outer);
+    }
+    check(ok_i, "inner combiner: SHAKE256(\"PNP Remote v2 inner\" || FrodoKEM || ML-KEM || header || their pkh), the MAC "
+                "keys' top bits cleared, as hashlib computes it");
+    check(ok_o, "outer combiner: keyed BLAKE2b keys from BLAKE2b-512(\"PNP Remote v2 outer\" || McEliece || X25519 || "
+                "header || pkh || X25519 key), as hashlib computes it");
+    /* the combiners use every input: one bit of any changes the keys */
+    uint8_t k0[RL_IKEYS], k1[RL_IKEYS];
+    int ok = 1;
+    for (int j = 0; j < 5; j++)
+        pat(ss[j], 32, ab[0][j][0], ab[0][j][1]);
+    rl_combine_inner(k0, ss[0], ss[1], hdr, pkh);
+    for (int which = 0; which < 4; which++) {
+        uint8_t *b = which == 0 ? ss[0] + 31 : which == 1 ? ss[1] : which == 2 ? hdr + RM2_PKG_HDR - 1 : pkh + 95;
+        *b ^= 1;
+        rl_combine_inner(k1, ss[0], ss[1], hdr, pkh);
+        ok &= memcmp(k0, k1, RL_IKEYS) != 0;
+        *b ^= 1;
+    }
+    rl_combine_outer(k0, ss[2], ss[3], hdr, pkh, ss[4]);
+    for (int which = 0; which < 5; which++) {
+        uint8_t *b = which < 2 ? ss[2 + which] + 31 : which == 2 ? hdr : which == 3 ? pkh + 31 : ss[4] + 31;
+        *b ^= 1;
+        rl_combine_outer(k1, ss[2], ss[3], hdr, pkh, ss[4]);
+        ok &= memcmp(k0, k1, RL_OKEYS) != 0;
+        *b ^= 1;
+    }
+    check(ok, "each combiner's key changes with one bit of any of its inputs (both secrets, header, pkh, X25519 key)");
+
+    uint8_t key[64], out[64];
+    pat(key, 32, 37, 1);
+    ok = 1;
+    for (size_t i = 0; i < sizeof oblock_vectors / sizeof oblock_vectors[0]; i++) {
+        rl_outer_block(out, key, (uint8_t)oblock_vectors[i].nonce, oblock_vectors[i].ctr);
+        ok &= same_hex(out, 64, oblock_vectors[i].hex);
+    }
+    check(ok, "outer keystream blocks: keyed BLAKE2b-512(key, nonce || LE64(counter)), counters past 2^32 too");
+    ok = 1;
+    static uint8_t m[1000];
+    msg(m, sizeof m);
+    for (size_t i = 0; i < sizeof keyed_vectors / sizeof keyed_vectors[0]; i++) {
+        const struct keyedv *v = &keyed_vectors[i];
+        struct pnp_blake2b s, t;
+        pat(key, v->keylen, 41, 7);
+        pnp_blake2b_init_key(&s, v->outlen, key, v->keylen);
+        t = s;
+        pnp_blake2b_update(&s, m, v->len);
+        pnp_blake2b_final(&s, out);
+        ok &= same_hex(out, v->outlen, v->hex);
+        if (v->len) { /* the key block compressed first, as the outer keystream does */
+            pnp_blake2b_key_block(&t);
+            for (size_t at = 0; at < v->len; at += 100)
+                pnp_blake2b_update(&t, m + at, v->len - at < 100 ? v->len - at : 100);
+            pnp_blake2b_final(&t, out);
+            ok &= same_hex(out, v->outlen, v->hex);
+        } else {
+            explicit_bzero(&t, sizeof t);
+        }
+    }
+    check(ok, "keyed BLAKE2b (RFC 7693), with and without the key block compressed first, as hashlib computes it");
+}
+
 int main(void)
 {
     test_sha512();
@@ -592,6 +681,7 @@ int main(void)
     test_ed25519();
     test_words();
     test_composite();
+    test_layers();
     test_mceliece();
     test_mlkem();
     test_frodo();

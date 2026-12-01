@@ -58,6 +58,9 @@ static const char RM_MAGIC_ENV[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'E', '0', '0
 struct rm_dg { /* the two digests of one message, computed in one pass */
     struct pnp_keccak k;
     struct pnp_sha512 s;
+#ifdef PNP_XCHECK
+    void *xc; /* OpenSSL's, computed alongside (xcheck.c) */
+#endif
 };
 void rm_dg_init(struct rm_dg *g);
 void rm_dg_update(struct rm_dg *g, const void *in, size_t n);
@@ -84,7 +87,7 @@ void rm_dg(uint8_t d[RM_DG], const void *in, size_t n);
 #define RM_DROP_DAYS_MAX 366
 #define RM_GRACE_MAX 365
 
-/* a package's container: n bytes, from 1 MiB up to ChaCha20's 32-bit block counter (256 GiB) */
+/* a package's container: n bytes, from 1 MiB up to ChaCha20's 32-bit block counter (256 GiB; the inner layer's) */
 #define RM_PKG_MIN_N ((uint64_t)1 << 20)
 #define RM_PKG_MAX_N ((uint64_t)1 << 38)
 
@@ -92,20 +95,24 @@ void rm_dg(uint8_t d[RM_DG], const void *in, size_t n);
  * signature */
 #define RM_BUNDLE_HDR2 288
 
-/* A package (PNPRE002), paired or drop alike: the clear header (magic, bundle ID, key number, the four KEMs'
- * ciphertexts (X25519's: the ephemeral public key), n), then the sealed signature header (ChaCha20 nonce 1), then the
- * sealed header's own tag (16), then the container (n - 16 bytes, ChaCha20 nonce 0), then the tag. The sealed header
+/* A package (PNPRE002), paired or drop alike, in two layers (rlayer.c; docs/remote-format.md "Packages"): the clear
+ * header (magic, bundle ID, key number, the four KEMs' ciphertexts (X25519's: the ephemeral public key), n), then the
+ * sealed signature header (inner layer, then outer, each its stream's nonce 1), then its two tags (inner, outer),
+ * then the container (n - 32 bytes: inner layer, then outer), then its two tags (inner, outer). The sealed header
  * holds the kind (1 one file, 2 several), the sender's public keys and label, and the sender's composite signature
  * (context "PNP Remote package v2") of the digests D (rm_dg) of clear header || sealed header bytes 0-161 || the
- * encrypted container. The sealed header's tag is the MAC of the encrypted sealed header under a key of its own,
- * checked before anything in it is read; the tag is the MAC of clear header || encrypted container || encrypted
- * sealed header. The contents (after the container's 8-byte length): R (8), a reply bundle of R bytes, then the
- * file, or the list of files and the files. */
+ * container as it is in the file. Each layer's sealed-header tag covers its own encryption of the sealed header
+ * and is checked before anything in it is read; each layer's container tag covers clear header || its encryption
+ * of the container || its encryption of the sealed header. The contents (after the container's 8-byte length): R
+ * (8), a reply bundle of R bytes, then the file, or the list of files and the files. */
 #define RM2_PKG_HDR (RM_MAGIC_LEN + RM_ID_LEN + 4 + PNP_MCE_CT + PNP_FRODO_CT + PNP_MLKEM_CT + PNP_X25519_LEN + 8)
 #define RM2_SENDER (1 + PNP_SLH_PK + PNP_ED_PK + 1 + RM_LABEL_MAX) /* kind and sender: what D covers */
 #define RM2_SEALED (RM2_SENDER + RM_CSIG)
-#define RM2_STAG 16
+#define RM2_STAG 32  /* the sealed header's two tags */
+#define RM2_CTAGS 32 /* the container's two tags, at its end */
+#define RM2_ROOM (8 + RM2_CTAGS) /* a container of n bytes holds n - 40 bytes of contents */
 #define RM2_BODY (RM2_PKG_HDR + RM2_SEALED + RM2_STAG) /* where the container starts */
+#define RM2_BODY_ONE_LAYER (RM2_BODY - 16) /* 0.1.1-alpha.14 and earlier: one sealed-header tag (refused, named) */
 #define RM2_KIND_FILE 1
 #define RM2_KIND_FILES 2
 #define RM2_REPLY_MAX (RM_BUNDLE_HDR2 + (uint64_t)RM_MAX_KEYS * RM_SET_PUB2 + RM_CSIG)

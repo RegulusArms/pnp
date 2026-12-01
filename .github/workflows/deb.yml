@@ -126,8 +126,29 @@ jobs:
           name: fuzz-crashes
           path: build/fuzz/crash-*
 
+  xcheck:
+    # the cross-check build (make xcheck; src/xcheck.c, never packaged): PNP Remote done a second time by liboqs and
+    # OpenSSL, refusing to go on on any difference. liboqs 0.16.0 is built from source with only Remote's three KEMs;
+    # tests/xcheck/run.sh also makes each comparison fail in turn.
+    runs-on: ubuntu-24.04
+    container: mirror.gcr.io/library/ubuntu:26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build tools, cmake, git and OpenSSL's headers
+        run: sh .github/apt-mirror.sh && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake git libssl-dev
+
+      - name: Build liboqs
+        run: tests/xcheck/liboqs.sh
+
+      - name: Build and test the cross-check build
+        run: |
+          useradd -m tester
+          chown -R tester .
+          su tester -c "make -j$(nproc) WERROR=1 xcheck xcheck-test"
+
   deb:
-    needs: [test, sanitize, analyze, fuzz]
+    needs: [test, sanitize, analyze, fuzz, xcheck]
     runs-on: ubuntu-24.04
     container: mirror.gcr.io/library/ubuntu:22.04   # = BUILD_IMAGE (env can't be used here)
     outputs:

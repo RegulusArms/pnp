@@ -139,12 +139,14 @@ with `--pad`.
 
 PNP Remote is outside the information-theoretic promise altogether. Its packages can be kept by anyone who sees
 them and decrypted whenever all their key encapsulations (Classic McEliece, FrodoKEM, ML-KEM, and in v2 X25519) or
-the combiner fall: harvest now, decrypt later. A quantum computer removes X25519 and Ed25519 from v2, leaving it as
+both layers' combiners fall: harvest now, decrypt later. A quantum computer removes X25519 and Ed25519 from v2, leaving it as
 strong as v1. On top of that it assumes:
 
 - **Fingerprints compared out of band:** trusting a `.pub` file without comparing its fingerprint lets whoever
   swapped it read and forge everything. pnp never trusts on its own.
-- **SHAKE256 behaves like a good hash, as the key combiner:** the package key rests on it. Signatures and
+- **Each layer's combiner behaves like a good hash:** SHAKE256 for the inner layer, keyed BLAKE2b for the outer
+  (since 0.1.1-alpha.15; before, SHAKE256 alone made the one package key). A package falls if both layers' keys
+  fall, each through its KEMs or its combiner. Signatures and
   fingerprints rest on SHAKE256/SHA3-512 *or* SHA-512: Ed25519 signs a SHA3-512 and a SHA-512 digest side by side,
   and every fingerprint is a SHAKE256 half and a SHA-512 half (since 0.1.1-alpha.14). A forged signature needs
   both halves forged: a weakness in SHAKE256 alone reaches the SLH-DSA half, not the Ed25519 half (that also needs
@@ -170,6 +172,36 @@ strong as v1. On top of that it assumes:
   packages look alike). How the package travels, and what the files themselves give away, are
   outside pnp. A retired drop bundle stays validly signed: senders learn of the retirement only from the owner.
 
+### 9. One code base: layers independent in mathematics, and how far in code
+
+pnp's layers of protection are independent **mathematically**: Remote's four KEMs rest on unrelated problems, and
+the one-time pad rests on no problem at all. In **code** they are much less independent, because one author wrote it
+all and much of it is shared. A programming mistake doesn't respect mathematical boundaries: one wrong length in
+shared code can defeat every layer that runs through it, and still decrypt correctly, so nothing shows it.
+
+What is shared, and what has been done about each:
+
+| Shared code | What a mistake there could do | What limits it |
+| --- | --- | --- |
+| Keccak (src/keccak.c): SHA-3/SHAKE inside FrodoKEM, ML-KEM, Classic McEliece and SLH-DSA, and the inner combiner | Weaken three KEMs, the inner layer and one signature half at once | FIPS 202 vectors and byte-for-byte agreement with OpenSSL and liboqs (tests/test_pq.c); the outer layer avoids SHA-3 (BLAKE2b), so X25519's secret still reaches its key; Ed25519 signs a SHA-512 digest beside it |
+| The combiners | Drop or mis-size an input, quietly turning "all four must break" into "one must" | Since 0.1.1-alpha.15: two combiners in two layers on different hashes; known answers from hashlib (tests/remote_vectors.py) and a check that one bit of any input changes the keys. Before, a combiner taking 32 of its 128 secret bytes passed every Remote test |
+| The ciphers and tags | A key, nonce or offset mistake exposes the file whatever the KEMs do | Two layers: ChaCha20 + one-time MAC inside, BLAKE2b keystream + keyed BLAKE2b outside, so one mistake exposes one layer |
+| Process memory | A memory bug (the 0.1.1-alpha.12 base64 overflow is the kind) reads any key in the process | Each layer's keys live only in its own process, which can open no file and holds only its pipes (src/rlayer.c, seccomp); the main process still holds the slot's private keys briefly, and the identity key when signing |
+| The random sources (src/rng.c) | Predictable output makes every encapsulation predictable at once | Hardware sources health-tested and XORed with `getrandom()`: a mistake in the hardware mixing leaves the kernel's CSPRNG, enough for Remote's computational claim; a mistake in the whole path defeats everything |
+| Timing, the compiler, build flags | Leaks or miscompilation across every layer | Constant-time checks on the MAC and curve code (run.sh), hardening flags, reproducible builds; not covered by tests in general |
+| The author | The same misunderstanding of a standard in two places | Test vectors from independent implementations; the cross-check build (`make xcheck`: liboqs and OpenSSL redo every Remote computation at run time and pnp-xcheck stops on any difference); an independent audit (TODO.md) |
+
+Test vectors only test the inputs they contain. The cross-check build tests the inputs actually used, but catches
+wrong answers, not timing leaks or a missing check on malformed input.
+
+**Two independent implementations for data at rest.** A pnp file (a one-time-pad ciphertext, a key, or a Remote
+package) kept on a LUKS-encrypted drive ([code-cylinder.md](code-cylinder.md)) sits under two encryptions written by
+different people: pnp's own code, and the Linux kernel's dm-crypt. That is the shape of the NSA's Commercial
+Solutions for Classified data-at-rest designs (an inner file-encryption layer under an outer full-disk-encryption
+layer from independent implementations), and the reason is the same: a flaw in one implementation shouldn't expose
+both. It is **CSfC-shaped, not CSfC-approved**: neither layer is evaluated or listed for CSfC, LUKS is
+computational only, and for a one-time pad the inner layer is the one that needs no assumption at all.
+
 ## Where each defence lives
 
 | Defence | Code | Checked by |
@@ -191,6 +223,8 @@ strong as v1. On top of that it assumes:
 | Kill notices, leaving | src/kill.c | tests/group.sh, tests/fuzz/fuzz_kill.c |
 | Group file parsing | src/group.c | tests/fuzz/fuzz_group.c |
 | PNP Remote primitives (computational) | src/keccak.c, sha512.c, c25519.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c | tests/test_pq.c (OpenSSL, liboqs, hashlib, `cryptography` and RFC vectors), tests/run.sh (c25519.c's swaps and scalar reduction jump-free) |
+| PNP Remote's two layers and their processes | src/rlayer.c, sandbox.c (PNP_SB_LAYER), blake2b.c (keyed) | tests/test_pq.c (hashlib vectors: both combiners, outer keystream, keyed BLAKE2b), tests/remote2.sh (PNP_TEST_LAYER_PROBE, PNP_TEST_LAYER_CRASH, both layers' tags) |
+| The cross-check build (optional, never packaged) | src/xcheck.c | tests/xcheck/run.sh (PNP_TEST_XCHECK_BREAK: each comparison made to fail) |
 | PNP Remote files, trust, single use | src/remote.c, rcli.c, rsign.c, words.c | tests/remote.sh, tests/remote2.sh, tests/fuzz/fuzz_remote.c |
 | v2: the sealed sender, composite signatures, `--expect`, drop notices; v1 files refused | src/remote.c (rm_env_*, rm_csign, rm_retired), rcli.c | tests/remote2.sh (PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |
 | Drop bundles: key windows, expiry, retirement, the sender inside | src/remote.c, rcli.c (pnp_remote_sweep) | tests/remote.sh, tests/remote2.sh (PNP_TEST_NOW, PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |

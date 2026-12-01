@@ -1,5 +1,10 @@
 # PNP Remote: Layered Defence Against Computational Security Degradation
 
+> **Since 0.1.1-alpha.15** the key encapsulations no longer meet in one combiner: they are split between two layers,
+> each with its own combiner, cipher and tags, each run in its own process, so that the layers are independent in
+> code as well as in mathematics. This document keeps the single-combiner design it was written for; the current
+> layout is in [remote.md](remote.md) ("Two layers") and [remote-format.md](remote-format.md) ("Packages").
+
 ## Abstract
 
 PNP Remote lets two people exchange files confidentially without ever meeting, and it is built to lose security
