@@ -66,6 +66,7 @@ static void fe_mul(fe o, const fe a, const fe b)
     for (int i = 0; i < 15; i++)
         t[i] += 38 * t[i + 16];
     memcpy(o, t, sizeof(fe));
+    explicit_bzero(t, sizeof t); /* products of secrets, in signing and in the ladder */
     fe_carry(o);
     fe_carry(o);
 }
@@ -170,6 +171,7 @@ static void fe_pow2523(fe o, const fe i)
             fe_mul(c, c, i);
     }
     fe_copy(o, c);
+    explicit_bzero(c, sizeof c);
 }
 
 /* ---- X25519 (RFC 7748 section 5) */
@@ -271,6 +273,9 @@ static void pt_add(pt p, pt q)
     fe_mul(p[1], h, g);
     fe_mul(p[2], g, f);
     fe_mul(p[3], e, h);
+    explicit_bzero(a, sizeof a), explicit_bzero(b, sizeof b), explicit_bzero(c, sizeof c);
+    explicit_bzero(d, sizeof d), explicit_bzero(t, sizeof t), explicit_bzero(e, sizeof e);
+    explicit_bzero(f, sizeof f), explicit_bzero(g, sizeof g), explicit_bzero(h, sizeof h);
 }
 
 static void pt_cswap(pt p, pt q, int64_t b)
@@ -312,6 +317,7 @@ static void pt_pack(uint8_t r[32], pt p)
     fe_mul(ty, p[1], zi);
     fe_pack(r, ty);
     r[31] ^= (uint8_t)(fe_parity(tx) << 7);
+    explicit_bzero(tx, sizeof tx), explicit_bzero(ty, sizeof ty), explicit_bzero(zi, sizeof zi);
 }
 
 /* RFC 8032 5.1.3, strictly: y must be below p (its encoding canonical), x must exist, and x = 0 with the sign bit
@@ -490,7 +496,19 @@ static void expand(uint8_t h[64], const uint8_t seed[32])
     h[31] |= 64;
 }
 
-void pnp_ed25519_pub(uint8_t pk[32], const uint8_t seed[32])
+/* What the wipes above can't reach: values the compiler keeps in registers and spills to the stack (SHA-512's working
+ * variables, a carry, a loop's sum). Signing and making a public key each run in a function of their own (noinline),
+ * which with the helpers it calls goes down about 4 KiB; their public entry points then call this, which zeroes 16 KiB
+ * from just below them, so nothing left there outlives the call (tests/test_pq.c compares the stack after
+ * signatures with two keys). */
+static __attribute__((noinline)) void scrub_stack(void)
+{
+    uint8_t z[16384];
+    explicit_bzero(z, sizeof z);
+    __asm__ __volatile__("" : : "r"(z) : "memory"); /* z is used: the wipe is kept */
+}
+
+static __attribute__((noinline)) void ed_pub(uint8_t pk[32], const uint8_t seed[32])
 {
     uint8_t h[64];
     pt a;
@@ -502,7 +520,13 @@ void pnp_ed25519_pub(uint8_t pk[32], const uint8_t seed[32])
     explicit_bzero(a, sizeof a);
 }
 
-void pnp_ed25519_sign(uint8_t sig[64], const uint8_t *m, size_t n, const uint8_t seed[32])
+void pnp_ed25519_pub(uint8_t pk[32], const uint8_t seed[32])
+{
+    ed_pub(pk, seed);
+    scrub_stack();
+}
+
+static __attribute__((noinline)) void ed_sign(uint8_t sig[64], const uint8_t *m, size_t n, const uint8_t seed[32])
 {
     uint8_t h[64], pk[32], rh[64], r[32], kh[64], k[32];
     struct pnp_sha512 s;
@@ -525,8 +549,16 @@ void pnp_ed25519_sign(uint8_t sig[64], const uint8_t *m, size_t n, const uint8_t
     pnp_sha512_final(&s, kh);
     sc_reduce(k, kh, 64);
     sc_muladd(sig + 32, k, h, r); /* S = k a + r mod L */
+    /* everything here came from the key (the public key, R and k too: they'd tell one signer's leftovers apart) */
     explicit_bzero(h, sizeof h), explicit_bzero(rh, sizeof rh), explicit_bzero(r, sizeof r);
-    explicit_bzero(rp, sizeof rp);
+    explicit_bzero(rp, sizeof rp), explicit_bzero(pk, sizeof pk), explicit_bzero(kh, sizeof kh);
+    explicit_bzero(k, sizeof k), explicit_bzero(&s, sizeof s);
+}
+
+void pnp_ed25519_sign(uint8_t sig[64], const uint8_t *m, size_t n, const uint8_t seed[32])
+{
+    ed_sign(sig, m, n, seed);
+    scrub_stack();
 }
 
 int pnp_ed25519_verify(const uint8_t sig[64], const uint8_t *m, size_t n, const uint8_t pk[32])

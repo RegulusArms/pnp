@@ -18,9 +18,11 @@
 #include <fcntl.h>
 #include <libgen.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -306,4 +308,31 @@ int pnp_find_leftovers(const char *dir, void (*found)(const char *dir, const cha
     }
     closedir(d);
     return count;
+}
+
+/* ---- memory for secrets (fileio.h) */
+
+void *pnp_secret_alloc(size_t n)
+{
+    uint8_t *p = mmap(NULL, n ? n : 1, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED)
+        return NULL;
+    madvise(p, n, MADV_DONTDUMP);
+#ifdef MADV_WIPEONFORK
+#ifdef PNP_TEST
+    if (!getenv("PNP_TEST_OLD_ORDER")) /* test hook: as 0.1.1-alpha.15 was, for the memory checks to fail */
+#endif
+        madvise(p, n, MADV_WIPEONFORK);
+#endif
+    mlock(p, n); /* best effort, as the secure region's (main.c): --strict covers what must be locked */
+    return p;
+}
+
+void pnp_secret_free(void *p, size_t n)
+{
+    if (!p)
+        return;
+    explicit_bzero(p, n);
+    munlock(p, n);
+    munmap(p, n ? n : 1);
 }

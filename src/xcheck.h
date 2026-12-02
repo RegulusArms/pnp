@@ -50,6 +50,7 @@ struct xc_layer {
     int have_sealed;
 };
 void xc_layer_init(struct xc_layer *x);
+void xc_layer_wipe(struct xc_layer *x); /* frees and wipes: the next package starts clean */
 int xc_encaps(struct xc_layer *x, int role, const uint8_t *pks, const struct xc_rec *rec, const uint8_t *cts,
               const uint8_t *ss, char *err, size_t errlen);
 int xc_decaps(struct xc_layer *x, int role, const uint8_t *sks, const uint8_t *hdr, const uint8_t *pkh,

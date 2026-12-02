@@ -8,6 +8,9 @@
 
 /* 1 if the command line holds a PNP Remote command */
 int pnp_is_remote_command(int argc, char **argv);
+/* 1 if that command makes a package (--to), so the layer processes must be started first (main.c), else 0. Looks
+ * at argv only. */
+int pnp_remote_needs_layers(int argc, char **argv);
 /* runs it; the exit status */
 int pnp_remote_cli(int argc, char **argv);
 /* 1 if path starts with a remote package's magic */

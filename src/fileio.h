@@ -50,4 +50,11 @@ int pnp_find_leftovers(const char *dir, void (*found)(const char *dir, const cha
                                                       void *ctx),
                        void *ctx);
 
+/* Memory for a secret that must never reach a child process: a mapping of its own, locked where the limit allows,
+ * left out of core dumps, and zeroed in any process forked after it exists (MADV_WIPEONFORK). PNP Remote's layer
+ * processes are forked before anything secret exists (rlayer.c), so this is a second line: a fork added later by
+ * mistake would still find these empty. NULL when out of memory. pnp_secret_free wipes, then unmaps (NULL: nothing). */
+void *pnp_secret_alloc(size_t n);
+void pnp_secret_free(void *p, size_t n);
+
 #endif

@@ -71,10 +71,11 @@ check 'PNP_TEST_NOW=$(date -u -d "+7 days" +%Y-%m-%d) as c --to "$DBN" -o wk2.pn
 check '! PNP_TEST_NOW=$(date -u -d "+14 days" +%Y-%m-%d) as c -q --to "$DBN" -o late.pnp tip 2>"$T/err" &&
        grep -q "last key ended on $(date -u -d "+13 days" +%Y-%m-%d)" "$T/err" && [[ ! -e "$RD/c/late.pnp" ]]' \
     "after the last key's days, the drop bundle is refused"
-check 'as b -q --remote-drop 1 --identity Bob.pnp-id --start $(date -u -d "+30 days" +%Y-%m-%d) -o "$RD/b" 2>/dev/null &&
+check 'as b --remote-drop 1 --identity Bob.pnp-id --start $(date -u -d "+30 days" +%Y-%m-%d) -o "$RD/b" 2>"$T/made" &&
+       grep -q "making 1 drop key (" "$T/made" && grep -q "1 key of 7 days each" "$T/made" && ! grep -q "1 keys" "$T/made" &&
        DF=$(ls -t "$RD/b"/Bob-drop-*.pnp-drop | head -1) && cp "$DF" "$RD/c/" &&
        ! as c -q --to "$(basename "$DF")" -o early.pnp tip 2>"$T/err" && grep -q "can.t be used yet" "$T/err"' \
-    "--start: a drop bundle can't be used before its first key's day"
+    "--start: a drop bundle can't be used before its first key's day (and one key is called 1 key, not 1 keys)"
 check '! as b -q --remote-drop 2 --identity Bob.pnp-id --start $(date -u -d "-40 days" +%Y-%m-%d) 2>"$T/err" &&
        grep -q "every key.s time would already be over" "$T/err"' \
     "--start so far back that every key's time is over is refused (before any key is made)"

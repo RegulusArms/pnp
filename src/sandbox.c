@@ -14,7 +14,9 @@
  *       a group (systemd-userdb, sssd), and must just get "no" there. Everything else passes: the interactive
  *       mode and the passphrase hashes' threads need much of it.
  *       PNP_SB_LAYER, in each layer process of a Remote package (rlayer.c): reading and writing the pipes and
- *       files it was given, memory, and nothing else, not even opening a file.
+ *       files it was given, memory, and nothing else, not even opening a file. A layer's parent forks a worker
+ *       per package, so it may also fork (clone with fork's flags: never a thread, never a namespace) and wait;
+ *       PNP_SB_WORKER, stacked on it in each worker, takes those away again.
  *       PNP_SB_WORK, once a command-line encrypt, decrypt or --verify has its files open: only the calls the
  *       rest of the work makes are allowed (reading, writing, renaming and removing in the output folders,
  *       getrandom, memory, signals). Opening a file is allowed read-only (the folder fsync needs it; Landlock
@@ -43,6 +45,7 @@
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
+#include <sched.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -75,7 +78,12 @@ static const int net_calls[] = {
  * surface pnp has no use for) */
 static const int kill_calls[] = {
     __NR_execve, __NR_execveat,
-    __NR_ptrace, __NR_process_vm_readv, __NR_process_vm_writev, __NR_io_uring_setup, __NR_io_uring_enter,
+    __NR_ptrace,
+#ifndef PNP_TEST /* test builds: each layer process reads its own memory with it (rlayer.c probe; pinned to its own
+                  * pid in the worker). pnp's processes are non-dumpable, so no other one can be read this way. */
+    __NR_process_vm_readv,
+#endif
+    __NR_process_vm_writev, __NR_io_uring_setup, __NR_io_uring_enter,
     __NR_io_uring_register, __NR_bpf, __NR_perf_event_open, __NR_init_module, __NR_finit_module,
     __NR_kexec_load, __NR_mount, __NR_umount2, __NR_pivot_root, __NR_chroot, __NR_unshare, __NR_setns,
     __NR_keyctl, __NR_add_key, __NR_request_key, __NR_userfaultfd, __NR_open_by_handle_at, __NR_name_to_handle_at,
@@ -113,10 +121,17 @@ static const int layer_calls[] = {
     __NR_mprotect, __NR_madvise, __NR_mlock, __NR_munlock, __NR_futex, __NR_clock_gettime, __NR_nanosleep,
     __NR_clock_nanosleep, __NR_sched_yield, __NR_rt_sigprocmask, __NR_rt_sigreturn, __NR_restart_syscall,
     __NR_getpid, __NR_gettid, __NR_tgkill, __NR_exit, __NR_exit_group,
+    __NR_wait4, /* the parent waits for each package's worker (PNP_SB_WORKER takes it away there) */
 #ifdef PNP_TEST
     __NR_fcntl, /* the probe (PNP_TEST_LAYER_PROBE) lists the files still open */
+    __NR_pread64, __NR_process_vm_readv, /* the memory checks (PNP_TEST_LAYER_SCAN) */
 #endif
 };
+
+/* clone's flags a layer's parent may not use: only a fork (a copy with its own memory, files and signals) passes */
+#define NOT_FORK                                                                                                      \
+    (CLONE_VM | CLONE_THREAD | CLONE_SIGHAND | CLONE_FS | CLONE_FILES | CLONE_PARENT | CLONE_PTRACE | CLONE_VFORK |  \
+     CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET)
 
 #define ARG_LO(i) (offsetof(struct seccomp_data, args) + 8 * (i)) /* the low 32 bits (little-endian) */
 #define STMT(c, k) ((struct sock_filter)BPF_STMT((c), (k)))
@@ -126,6 +141,12 @@ static const int layer_calls[] = {
 #define IF_EQ(k, t, f) JUMP(BPF_JMP | BPF_JEQ | BPF_K, (k), (t), (f))
 #define PNP_TCGETS2 0x802c542aU /* _IOR('T', 0x2A, struct termios2), from <asm/ioctls.h> */
 #define DENY (SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA))
+/* clone3's flags are in memory, where a filter can't see them, so it can't be allowed safely; ENOSYS ("not here")
+ * makes glibc use clone instead, wherever it would have tried clone3 */
+#define NOSYS (SECCOMP_RET_ERRNO | (ENOSYS & SECCOMP_RET_DATA))
+#ifndef __NR_clone3
+#define __NR_clone3 435
+#endif
 
 static int load_filter(int mode)
 {
@@ -139,6 +160,31 @@ static int load_filter(int mode)
     f[n++] = JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1); /* x32 calls */
     f[n++] = RET(SECCOMP_RET_KILL_PROCESS);
 #endif
+    if (mode == PNP_SB_WORKER) { /* stacked on PNP_SB_LAYER: no more processes, no more filters or names */
+        f[n++] = IF_EQ(__NR_clone3, 0, 1);
+        f[n++] = RET(NOSYS);
+        static const int no[] = {
+            __NR_clone, __NR_wait4, __NR_prctl,
+#ifdef __NR_fork
+            __NR_fork, __NR_vfork,
+#endif
+        };
+        for (size_t i = 0; i < sizeof no / sizeof *no; i++) {
+            f[n++] = IF_EQ((unsigned)no[i], 0, 1);
+            f[n++] = RET(DENY);
+        }
+#ifdef PNP_TEST
+        /* the memory checks: this process's own memory only (the pid is a number, which a filter can check) */
+        f[n++] = IF_EQ(__NR_process_vm_readv, 0, 4);
+        f[n++] = LOAD(ARG_LO(0));
+        f[n++] = IF_EQ((unsigned)getpid(), 0, 1);
+        f[n++] = RET(SECCOMP_RET_ALLOW);
+        f[n++] = RET(SECCOMP_RET_KILL_PROCESS);
+#endif
+        f[n++] = RET(SECCOMP_RET_ALLOW);
+        struct sock_fprog prog = {(unsigned short)n, f};
+        return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0);
+    }
     for (size_t i = 0; i < sizeof net_calls / sizeof *net_calls; i++) {
         f[n++] = IF_EQ((unsigned)net_calls[i], 0, 1);
         f[n++] = RET(DENY);
@@ -150,6 +196,23 @@ static int load_filter(int mode)
     if (mode == PNP_SB_EARLY) {
         f[n++] = RET(SECCOMP_RET_ALLOW);
     } else if (mode == PNP_SB_LAYER) {
+        /* clone: a fork only (the parent's worker per package) */
+        f[n++] = IF_EQ(__NR_clone, 0, 5);
+        f[n++] = LOAD(ARG_LO(0));
+        f[n++] = STMT(BPF_ALU | BPF_AND | BPF_K, NOT_FORK);
+        f[n++] = IF_EQ(0, 0, 1);
+        f[n++] = RET(SECCOMP_RET_ALLOW);
+        f[n++] = RET(DENY);
+        f[n++] = IF_EQ(__NR_clone3, 0, 1);
+        f[n++] = RET(NOSYS);
+        /* prctl: the worker's own setup only (dying with its parent, its name, its filter) */
+        f[n++] = IF_EQ(__NR_prctl, 0, 6);
+        f[n++] = LOAD(ARG_LO(0));
+        f[n++] = IF_EQ(PR_SET_PDEATHSIG, 3, 0);
+        f[n++] = IF_EQ(PR_SET_NAME, 2, 0);
+        f[n++] = IF_EQ(PR_SET_SECCOMP, 1, 0);
+        f[n++] = RET(DENY);
+        f[n++] = RET(SECCOMP_RET_ALLOW);
         for (size_t i = 0; i < sizeof layer_calls / sizeof *layer_calls; i++) {
             f[n++] = IF_EQ((unsigned)layer_calls[i], 0, 1);
             f[n++] = RET(SECCOMP_RET_ALLOW);
@@ -305,6 +368,15 @@ int pnp_sandbox_layer(void)
         return -1;
 #if defined(PNP_AUDIT_ARCH) && !defined(PNP_SANITIZED)
     return load_filter(PNP_SB_LAYER);
+#else
+    return -1;
+#endif
+}
+
+int pnp_sandbox_worker(void)
+{
+#if defined(PNP_AUDIT_ARCH) && !defined(PNP_SANITIZED)
+    return load_filter(PNP_SB_WORKER);
 #else
     return -1;
 #endif

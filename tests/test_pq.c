@@ -482,6 +482,42 @@ static void test_ed25519(void)
     check(ok, "Ed25519 refuses a public key of small order, or written non-canonically (strict verification)");
 }
 
+/* What Ed25519 signing leaves on the stack: a stretch of it below this frame, copied after each of three signatures of
+ * one message (key 1, key 1 again, key 2). A byte the same after both key-1 signatures and different after key 2's is
+ * a leftover that depends on the key (signing is deterministic, so nothing else changes between the runs). Not under
+ * AddressSanitizer, which keeps its own bookkeeping on the stack. */
+#define SNAP (32 << 10)
+static __attribute__((noinline)) void sign_snap(uint8_t *snap, const uint8_t seed[32])
+{
+    uint8_t sig[64];
+    pnp_ed25519_sign(sig, (const uint8_t *)"stack", 5, seed);
+    volatile uint8_t *top = (volatile uint8_t *)__builtin_frame_address(0) - 512 - SNAP;
+    for (size_t i = 0; i < SNAP; i++)
+        snap[i] = top[i];
+}
+
+static void test_ed25519_stack(void)
+{
+#if defined(__SANITIZE_ADDRESS__)
+    printf("SKIP Ed25519's stack check (AddressSanitizer)\n");
+#else
+    uint8_t *a = malloc(SNAP), *b = malloc(SNAP), *c = malloc(SNAP), s1[32], s2[32];
+    if (!a || !b || !c)
+        exit(1);
+    memset(s1, 0x11, sizeof s1);
+    memset(s2, 0x22, sizeof s2);
+    sign_snap(a, s1);
+    sign_snap(b, s1);
+    sign_snap(c, s2);
+    size_t n = 0, touched = 0;
+    for (size_t i = 0; i < SNAP; i++)
+        n += a[i] == b[i] && a[i] != c[i], touched += a[i] != 0;
+    printf("Ed25519 signing: %zu key-dependent bytes left on the stack (%zu non-zero bytes looked at)\n", n, touched);
+    check(n == 0 && touched > 0, "Ed25519 signing leaves no byte on the stack that depends on the key");
+    free(a), free(b), free(c);
+#endif
+}
+
 /* n copies of word w, separated by spaces */
 static void repeat(char *out, const char *w, int n)
 {
@@ -679,6 +715,7 @@ int main(void)
     test_sha512();
     test_x25519();
     test_ed25519();
+    test_ed25519_stack();
     test_words();
     test_composite();
     test_layers();

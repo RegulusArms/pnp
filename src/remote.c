@@ -18,11 +18,14 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+extern volatile sig_atomic_t pnp_stop;
 
 #define CHUNK ((size_t)1 << 20)
 static const char CTX_BUNDLE2[] = "PNP Remote bundle v2";
@@ -1312,26 +1315,10 @@ static int drop_live(const char *pkg_path, const char *bkey_path, const struct r
  *
  * The four KEMs' secrets are split between two layers, one encrypting inside the other (rlayer.c, docs/remote.md
  * "Two layers"): inner FrodoKEM + ML-KEM (SHAKE256 combiner, ChaCha20, the one-time MAC), outer Classic McEliece +
- * X25519 (keyed-BLAKE2b combiner, BLAKE2b keystream, keyed BLAKE2b tags). Each layer runs in a process of its own
- * and its keys never come here: this side reads and writes the files, signs and checks signatures, and passes
- * chunks through the two layers. */
-
-#ifdef PNP_TEST
-/* test hook PNP_TEST_LAYER_PROBE=PATH: each layer process says whether it can read PATH and which files it has open */
-static void layer_probe(struct rl_pair *lp)
-{
-    if (!getenv("PNP_TEST_LAYER_PROBE"))
-        return;
-    for (int l = 0; l < 2; l++) {
-        char out[2048], e[256];
-        size_t n = 0;
-        if (rl_call(lp, l, RL_PROBE, NULL, 0, NULL, 0, out, sizeof out - 1, &n, e, sizeof e) != 0)
-            snprintf(out, sizeof out, "%s", e), n = strlen(out);
-        out[n] = 0;
-        fprintf(stderr, "layer %s probe: %s\n", l == RL_INNER ? "inner" : "outer", out);
-    }
-}
-#endif
+ * X25519 (keyed-BLAKE2b combiner, BLAKE2b keystream, keyed BLAKE2b tags). Each layer runs in processes of its own,
+ * started before anything secret existed here (rlayer.h), and its keys never come back: this side reads and writes
+ * the files, signs and checks signatures, and passes chunks through the two layers, one package at a time
+ * (rl_package ... rl_end). Ctrl-C is checked between calls, never inside one, so the pipes stay in step. */
 
 /* an RL_* result from a layer, or -1: err already says why; this adds what was or wasn't done */
 static int layer_failed(int r, const char *pkg_path, const char *what, char *err, size_t errlen)
@@ -1393,8 +1380,7 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
     for (int i = 0; i < RM_FILES_MAX; i++)
         fds[i] = -1;
     struct pnp_out o;
-    struct rl_pair lp;
-    memset(&lp, 0, sizeof lp);
+    struct rl_pair *lp = rl_get();
     uint8_t *pk = malloc(RM_SET_PUB2), *buf = malloc(CHUNK), *buf2 = malloc(CHUNK), *sealed = malloc(RM2_SEALED);
     uint8_t *s1 = malloc(RM2_SEALED + RL_TAG), *s2 = malloc(RM2_SEALED + RL_TAG);
     uint8_t hdr[RM2_PKG_HDR], tail[96 + PNP_X25519_LEN], d[RM_DG], tags[RM2_CTAGS], stags[RM2_STAG];
@@ -1445,21 +1431,29 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
     put32(hdr + 24, idx);
     uint8_t *ct_mce = hdr + 28, *ct_fr = ct_mce + PNP_MCE_CT, *ct_ml = ct_fr + PNP_FRODO_CT;
     uint8_t *epk = ct_ml + PNP_MLKEM_CT;
-    if (rl_start(&lp, rng, err, errlen) < 0)
+    (void)rng; /* the layers have the sources: opened before they were started, and inherited */
+    if (!rl_has_rng(lp)) {
+        snprintf(err, errlen, lp ? "the layer processes were started without random sources (a bug in pnp)"
+                                 : "the layer processes have stopped: restart pnp");
+        goto out;
+    }
+    if (rl_package(lp, err, errlen) < 0)
         goto out;
 #ifdef PNP_TEST
-    layer_probe(&lp);
+    rl_probe(lp);
+    if (getenv("PNP_TEST_LAYER_SCAN"))
+        rl_scan(lp, "start");
 #endif
-    if (rl_call(&lp, RL_INNER, RL_ENCAPS, fr_pk, PNP_FRODO_PK, ml_pk, PNP_MLKEM_PK, ct_fr, PNP_FRODO_CT + PNP_MLKEM_CT,
+    if (rl_call(lp, RL_INNER, RL_ENCAPS, fr_pk, PNP_FRODO_PK, ml_pk, PNP_MLKEM_PK, ct_fr, PNP_FRODO_CT + PNP_MLKEM_CT,
                 NULL, err, errlen) != 0 ||
-        rl_call(&lp, RL_OUTER, RL_ENCAPS, mce_pk, PNP_MCE_PK, x_pk, PNP_X25519_LEN, octs, sizeof octs, NULL, err,
+        rl_call(lp, RL_OUTER, RL_ENCAPS, mce_pk, PNP_MCE_PK, x_pk, PNP_X25519_LEN, octs, sizeof octs, NULL, err,
                 errlen) != 0)
         goto out;
     memcpy(ct_mce, octs, PNP_MCE_CT);
     memcpy(epk, octs + PNP_MCE_CT, PNP_X25519_LEN);
     put64(hdr + RM2_PKG_HDR - 8, n);
     for (int l = 0; l < 2; l++)
-        if (rl_call(&lp, l, RL_BIND, hdr, sizeof hdr, tail, sizeof tail, NULL, 0, NULL, err, errlen) != 0)
+        if (rl_call(lp, l, RL_BIND, hdr, sizeof hdr, tail, sizeof tail, NULL, 0, NULL, err, errlen) != 0)
             goto out;
     /* write: the clear header, a gap for the sealed header and its tags (filled once the container is signed), the
      * container through both layers (inner first), hashed as written (the recipient checks the signature over what
@@ -1473,7 +1467,7 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
         goto out;
     out_open = 1;
     for (int l = 0; l < 2; l++)
-        if (rl_call(&lp, l, RL_BEGIN, NULL, 0, NULL, 0, NULL, 0, NULL, err, errlen) != 0)
+        if (rl_call(lp, l, RL_BEGIN, NULL, 0, NULL, 0, NULL, 0, NULL, err, errlen) != 0)
             goto out;
     rm_dg_init(&hs);
     rm_dg_update(&hs, hdr, sizeof hdr);
@@ -1495,8 +1489,12 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
             p += want, copied += want;
         }
         memset(buf + p, 0, m - p); /* padding */
-        if (rl_call(&lp, RL_INNER, RL_ENC, buf, m, NULL, 0, buf2, CHUNK, NULL, err, errlen) != 0 ||
-            rl_call(&lp, RL_OUTER, RL_ENC, buf2, m, NULL, 0, buf, CHUNK, NULL, err, errlen) != 0)
+        if (pnp_stop) { /* between calls, never inside one */
+            snprintf(err, errlen, "interrupted");
+            goto out;
+        }
+        if (rl_call(lp, RL_INNER, RL_ENC, buf, m, NULL, 0, buf2, CHUNK, NULL, err, errlen) != 0 ||
+            rl_call(lp, RL_OUTER, RL_ENC, buf2, m, NULL, 0, buf, CHUNK, NULL, err, errlen) != 0)
             goto out;
         rm_dg_update(&hs, buf, m);
         if (pnp_write_all(o.fd, buf, m) < 0)
@@ -1508,10 +1506,10 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
     rm_dg_final(&hs, d);
     if (rm_csign(sealed + RM2_SENDER, CTX_PKG2, d, sender, rng, err, errlen) < 0)
         goto out;
-    if (rl_call(&lp, RL_INNER, RL_SEAL, sealed, RM2_SEALED, NULL, 0, s1, RM2_SEALED + RL_TAG, NULL, err, errlen) ||
-        rl_call(&lp, RL_OUTER, RL_SEAL, s1, RM2_SEALED, NULL, 0, s2, RM2_SEALED + RL_TAG, NULL, err, errlen) ||
-        rl_call(&lp, RL_INNER, RL_FINAL, NULL, 0, NULL, 0, tags, RL_TAG, NULL, err, errlen) ||
-        rl_call(&lp, RL_OUTER, RL_FINAL, NULL, 0, NULL, 0, tags + RL_TAG, RL_TAG, NULL, err, errlen))
+    if (rl_call(lp, RL_INNER, RL_SEAL, sealed, RM2_SEALED, NULL, 0, s1, RM2_SEALED + RL_TAG, NULL, err, errlen) ||
+        rl_call(lp, RL_OUTER, RL_SEAL, s1, RM2_SEALED, NULL, 0, s2, RM2_SEALED + RL_TAG, NULL, err, errlen) ||
+        rl_call(lp, RL_INNER, RL_FINAL, NULL, 0, NULL, 0, tags, RL_TAG, NULL, err, errlen) ||
+        rl_call(lp, RL_OUTER, RL_FINAL, NULL, 0, NULL, 0, tags + RL_TAG, RL_TAG, NULL, err, errlen))
         goto out;
     memcpy(stags, s1 + RM2_SEALED, RL_TAG);
     memcpy(stags + RL_TAG, s2 + RM2_SEALED, RL_TAG);
@@ -1519,7 +1517,11 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
         pwrite(o.fd, s2, RM2_SEALED, (off_t)RM2_PKG_HDR) != (ssize_t)RM2_SEALED ||
         pwrite(o.fd, stags, RM2_STAG, (off_t)(RM2_PKG_HDR + RM2_SEALED)) != (ssize_t)RM2_STAG)
         goto werr;
-    rl_stop(&lp);
+#ifdef PNP_TEST
+    if (getenv("PNP_TEST_LAYER_SCAN"))
+        rl_scan(lp, "end");
+#endif
+    rl_end(lp);
     if (pnp_out_commit(&o, force, err, errlen) < 0)
         goto out;
     ret = 0;
@@ -1527,7 +1529,7 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
 werr:
     fail(err, errlen, "can't write", out_path);
 out:
-    rl_stop(&lp);
+    rl_end(lp); /* every package ends its workers, whatever happened: each wipes its keys and exits */
     if (out_open)
         pnp_out_discard(&o);
     for (int i = 0; i < RM_FILES_MAX && i < (nin > 0 ? nin : 0); i++)
@@ -1618,6 +1620,10 @@ static int env_pass(int fd, const char *pkg_path, uint64_t n, const uint8_t hdr[
     uint64_t body = n - RM2_CTAGS, done = 0;
     while (done < body) {
         size_t m = body - done < CHUNK ? (size_t)(body - done) : CHUNK;
+        if (pnp_stop) { /* between calls, never inside one */
+            snprintf(err, errlen, "interrupted");
+            goto out;
+        }
         if (pread_full(fd, buf, m, RM2_BODY + done) < 0) {
             fail(err, errlen, "can't read", pkg_path);
             goto out;
@@ -1703,14 +1709,14 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     struct pnp_out o;
     struct rm_pkg p;
     struct rm_bkey k;
-    struct rl_pair lp;
-    memset(&lp, 0, sizeof lp);
-    uint8_t *slot = malloc(RM_SLOT2), *buf = malloc(CHUNK), *buf2 = malloc(CHUNK), *sealed = malloc(RM2_SEALED);
+    struct rl_pair *lp = rl_get();
+    /* the slot's private keys, and the outer layer's copy of two of them: memory no later fork would get
+     * (fileio.h); test builds keep a marker for each key beside them (rlayer.h rl_test_mark) */
+    uint8_t *slot = pnp_secret_alloc(RM_SLOT2 + 2 * RL_TAIL);
+    uint8_t *osk = pnp_secret_alloc(PNP_MCE_SK + PNP_X25519_LEN + 2 * RL_TAIL);
+    uint8_t *buf = malloc(CHUNK), *buf2 = malloc(CHUNK), *sealed = malloc(RM2_SEALED);
     uint8_t *sealed_enc = malloc(RM2_SEALED), *s1 = malloc(RM2_SEALED), *hp = malloc(RM2_PKG_HDR + 96);
-    uint8_t *osk = malloc(PNP_MCE_SK + PNP_X25519_LEN);
     uint8_t hdr[RM2_PKG_HDR], d[RM_DG], d2[RM_DG], tags[RM2_CTAGS], stags[RM2_STAG], state;
-    struct pnp_chacha20 cc;
-    memset(&cc, 0, sizeof cc);
     if (!slot || !buf || !buf2 || !sealed || !sealed_enc || !s1 || !hp || !osk) {
         snprintf(err, errlen, "out of memory");
         goto out;
@@ -1754,9 +1760,17 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
                      "(was the bundle given to two senders, or is this package a copy?)", (unsigned)p.idx + 1);
         goto out;
     }
-    if (k.prot) {
+#ifdef PNP_TEST
+    rl_test_mark(RL_MK_FRODO, slot + RM_SLOT2);
+    rl_test_mark(RL_MK_MLKEM, slot + RM_SLOT2 + RL_TAIL);
+    rl_test_mark(RL_MK_MCE, osk + PNP_MCE_SK + PNP_X25519_LEN);
+    rl_test_mark(RL_MK_X25519, osk + PNP_MCE_SK + PNP_X25519_LEN + RL_TAIL);
+#endif
+    if (k.prot) { /* the stream is wiped as soon as the slot is decrypted */
+        struct pnp_chacha20 cc;
         pnp_protect_stream(&cc, key, (int)p.idx + 1);
         pnp_chacha20_xor(&cc, slot, RM_SLOT2);
+        explicit_bzero(&cc, sizeof cc);
     }
     /* each layer gets its two private keys, decapsulates and makes its key in its own process; the slot is wiped
      * here once they have them */
@@ -1767,15 +1781,17 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     memcpy(hp + RM2_PKG_HDR, slot, 96);
     memcpy(osk, mce_sk, PNP_MCE_SK);
     memcpy(osk + PNP_MCE_SK, x_sk, PNP_X25519_LEN);
-    if (rl_start(&lp, NULL, err, errlen) < 0)
+    if (rl_package(lp, err, errlen) < 0)
         goto out;
 #ifdef PNP_TEST
-    layer_probe(&lp);
+    rl_probe(lp);
+    if (getenv("PNP_TEST_LAYER_SCAN"))
+        rl_scan(lp, "start");
 #endif
-    r = rl_call(&lp, RL_INNER, RL_DECAPS, fr_sk, PNP_FRODO_SK + PNP_MLKEM_SK, hp, RM2_PKG_HDR + 96, NULL, 0, NULL, err,
+    r = rl_call(lp, RL_INNER, RL_DECAPS, fr_sk, PNP_FRODO_SK + PNP_MLKEM_SK, hp, RM2_PKG_HDR + 96, NULL, 0, NULL, err,
                 errlen);
     if (r == 0)
-        r = rl_call(&lp, RL_OUTER, RL_DECAPS, osk, PNP_MCE_SK + PNP_X25519_LEN, hp, RM2_PKG_HDR + 96, NULL, 0, NULL,
+        r = rl_call(lp, RL_OUTER, RL_DECAPS, osk, PNP_MCE_SK + PNP_X25519_LEN, hp, RM2_PKG_HDR + 96, NULL, 0, NULL,
                     err, errlen);
     explicit_bzero(slot, RM_SLOT2);
     explicit_bzero(osk, PNP_MCE_SK + PNP_X25519_LEN);
@@ -1799,10 +1815,10 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     /* the sealed header's own tags, outer then inner, before a byte of it is read: whatever was changed in it gives
      * this one error (the stream ciphers are malleable, so without the tags each change would give its own error,
      * and the errors would tell an attacker the sender's name byte by byte) */
-    r = rl_call(&lp, RL_OUTER, RL_UNSEAL, sealed_enc, RM2_SEALED, stags + RL_TAG, RL_TAG, s1, RM2_SEALED, NULL, err,
+    r = rl_call(lp, RL_OUTER, RL_UNSEAL, sealed_enc, RM2_SEALED, stags + RL_TAG, RL_TAG, s1, RM2_SEALED, NULL, err,
                 errlen);
     if (r == 0)
-        r = rl_call(&lp, RL_INNER, RL_UNSEAL, s1, RM2_SEALED, stags, RL_TAG, sealed, RM2_SEALED, NULL, err, errlen);
+        r = rl_call(lp, RL_INNER, RL_UNSEAL, s1, RM2_SEALED, stags, RL_TAG, sealed, RM2_SEALED, NULL, err, errlen);
     if (r == RL_BADTAG) {
         snprintf(err, errlen, "%s: the integrity check of its sealed header failed (damaged, or not made with this "
                  "bundle); nothing was decrypted and the key was kept", pkg_path);
@@ -1831,7 +1847,7 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
         }
     }
     /* pass 1: both tags, then the signature, over the container: nothing is decrypted yet */
-    r = env_pass(fd, pkg_path, p.n, hdr, sealed, &lp, tags, buf, buf2, NULL, NULL, d, err, errlen);
+    r = env_pass(fd, pkg_path, p.n, hdr, sealed, lp, tags, buf, buf2, NULL, NULL, d, err, errlen);
     if (r < 0)
         goto out;
     if (r) {
@@ -1879,7 +1895,7 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
             goto out;
         out_open = 1;
     }
-    r = env_pass(fd, pkg_path, p.n, hdr, sealed, &lp, tags, buf, buf2, env_sink_fn, &eo, d2, err, errlen);
+    r = env_pass(fd, pkg_path, p.n, hdr, sealed, lp, tags, buf, buf2, env_sink_fn, &eo, d2, err, errlen);
     if (r < 0)
         goto out;
     if (r || memcmp(d, d2, sizeof d)) {
@@ -1887,7 +1903,11 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
                  pkg_path);
         goto out;
     }
-    rl_stop(&lp);
+#ifdef PNP_TEST
+    if (getenv("PNP_TEST_LAYER_SCAN"))
+        rl_scan(lp, "end");
+#endif
+    rl_end(lp);
     if (eo.rs.have < 8 || eo.rs.rleft) {
         snprintf(err, errlen, "%s: damaged package (its reply bundle is cut short)", pkg_path);
         goto out;
@@ -1938,7 +1958,7 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     if (!verify && !k.drop && rm_bkey_destroy(bkey_path, &k, p.idx, err, errlen) < 0)
         ret = 0; /* decrypted; err says the key couldn't be destroyed */
 out:
-    rl_stop(&lp);
+    rl_end(lp); /* every package ends its workers, whatever happened: each wipes its keys and exits */
     if (out_open)
         pnp_out_discard(&o);
     if (eo.rs.ropen)
@@ -1950,10 +1970,8 @@ out:
         close(fd);
     if (kfd >= 0)
         close(kfd);
-    if (slot)
-        explicit_bzero(slot, RM_SLOT2);
-    if (osk)
-        explicit_bzero(osk, PNP_MCE_SK + PNP_X25519_LEN);
+    pnp_secret_free(slot, RM_SLOT2 + 2 * RL_TAIL);
+    pnp_secret_free(osk, PNP_MCE_SK + PNP_X25519_LEN + 2 * RL_TAIL);
     if (buf)
         explicit_bzero(buf, CHUNK);
     if (buf2)
@@ -1962,14 +1980,11 @@ out:
         explicit_bzero(sealed, RM2_SEALED);
     if (s1)
         explicit_bzero(s1, RM2_SEALED);
-    free(slot);
-    free(osk);
     free(buf);
     free(buf2);
     free(sealed);
     free(sealed_enc);
     free(s1);
     free(hp);
-    explicit_bzero(&cc, sizeof cc);
     return ret;
 }

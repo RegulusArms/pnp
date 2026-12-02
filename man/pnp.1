@@ -500,7 +500,9 @@ computer; they hedge the post\-quantum schemes against a classical attack, not a
 Every package is in two layers, each run in a process of its own: FrodoKEM and ML\-KEM key the inner one (SHAKE256,
 ChaCha20, a one\-time MAC), Classic McEliece and X25519 the outer one (keyed BLAKE2b throughout), so a coding mistake
 in one layer's combiner, cipher or tag exposes that layer only. Packages made by 0.1.1\-alpha.14 and earlier (one
-layer) are refused.
+layer) are refused. The layer processes are started at the beginning of a run (and of an interactive session),
+before any key, passphrase or identity is read, and each package is done in a fresh worker process per layer, which
+wipes its keys and exits; if one stops, or a random source fails its health test in one, pnp says to restart it.
 .B make xcheck
 builds an optional cross\-check program, never installed by the package, that does all of this a second time with
 liboqs and OpenSSL and stops if they differ.
@@ -827,7 +829,8 @@ at once. Once a command-line encrypt, decrypt or
 .B \-\-verify
 has all its files open, a second filter allows only the system calls the rest of the work makes, and Landlock
 (Linux 5.13+) limits file access to the output folders: creating, renaming and removing files there, nothing
-else. The interactive mode keeps only the first filter, as it goes on to open other files. Each part is used when
+else. The interactive mode keeps only the first filter, as it goes on to open other files. PNP Remote's layer
+processes have filters of their own (reading and writing their pipes, memory, nothing else). Each part is used when
 the kernel offers it;
 .B \-v
 says which were.

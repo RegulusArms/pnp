@@ -37,22 +37,19 @@ PNP Remote, the computational suite for people who can't meet, is in 0.1.1-alpha
 packages holding several files since 0.1.1-alpha.2, and Remote v2 (X25519 and Ed25519 added, the sender sealed
 inside every package, fingerprints in words, `--expect`, drop notices) since 0.1.1-alpha.11, the only version since
 Remote v1 was retired in 0.1.1-alpha.13 ([docs/remote.md](docs/remote.md)), and packages in two layers, each in its
-own process, with an optional cross-check build, since 0.1.1-alpha.15. Still to come:
+own process, with an optional cross-check build, since 0.1.1-alpha.15 (the processes started before any secret
+exists, a worker per package, since 0.1.1-alpha.16). Still to come:
 
 - [ ] **Keep the private bundle's keys out of the main process too:** today it reads a slot (and unlocks it, for a
-  locked bundle) before handing each layer its two private keys and wiping its copy. Each layer process could read
-  its own part of the slot, with a key of its own for locked bundles, so no single process ever holds all four.
+  locked bundle) before handing each layer its two private keys and wiping its copy (the layer processes, started
+  before that, no longer get a copy: 0.1.1-alpha.16). Each layer process could read its own part of the slot, with a
+  key of its own for locked bundles, so no single process ever holds all four.
+- [ ] **A random tag for each key instead of the bundle ID in the clear:** every package carries its bundle's ID and
+  key number, so packages from one bundle can be linked and counted, and anyone who has seen a paired bundle can tell
+  who sent a package and to whom (docs/remote.md says so). A tag per key, known only to the bundle's two sides, would
+  take that away; it changes the package and bundle layouts.
 - [ ] **Pin the CSfC sources:** the NSA documents behind the two-layer reasoning were seen only in search excerpts
   (docs/research.md); read them in full and cite titles, versions and wording.
-
-- [ ] **Wipe what Ed25519 signing leaves on the stack:** the point-addition, multiplication and packing helpers
-  leave key-dependent intermediate values behind (none of them the key or the nonce). The X25519 code already wipes
-  its own; signing should match it, with a test that no key-dependent bytes remain after a signature.
-- [ ] **Say what a bundle gives away about the packages sent with it:** every package carries its bundle ID and key
-  number in the clear, so packages from one bundle can be linked and counted, and anyone who has seen a paired
-  bundle can tell who sent a package and to whom. docs/remote.md's "Hard to trace" should say so (a drop sender
-  stays hidden either way), and the format may replace the bundle ID with a random tag for each key.
-- [ ] **"1 key", not "1 keys",** in the messages of `--remote-keygen`, `--remote-drop` and `--retire-drop`.
 - [ ] **An experimental profile:** oversized, non-standard parameters (larger FrodoKEM and Classic McEliece
   instances), clearly labelled as having no validated security estimate.
 - [ ] **A reference decryptor and composition test vectors for Remote:** a short script, written from
@@ -136,3 +133,15 @@ Convenient, but each works against part of the design. Only with a good answer t
   process can open no file and holds only its pipes (and the random source when encrypting).
 - [x] **The cross-check build** (0.1.1-alpha.15): `make xcheck` builds `pnp-xcheck`, which redoes Remote's
   cryptography with liboqs and OpenSSL and stops on any difference; never packaged.
+- [x] **Layer processes that hold nothing of the main process's** (0.1.1-alpha.16): in 0.1.1-alpha.15 they were
+  copied from the main process after the keys were read, and held them all. Now they start before any secret exists
+  (in the interactive mode too), each package runs in a fresh worker per layer, every message carries a counter, and
+  the slot, a locked bundle's key and private identities are kept in memory a later copy wouldn't get. Tested by
+  memory scans in each layer process and a comparison of runs with different keys (tests/remote/layers.sh).
+- [x] **Wipe what Ed25519 signing leaves on the stack** (0.1.1-alpha.16): the helpers wipe their intermediate
+  values, and signing ends by zeroing the stack its helpers used (register spills); tests/test_pq.c compares the
+  stack after signatures with two keys and finds no key-dependent byte (1,191 before).
+- [x] **Say what a bundle gives away about the packages sent with it** (0.1.1-alpha.16): docs/remote.md, "What
+  'hard to trace' doesn't cover". The format change is still to do (above).
+- [x] **"1 key", not "1 keys"** (0.1.1-alpha.16), in the messages of `--remote-keygen`, `--remote-drop` and
+  `--retire-drop`.

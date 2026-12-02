@@ -2,6 +2,39 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.16
+
+- **Fixed: in 0.1.1-alpha.15 both layer processes started with copies of the slot's private keys,** and of a locked
+  bundle's key and the sender's identity keys: each was copied from pnp's main process after those were read, so the
+  separation between the layers didn't hold. Now the layer processes are started at the very beginning of a run (and
+  of every interactive session), before any key, passphrase or identity exists in pnp, and each layer does every
+  package in a fresh worker process of its own, which wipes its keys and exits at the package's end: nothing one
+  package leaves behind is there when the next is decoded. As a second line, the slot, a locked bundle's key and
+  every private identity are now kept in memory that would be empty in any process copied from pnp later.
+  docs/remote.md, "Two layers".
+- **The layer processes stop cleanly:** every message to and from them carries a counter, so one read out of order
+  stops the run instead of being taken for another; a layer that stops, answers wrongly, or whose random source fails
+  its health test ends the layer processes for the rest of the run, and pnp says to restart it. Ctrl-C finishes the
+  exchange in hand first.
+- **Ed25519 signing leaves nothing of the key on the stack:** its helpers wipe their intermediate values and signing
+  ends by zeroing the stack they used. A comparison of the stack after signatures with two keys found 1,191
+  key-dependent bytes before, none now.
+- **docs/remote-design.md is up to date on Classic McEliece:** the 2026 structural attacks (a quasipolynomial
+  distinguisher reaching every NIST parameter set, and key-recovery estimates from about 2^90 to well above 2^130,
+  heuristic and disputed, none run at full size) mean it is no longer the conservative anchor the design took it
+  for. All four KEMs must still fall to read a package. Sources in docs/research.md.
+- **"1 key", not "1 keys",** in what `--remote-keygen`, `--remote-drop` and `--retire-drop` say (and "1 package sent"
+  when a one-key bundle is used up).
+- **docs/remote.md says what "hard to trace" doesn't cover:** packages carry their bundle's ID and key number in the
+  clear, so packages from one bundle can be linked and counted, and whoever has seen a paired bundle can tell who
+  sent a package and to whom.
+- For developers: a new test part, `tests/run.sh remote-layers`: each layer process scans its own memory for markers
+  kept beside the main process's secrets (and must find one planted on purpose), runs fail with the layers started in
+  0.1.1-alpha.15's order, and a comparison of runs with different keys under `setarch -R` finds no byte in the next
+  package's processes that depends on the last package's key (and finds thousands when each layer does its packages
+  in one process). Also: many packages back to back with one pair of layer processes, the counters wrapping, a worker
+  that can't be started, a layer answering too much or out of step, a source failing, and Ctrl-C mid-package.
+
 ## 0.1.1-alpha.15
 
 Remote packages change layout in this version: packages made by 0.1.1-alpha.14 and earlier are refused (with a
@@ -17,6 +50,8 @@ message saying so); identities, bundles, drop bundles and signatures are unchang
 - **Each layer runs in its own process.** Its keys never exist in pnp's main process, and it can open no file:
   it holds only its two pipes (and the random source when encrypting), under a seccomp filter of its own. A memory
   bug in one layer, or in reading a package's contents, can't reach the other layer's key.
+  This didn't hold: the layer processes started as copies of the main process and held its keys. Fixed in
+  0.1.1-alpha.16.
 - **An optional cross-check build:** `make xcheck` (after `tests/xcheck/liboqs.sh`) builds `pnp-xcheck`, which does
   all of Remote's cryptography a second time with liboqs and OpenSSL and stops if the two ever differ. It is never
   part of pnp or its package, which stay libc only. CI builds and tests it.

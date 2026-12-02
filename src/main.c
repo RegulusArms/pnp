@@ -23,6 +23,7 @@
 #include "mac.h"
 #include "pnp.h"
 #include "rcli.h"
+#include "rlayer.h"
 #include "words.h"
 #include "progress.h"
 #include "protect.h"
@@ -430,9 +431,8 @@ static int hwrng_denied(const struct pnp_rng *rng)
 
 /* opens the hardware sources for making what (a pad, a passphrase); returns -1 (after explaining) if none can be
  * used */
-static int open_sources(struct pnp_rng *rng, int verbose, const char *what)
+static int report_sources(struct pnp_rng *rng, int verbose, const char *what)
 {
-    pnp_rng_open(rng);
     if (verbose) {
         fprintf(stderr, "pnp: random sources:\n");
         list_sources(rng, stderr);
@@ -458,6 +458,12 @@ static int open_sources(struct pnp_rng *rng, int verbose, const char *what)
         }
     }
     return 0;
+}
+
+static int open_sources(struct pnp_rng *rng, int verbose, const char *what)
+{
+    pnp_rng_open(rng);
+    return report_sources(rng, verbose, what);
 }
 
 static int exists(const char *path)
@@ -2342,6 +2348,33 @@ int pnp_rng_start(struct pnp_rng *rng, int verbose, const char *what)
     return open_sources(rng, verbose, what);
 }
 
+static struct pnp_rng layer_rng;
+static int layer_rng_open;
+
+void pnp_layers_boot(int encrypt)
+{
+    char err[256];
+    if (encrypt) { /* first: the layers inherit the sources, with health state from the thrown-away start-up bytes */
+        pnp_rng_open(&layer_rng);
+        layer_rng_open = 1;
+    }
+    if (rl_boot(layer_rng_open && layer_rng.hardware_ok ? &layer_rng : NULL, err, sizeof err) < 0)
+        say("%s", err);
+}
+
+struct pnp_rng *pnp_layer_rng(void) { return layer_rng_open ? &layer_rng : NULL; }
+
+int pnp_rng_report(struct pnp_rng *rng, int verbose, const char *what) { return report_sources(rng, verbose, what); }
+
+/* the end of a run that started them: the layer processes, and their sources */
+void pnp_layers_end(void)
+{
+    rl_shutdown();
+    if (layer_rng_open)
+        pnp_rng_close(&layer_rng);
+    layer_rng_open = 0;
+}
+
 int pnp_protect_make(struct pnp_protect *pp, uint8_t key[32], const struct protect_opts *po, const char *what)
 {
     char err[512];
@@ -2488,6 +2521,44 @@ int main(int argc, char **argv)
     char *checks[MAX_SHARES];
     struct decoy_opts dopt = {0, 0, checks, 0};
     long v;
+#ifdef PNP_TEST
+    /* test builds: pnp-test --test-layers BKEY:PKG... checks each package (as --verify: nothing written, the keys
+     * kept) one after another with one pair of layer processes, as a long interactive session would
+     * (tests/remote/layers.sh); then an encryption asked of a worker before it has a key, which must be refused */
+    if (argc > 1 && !strcmp(argv[1], "--test-layers")) {
+        setup_process();
+        quiet = 1;
+        pnp_layers_boot(0);
+        char err[1024];
+        int bad = 0;
+        for (int i = 2; i < argc && !pnp_stop; i++) {
+            char *bkey = strdup(argv[i]), *pkg = bkey ? strchr(bkey, ':') : NULL;
+            if (!pkg) {
+                free(bkey);
+                return 2;
+            }
+            *pkg++ = 0;
+            struct rm_env_info ei;
+            memset(&ei, 0, sizeof ei);
+            int r = rm_env_decrypt(pkg, bkey, NULL, NULL, 0, 1, NULL, &ei, err, sizeof err);
+            fprintf(stderr, "package %d: %s\n", i - 1, r == 0 ? "checks out" : err);
+            bad |= r != 0;
+            free(bkey);
+        }
+        struct rl_pair *lp = rl_get();
+        uint8_t x = 0, y[16];
+        if (rl_package(lp, err, sizeof err) == 0) {
+            int r = rl_call(lp, RL_INNER, RL_ENC, &x, 1, NULL, 0, y, sizeof y, NULL, err, sizeof err);
+            fprintf(stderr, "encrypting before a key: %s\n", r == RL_FAIL ? err : "NOT refused");
+        } else {
+            fprintf(stderr, "encrypting before a key: %s\n", err);
+        }
+        rl_end(lp);
+        pnp_layers_end();
+        exit_for_signal();
+        return bad;
+    }
+#endif
     /* pairs and groups (seals, signatures, messages, kills, meetings): their own command line, gcli.c */
     if (argc > 1 && pnp_is_group_command(argv[1])) {
         setup_process();
@@ -2496,10 +2567,16 @@ int main(int argc, char **argv)
         exit_for_signal();
         return ret;
     }
-    /* PNP Remote (identities, bundles, remote packages): its own command line, rcli.c */
+    /* PNP Remote (identities, bundles, remote packages): its own command line, rcli.c. A package to make: the
+     * sources opened and the layer processes started first, before an identity is read or a passphrase typed. */
     if (pnp_is_remote_command(argc, argv)) {
         setup_process();
+        int layers = pnp_remote_needs_layers(argc, argv);
+        if (layers)
+            pnp_layers_boot(1);
         int ret = pnp_remote_cli(argc, argv);
+        if (layers)
+            pnp_layers_end();
         exit_for_signal();
         return ret;
     }
@@ -2650,6 +2727,7 @@ int main(int argc, char **argv)
     if (argc == 1 + strict && optind == argc && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) && term &&
         strcmp(term, "dumb") != 0) {
         int ret = pnp_tui();
+        pnp_layers_end();
         pnp_clear_passphrase();
         exit_for_signal();
         return ret;
@@ -2705,9 +2783,15 @@ int main(int argc, char **argv)
         say("--kdf-memory and --passphrase-file go with --protect");
         return 2;
     }
+    /* a PNP Remote package: rcli.c decrypts (or checks) it, with the layer processes started now, before the
+     * private bundle is read or its passphrase typed (the peek reads only the clear header's magic) */
+    int remote = dec && pnp_is_remote_package(argv[optind]);
+    if (remote)
+        pnp_layers_boot(0);
     pnp_remote_sweep(quiet); /* drop keys whose time is over are destroyed at every run (rcli.c) */
-    if (dec && pnp_is_remote_package(argv[optind])) { /* a PNP Remote package: rcli.c decrypts it */
+    if (remote) {
         int ret = pnp_remote_decrypt(argv[optind], keys, nkeys, out_opt, force, po.passfile, verify);
+        pnp_layers_end();
         exit_for_signal();
         return ret;
     }

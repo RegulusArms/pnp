@@ -108,6 +108,11 @@ bad encoding; that's fine. The bundle reader's low-order check runs X25519 on pu
 compiled-code check: the loops' own exit tests (over public counts) and the multiplication instructions, which are
 constant time on the x86-64 and arm64 cores pnp targets.
 
+What signing leaves behind (since 0.1.1-alpha.16): every helper wipes its intermediate values, and signing (and
+making a public key) runs in a function of its own, after which the stack below is zeroed, so register spills the
+wipes can't reach go too. `tests/test_pq.c` copies the stack after signatures with two keys and counts the bytes
+that depend on the key: none (1,191 before).
+
 ### Things that are public
 
 Lengths, share counts, file names, header IDs (compared with `memcmp`: the ID is stored in the clear in both the

@@ -3535,6 +3535,9 @@ static void up_folder(void)
 
 int pnp_tui(void)
 {
+    /* first, before any screen, passphrase or file: PNP Remote's layer processes (rlayer.h), with the random sources
+     * when they pass their start-up test (sending a package needs them; reading one doesn't). main ends them. */
+    pnp_layers_boot(1);
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_winch; /* no SA_RESTART: the read returns and the screen is redrawn */
@@ -3581,6 +3584,7 @@ int pnp_tui(void)
         }
     }
     term_leave();
+    pnp_layers_end(); /* the layer processes and their random sources: before the list below, which must show none */
 #ifdef PNP_TEST
     const char *fds = getenv("PNP_TEST_FDS");
     if (fds) { /* test hook: what this process still has open, to catch leaked descriptors */

@@ -3,7 +3,7 @@
 #ifndef PNP_SANDBOX_H
 #define PNP_SANDBOX_H
 
-enum { PNP_SB_EARLY, PNP_SB_WORK, PNP_SB_LAYER };
+enum { PNP_SB_EARLY, PNP_SB_WORK, PNP_SB_LAYER, PNP_SB_WORKER };
 
 struct pnp_sandbox_state {
     int seccomp;      /* the work filter is on */
@@ -17,9 +17,12 @@ int pnp_sandbox_early(void);
  * (where outputs are saved), and only the system calls the rest of the work makes. Irreversible. */
 void pnp_sandbox_work(char *const *dirs, int ndirs, struct pnp_sandbox_state *st);
 
-/* A Remote layer process (rlayer.c), once it has closed every file but its own: only reading and writing them,
- * memory and getrandom (PNP_SB_LAYER, on top of the early filter). 0 if the filter is on, -1 if not. */
+/* A Remote layer's parent (rlayer.c), once it has closed every file but its own: only reading and writing them,
+ * memory, getrandom, and forking and waiting for its workers (PNP_SB_LAYER, on top of the early filter). 0 if the
+ * filter is on, -1 if not. */
 int pnp_sandbox_layer(void);
+/* A layer's worker (one package), on top of its parent's filter: no forking, waiting or prctl any more. */
+int pnp_sandbox_worker(void);
 
 /* Pairs and groups (gcli.c): file access only beneath the folders given (the group's, the input's, the output's,
  * the current one), on top of the early filter. They open their files as they go, so the work filter (which

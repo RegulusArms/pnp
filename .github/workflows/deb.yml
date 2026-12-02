@@ -80,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parts: ["remote-pkg", "remote-drop", "remote-tui", "group", "remote-ids remote-sign unit core hidden build"]
+        parts: ["remote-pkg", "remote-drop", "remote-tui", "remote-layers", "group", "remote-ids remote-sign unit core hidden build"]
     name: sanitize (${{ matrix.parts }})
     container: mirror.gcr.io/library/ubuntu:26.04
     steps:

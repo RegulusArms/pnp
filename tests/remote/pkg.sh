@@ -21,6 +21,10 @@ check 'as b -q --remote-keygen 3 --identity Bob.pnp-id --for Alice.pnp-id.pub 2>
     "--remote-keygen 3: a public bundle (PNPRB002: 288-byte header, 3 key sets, signature) and a private one (PNPRS002, 600: header, 3 state bytes, 3 slots)"
 BA=$(ls "$RD/b"/Bob-for-Alice-*.pnp-bundle) && BAN=$(basename "$BA")
 cp "$BA" "$RD/a/" && cp "$BA" "$RD/c/"
+mkdir -p "$RD/one"
+check 'as b --remote-keygen 1 --identity Bob.pnp-id --for Alice.pnp-id.pub -o "$RD/one" 2>"$T/err" &&
+       grep -q "making 1 key set (" "$T/err" && grep -q "1 key, each opens one package" "$T/err" && ! grep -q "1 keys" "$T/err"' \
+    "--remote-keygen 1 says 1 key, not 1 keys"
 check 'as b --bundle-info "$BA.key" >"$T/out" && grep -q "keys: 3, used and destroyed: 0, left: 3" "$T/out" && grep -q "(Remote v2)" "$T/out" &&
        as a --bundle-info "$BAN" >"$T/out" && grep -q "owner: Bob" "$T/out" && grep -q "keys: 3, used by you: 0" "$T/out" &&
        grep -q "owner.s fingerprint (v2): $(cat "$RD/b/fp")" "$T/out" && grep -q "in words: $(cat "$RD/b/words")" "$T/out" &&

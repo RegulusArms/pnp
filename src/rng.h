@@ -13,6 +13,9 @@
  *   Adaptive Proportion Test: window W = 512; C = the smallest c with P(X >= c) <= 2^-40, X ~ Binomial(512, 2^-4),
  *   which is 78: the window's first byte seen 78 or more times in the window fails.
  * Good sources have close to 8 bits per byte, so a false alarm is far rarer than 2^-40. */
+/* PNP Remote's layer workers (rlayer.c) read the sources too, each starting from the health state the start-up test
+ * left (a worker per package, so its state goes with it): every byte read is still tested, and a run of failures
+ * within one package trips the tests as it would here. A failure in a worker stops that run. */
 #define PNP_RCT_CUTOFF 11
 #define PNP_APT_WINDOW 512
 #define PNP_APT_CUTOFF 78

@@ -251,7 +251,6 @@ void xc_rec_add(struct xc_rec *r, const uint8_t *b, size_t n)
 }
 void xc_rec_wipe(struct xc_rec *r) { OPENSSL_cleanse(r, sizeof *r); }
 
-void xc_layer_init(struct xc_layer *x) { memset(x, 0, sizeof *x); }
 
 #define H_MCE 28
 #define H_FR (H_MCE + PNP_MCE_CT)
@@ -424,6 +423,19 @@ static void ks_xor(struct xc_layer *x, int role, const uint8_t *in, uint8_t *out
 }
 
 static struct dmac imac; /* the inner layer's container MAC (one layer per process) */
+
+void xc_layer_init(struct xc_layer *x) { memset(x, 0, sizeof *x); }
+
+/* RL_RESET and RL_END (rlayer.c layer_wipe): OpenSSL's contexts freed, every key and state wiped */
+void xc_layer_wipe(struct xc_layer *x)
+{
+    if (x->cc)
+        EVP_CIPHER_CTX_free(x->cc);
+    if (x->tag)
+        EVP_MAC_CTX_free(x->tag);
+    explicit_bzero(x, sizeof *x);
+    explicit_bzero(&imac, sizeof imac);
+}
 
 static void tag_feed(struct xc_layer *x, int role, const uint8_t *b, size_t n)
 {

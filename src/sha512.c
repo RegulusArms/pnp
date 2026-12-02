@@ -52,7 +52,7 @@ static void block(uint64_t h[8], const uint8_t *m)
         k = g, g = f, f = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
     }
     h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e, h[5] += f, h[6] += g, h[7] += k;
-    memset(w, 0, sizeof w);
+    explicit_bzero(w, sizeof w); /* the message schedule (a memset here may be left out by the compiler) */
 }
 
 void pnp_sha512_init(struct pnp_sha512 *s)

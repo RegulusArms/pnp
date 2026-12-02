@@ -441,8 +441,42 @@ where an entry says so; the rest is from knowledge of the paper and still to pin
   for High-Rate McEliece Cryptosystems", IEEE Transactions on Information Theory 59(10), pp. 6830-6844, October
   2013. doi:10.1109/TIT.2013.2272036. Open copy: https://eprint.iacr.org/2010/331.
   - Used: Goppa codes can be told apart from random codes only at rates close to 1, far from mceliece8192128's. The
-    title supports "high rate"; the exact range is still to pin.
+    title supports "high rate"; the exact range is still to pin. Superseded for this question in 2026 (below,
+    "Classic McEliece in 2026"): it is kept as the state of knowledge before then.
   - Where: docs/remote-design.md section 3.1.
+- **Classic McEliece in 2026.** Read on 2026-12-01: the IACR ePrint abstract pages only (each PDF refused the
+  fetch with HTTP 403), so every figure below is the abstract's, and none of the papers' methods were checked.
+  - Ghoshal, Ishai, Jain, Sun, "Quasipolynomial Cryptanalysis of the McEliece Cryptosystem (or: PIR Meets McEliece)",
+    IACR ePrint 2026/1630 (received 2026-08-07, revised 2026-08-27), https://eprint.iacr.org/2026/1630. Used: a
+    classical n^O(log n) distinguisher for Goppa-McEliece that the abstract says applies to all Classic McEliece
+    parameter sets considered in the NIST process, with "improved (though not yet practical)" concrete estimates;
+    heuristic key recovery. No figures in the abstract.
+  - K. Vedenev, "Extending Distinguishing to Key Recovery for Subfield Subcodes of GRS codes", IACR ePrint 2026/1747
+    (received 2026-08-20, last revised 2026-11-13), https://eprint.iacr.org/2026/1747. Used: key recovery from about
+    one run of the distinguisher, "about 2^90 to 2^101 bit operations for Classic McEliece, excluding memory
+    access", heuristic; not broken down by parameter set. The page says the concerns of 2026/1810 don't apply to its
+    latest revision.
+  - M.-J. O. Saarinen, "Bit Operation Cost of 'Holdout' Key-Recovery Attacks Against Classic McEliece", IACR ePrint
+    2026/1786 (received 2026-08-24, revised 2026-09-15), https://eprint.iacr.org/2026/1786. Used: a conditional
+    arithmetic estimate of 2^137.48 bit operations (2^55.18 bits of memory) for mceliece8192128, memory traffic not
+    counted, below NIST's classical reference level for its category.
+  - S. A. Weis, "Improving GIJS Key Recovery for Classic McEliece", IACR ePrint 2026/1984 (version 0.5, revised
+    2026-10-06), https://eprint.iacr.org/2026/1984. Used: one run of the attack at 2^89 to 2^98 bit operations with
+    free memory, 2^107 to 2^117 with square-root memory cost (the author's best estimate), 2^117 to 2^128 under the
+    Classic McEliece guide's rule, across the five parameter sets (not given per set in the abstract); four
+    heuristic assumptions tested on small keys; "None of this is close to practical, and a run at full size cannot
+    be tested."
+  - D. Apon, "An Algebraic-Geometry Lower Bound against the ePrint:2026/1747 McEliece Key-Recovery Attack", IACR
+    ePrint 2026/1810 (2026-08-28), https://eprint.iacr.org/2026/1810. Used: under a stated nondegeneracy condition,
+    Vedenev's algorithm (as then written) needs more than 259 held positions for mceliece8192128 and costs more than
+    2^1500 bit operations there.
+  - T. Hemmert (BSI), "Key recovery for the McEliece cryptosystem using higher-order vanishing", IACR ePrint
+    2026/1339 (2026-07-02), https://eprint.iacr.org/2026/1339. Read but not used: a separate key-recovery approach,
+    conjectured to apply to Classic McEliece's sets at a cost the abstract calls still significantly higher than
+    their target level.
+  - Still to pin: a BSI statement on Classic McEliece (said to be from October 2026: security lower than assumed, no
+    practical attack on the TR-02102-1 parameter sets) wasn't found on bsi.bund.de; the papers' full texts.
+  - Where: docs/remote-design.md section 3.1 and its degradation table.
 - **Grover 1996:** L. K. Grover, "A fast quantum mechanical algorithm for database search", Proceedings of the 28th
   Annual ACM Symposium on Theory of Computing (STOC '96), pp. 212-219, 1996. doi:10.1145/237814.237866. Open copy:
   https://arxiv.org/abs/quant-ph/9605043.

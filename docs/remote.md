@@ -104,9 +104,15 @@ something named.
 
 | | Means | Carried by | Rests on |
 | --- | --- | --- | --- |
-| Hard to trace | an observer can't tell who sent a package, or whether it was sent with a paired bundle or a drop bundle | the sealed signature header, one package magic, the same size for paired and drop packages, size buckets, random bundle IDs | the package key staying secret (the four KEMs) |
+| Hard to trace | an observer can't read who sent a package from it, or whether it was sent with a paired bundle or a drop bundle | the sealed signature header, one package magic, the same size for paired and drop packages, size buckets, random bundle IDs | the package key staying secret (the four KEMs) |
 | Hard to fake | nobody passes as someone else, sends a package the recipient accepts without being its intended sender, or passes one package off as another | fingerprints checked out of band, composite Ed25519 + SLH-DSA signatures (both must verify) over the encrypted container and the header (recipient's bundle, key, all four ciphertexts), bundles made for one identity, the tag | SLH-DSA (SHAKE256) **or** Ed25519 (SHA-512) holding, SHAKE256 **or** SHA-512 for the fingerprints, and the sender's private identity staying private |
 | Hard to break | the contents stay secret | four KEMs (codes, two kinds of lattice, curves) in two layers, each with its own combiner, cipher and tags, each in its own process; single-use paired keys, slots destroyed after use | one of the four KEMs holding, with its layer's combiner (SHAKE256 inside, BLAKE2b outside) and cipher (ChaCha20 inside, BLAKE2b outside) |
+
+**What "hard to trace" doesn't cover.** Every package carries its bundle's ID and its key's number in the clear (the
+recipient needs them to find the private key). So packages sent with one bundle can be linked to each other and
+counted, and anyone who has seen a paired bundle (it names its owner, and the identity it was made for) can tell from
+a package who sent it and to whom. A drop package names only the drop bundle, so its sender stays hidden either way.
+Replacing the clear ID and number with a random tag per key is on the list (TODO.md).
 
 None of the three survives a practical P = NP algorithm: v2 changes nothing there, and nothing public-key does.
 
@@ -181,16 +187,33 @@ on purpose: pnp's three post-quantum KEMs all use pnp's Keccak inside, so if tha
 secret still reaches the outer key through BLAKE2b. (BLAKE2b's round comes from ChaCha's, so the two ciphers are
 related designs in different code; what is diversified here is the code, not the mathematics.)
 
-**Each layer in its own process.** For each package, pnp starts two child processes, one per layer. A layer's
-private keys go to its process, which decapsulates, makes its keys, and from then on only encrypts or decrypts the
-chunks the main process passes it: **the layer keys never exist in the main process**, which reads and writes the
-files, signs and checks signatures, and parses what comes out. Each layer process closes every file but its two pipes
-(and, when encrypting, the hardware random source), and runs under its own seccomp filter: reading and writing
-those, memory and `getrandom`, nothing else, not even opening a file. A memory bug in one layer's code, or in the main
-process's parsing of a package's contents, can then not read the other layer's key. If a layer process stops, the
-run stops and nothing is written. What is still shared: the main process holds the slot's private keys briefly
-when reading a private bundle (until it hands them over and wipes them), and your identity's private key when
-signing; the random sources (rng.c); and one author wrote both layers.
+**Each layer in processes of its own.** At the very start of a run that reads or makes a package (and of every
+interactive session), before a passphrase is typed, a key file read or an identity unlocked, pnp starts one process
+per layer. Each of these **layer parents** never touches package data: for every package it starts a **worker**, a
+fresh copy of itself, which gets that layer's private keys (or public keys, when encrypting), decapsulates, makes its
+keys, encrypts or decrypts the chunks the main process passes it, then wipes everything and exits. **The layer keys
+never exist in the main process**, which reads and writes the files, signs and checks signatures, and parses what
+comes out, and **a worker never holds anything of the main process's secrets**: it was copied from a parent that was
+started before they existed. Whatever the KEMs' code leaves behind on a worker's stack goes when the worker exits, so
+the next package (hours later, in an interactive session) is decoded in a clean process. Each layer process closes
+every file but its two pipes (and, for encrypting, the hardware random sources, which are opened and start-up
+tested before the layers are started), and runs under its own seccomp filter: reading and writing those, memory and
+`getrandom`, nothing else, not even opening a file; a parent may also start and wait for its workers, a worker can't.
+A memory bug in one layer's code, or in the main process's parsing of a package's contents, can then not read the
+other layer's key. If a layer process stops, or a random source fails its health test in one, that package fails,
+nothing is written, and the layer processes aren't used again in that run ("restart pnp"). Every message between the
+processes carries a counter, so a message read out of order stops the run rather than being taken for another.
+
+0.1.1-alpha.15 started the layer processes for each package by copying the main process after the private bundle's
+slot was read and decrypted (and, when sending, after the identity was unlocked): each layer process then held a
+copy of the other layer's private keys too, and the separation didn't hold. Since 0.1.1-alpha.16 the order is the
+fix: the layer processes are copied from the main process before any of that exists. As a second line, the slot, a
+locked bundle's key and every private identity are kept in memory that is wiped in any process copied after it was
+filled.
+
+What is still shared: the main process holds the slot's private keys briefly when reading a private bundle (until it
+hands each layer its two and wipes them), and your identity's private key when signing; the random sources (rng.c);
+and one author wrote both layers.
 
 **The cross-check build.** `make xcheck` builds `build/pnp-xcheck`, which does all of PNP Remote's cryptography a
 second time with liboqs (Classic McEliece, FrodoKEM, ML-KEM) and OpenSSL 3.5 (SHA-3, SHA-512, BLAKE2b, ChaCha20,
@@ -494,7 +517,9 @@ security degrades.
 - The KEMs: Classic McEliece 8192128 (random binary Goppa codes), FrodoKEM-1344-SHAKE (plain Learning With
   Errors), ML-KEM-1024 (Module-LWE, FIPS 203) and X25519 (RFC 7748, elliptic-curve Diffie-Hellman, used as
   a KEM with an ephemeral sender key), in two layers. Secrecy holds while at least one of them stays unbroken and
-  its layer's combiner (SHAKE256 inside, BLAKE2b outside) behaves like a good hash.
+  its layer's combiner (SHAKE256 inside, BLAKE2b outside) behaves like a good hash. Classic McEliece is weaker than
+  it was taken to be: structural attacks published in 2026 estimate key recovery well below its claimed level, though
+  none is practical or has been run at full size ([remote-design.md](remote-design.md) section 3.1).
 - SLH-DSA-SHAKE-256s (FIPS 205) and Ed25519 (RFC 8032, strict verification): every signature (on bundles,
   packages, files and messages) is made with both, both must verify, and forging needs both broken. SLH-DSA
   is stateless: one identity can sign as often as needed (the standard's bound is 2^64 signatures per key).
