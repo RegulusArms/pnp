@@ -49,3 +49,6 @@ build/
 
 # Local CI runs (tests/ci-local.sh): logs, the .deb, fuzz crashes
 /.ci-local/
+
+# The cross-check build's liboqs (tests/xcheck/liboqs.sh)
+/.oqs/

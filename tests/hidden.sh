@@ -1,5 +1,5 @@
 # Hidden files (--hide) and decoy keys (--decoy), docs/hidden.md: sourced by tests/run.sh, which provides check,
-# fresh, flip, no_parts, rbyte, P8, $PNP, $B and $T.
+# fresh, flip, no_parts, rbyte, P8, tui, $PNP, $B and $T.
 
 roff() { od -An -tu8 -j 24 -N8 "$1" | tr -d ' '; }  # a plain key's range: offset
 rlen() { od -An -tu8 -j 32 -N8 "$1" | tr -d ' '; }  # and length
@@ -101,10 +101,13 @@ check 'grep -q "would get a container of 1 MiB, not 4 MiB" "$T/err"' \
 check '! "$PNP" -q --decoy "$T/w/innocent" --at "$(roff "$T/w/away/cover.pnp.key")" --check-against "$T/w/away/cover.pnp.key" --key-out "$T/w/d2.key" "$T/w/cover.pnp" 2>"$T/err" &&
        grep -q "would overlap" "$T/err" && [[ ! -e "$T/w/d2.key" ]]' \
     "--decoy --check-against refuses a range overlapping a key already shown"
-check '"$PNP" --decoy "$T/w/innocent" --check-against "$T/w/away/cover.pnp.key" --check-against "$T/w/d.key" --key-out "$T/w/d3.key" "$T/w/cover.pnp" 2>"$T/err" &&
-       ! grep -q "note: a file of" "$T/err" && "$PNP" -q -d -k "$T/w/d3.key" -o "$T/w/oD3" "$T/w/cover.pnp" && cmp -s "$T/w/oD3" "$T/w/innocent" &&
+# (a smaller innocent file this time: the 994,272 bytes outside the two ranges shown are split in two gaps at random,
+# and another 500,016-byte range fits in neither about once in a hundred layouts, which pnp rightly refuses)
+head -c 100000 /dev/urandom >"$T/w/innocent2"
+check '"$PNP" --decoy "$T/w/innocent2" --check-against "$T/w/away/cover.pnp.key" --check-against "$T/w/d.key" --key-out "$T/w/d3.key" "$T/w/cover.pnp" 2>"$T/err" &&
+       ! grep -q "note: a file of" "$T/err" && "$PNP" -q -d -k "$T/w/d3.key" -o "$T/w/oD3" "$T/w/cover.pnp" && cmp -s "$T/w/oD3" "$T/w/innocent2" &&
        a=$(roff "$T/w/d3.key") && c=$(roff "$T/w/away/cover.pnp.key") && b=$(roff "$T/w/d.key") && n=$((4 << 20)) &&
-       (((c - a + n) % n >= 500016 && (a - c + n) % n >= 2700016 && (b - a + n) % n >= 500016 && (a - b + n) % n >= 500016))' \
+       (((c - a + n) % n >= 100016 && (a - c + n) % n >= 2700016 && (b - a + n) % n >= 100016 && (a - b + n) % n >= 500016))' \
     "--decoy at a random place stays clear of the keys already shown (and the cover's key explains the size: no warning)"
 check '! "$PNP" -q --decoy "$T/w/innocent" -f --key-out "$T/w/away/cover.pnp.key" "$T/w/cover.pnp" 2>"$T/err" &&
        grep -q "never replaces it, even with -f" "$T/err" && "$PNP" -q --verify -k "$T/w/away/cover.pnp.key" "$T/w/cover.pnp"' \

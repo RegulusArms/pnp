@@ -1,5 +1,11 @@
 # pnp
 
+> [!IMPORTANT]
+> **pnp is a research project and a thought experiment.** It designs a tool for a world where P = NP, or where
+> computational security keeps degrading over time. Its design choices and trade-offs are made for that timeline
+> and that thought experiment. They are not necessarily the best choices for the world we live in today, and
+> shouldn't be treated as such.
+
 [![Release build](https://img.shields.io/github/actions/workflow/status/RegulusArms/pnp/deb.yml?branch=main&label=release%20build)](https://github.com/RegulusArms/pnp/actions/workflows/deb.yml?query=branch%3Amain)
 [![Dev build](https://img.shields.io/github/actions/workflow/status/RegulusArms/pnp/deb.yml?branch=DEV&label=dev%20build)](https://github.com/RegulusArms/pnp/actions/workflows/deb.yml?query=branch%3ADEV)
 [![Release](https://img.shields.io/github/v/release/RegulusArms/pnp?include_prereleases&sort=semver&filter=v*)](https://github.com/RegulusArms/pnp/releases)
@@ -8,7 +14,7 @@
 [![C11, libc only](https://img.shields.io/badge/C11-libc%20only-A8B9CC?logo=c&logoColor=white)](#building-from-source)
 [![License: MIT](https://img.shields.io/github/license/RegulusArms/pnp)](LICENSE)
 
-**Version 0.1.1-alpha.10**: early alpha. See [Installing](#installing).
+**Version 0.1.1-alpha.16**: early alpha. See [Installing](#installing).
 
 **Two experimental cryptography and communications suites in one tool, one for each of two futures:**
 
@@ -16,9 +22,9 @@
   MACs, finite signing material and kill notices. Its security is a probability bound that no amount of computing
   changes.
 - **PNP Remote, for a world where computational security is degrading over time.** For people who can't meet:
-  three post-quantum key encapsulations combined (Classic McEliece, FrodoKEM, ML-KEM) and hash-based signatures
-  (SLH-DSA), so that recovering a file costs as much as possible. Computationally secure only, never part of the
-  P = NP claim.
+  three post-quantum key encapsulations and X25519 combined (Classic McEliece, FrodoKEM, ML-KEM, X25519), and every
+  signature made twice, hash-based (SLH-DSA) and Ed25519, so that recovering a file or forging a signature costs as
+  much as possible. Computationally secure only, never part of the P = NP claim.
 
 >pnp is still in alpha: neither PNP Native's nor PNP Remote's file formats are final.
 
@@ -212,10 +218,12 @@ and its key to /media/you/KEYS/report.pdf.pnp.key
   of each drive and beside the `.pnp` file.
 - **PNP Remote** (see [PNP Remote](#pnp-remote-for-people-who-cant-meet)): **`R`** opens the remote screen (send
   the file under the cursor, or the files selected with Space in one package, with a key bundle; make an identity,
-  trust one, make a bundle, sign the file, write a message and sign it, check a pasted signed message, share your
-  identity as text, make a drop bundle, retire drop keys). A signed message or identity can be copied to the terminal's clipboard (`c`), saved (`w`) or
+  trust one (comparing its fingerprint exactly with one from a second source, if you have it), make a bundle, sign
+  the file, write a message and sign it, check a pasted signed message, share your identity as text, make a drop
+  bundle, retire drop keys, make a drop notice). A signed message or identity can be copied to the terminal's clipboard (`c`), saved (`w`) or
   shown to select (`p`). Enter on a remote package decrypts it after a flashing warning screen whose default is
-  "No, go back"; Enter on a signature checks it.
+  "No, go back"; Enter on a signature checks it. The remote screen lists identities and bundles from the folder
+  you're browsing (browse to your code cylinder to use the ones kept there); decrypting also looks on the cylinder.
 - **Pairs and groups** (see [Pairs and groups](#pairs-and-groups)):
   - **`s` on a file** seals it, signs it, or sends it to a member or everyone.
   - **Enter on a `.pnp.seal`, `.pnp.sig` or group message** checks it or receives it. Enter on a kill notice offers
@@ -308,8 +316,10 @@ and decrypt says so, and the interactive mode makes you choose "I understand, co
 screen first.
 
 ```
-pnp --remote-identity Alice                     # Alice.pnp-id (private) + Alice.pnp-id.pub; prints its fingerprint
+pnp --remote-identity Alice                     # Alice.pnp-id (private) + Alice.pnp-id.pub; its fingerprint, hex and words
+pnp --fingerprint --card Alice.pnp-id.pub       # the fingerprint as a block to print or publish
 pnp --trust Bob.pnp-id.pub                      # compare the fingerprint with Bob another way, then type yes
+pnp --trust Bob.pnp-id.pub --expect "..."       # or give the fingerprint from that other source: compared exactly
 pnp --remote-keygen 10 --identity Alice.pnp-id --for Bob.pnp-id.pub   # Alice-for-Bob-XXXX.pnp-bundle: 10 keys Bob sends to Alice with
 # Bob made Bob-for-Alice-XXXX.pnp-bundle for Alice the same way, and sent her the public file:
 pnp --to Bob-for-Alice-XXXX.pnp-bundle --identity Alice.pnp-id report.pdf   # report.pdf.pnp, signed, for Bob
@@ -321,25 +331,43 @@ pnp --trust -                                   # Bob pastes it, compares the fi
 pnp --remote-sign note.txt --text --identity Alice.pnp-id   # note.txt.pnp-rsig.txt: a signed message to paste
 pnp --remote-verify note.txt.pnp-rsig.txt       # Bob: checked against Alice's identity, the message printed
 pnp --remote-drop 13 --identity Bob.pnp-id      # Bob-drop-DATE-XXXX.pnp-drop: 13 weekly keys anyone may send with
-pnp --to Bob-drop-DATE-XXXX.pnp-drop tip.pdf    # a stranger: signed by a new identity, nothing in the clear says who
+pnp --drop-notice Bob-drop-DATE-XXXX.pnp-drop --identity Bob.pnp-id   # signed: the current bundle, retired keys
+pnp --to Bob-drop-DATE-XXXX.pnp-drop tip.pdf    # a stranger: the notice checked; signed by a new identity
 pnp -d tip.pdf.pnp                              # Bob: decrypted; the signer shown as an unknown identity
 ```
 
-- **Three key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024): codes and lattices,
-  unrelated hard problems, so one breakthrough isn't enough. The largest instances on offer (a 1.4 MB key each),
+**Remote v2**: an X25519 key beside the three post-quantum ones in every key, an Ed25519 signature
+beside every SLH-DSA one (both must verify), and the sender's identity and signature sealed inside every package,
+so an observer can't tell who sent a package or what kind it is. X25519 and Ed25519 fall to a quantum computer;
+they're there in case the post-quantum schemes, or pnp's code for them, fail to a classical attacker
+([docs/remote.md](docs/remote.md#remote-v2-hard-to-trace-hard-to-fake-hard-to-break)). Remote v1 (SLH-DSA alone,
+three key encapsulations) was retired in 0.1.1-alpha.13: pnp refuses its files, saying so, and its formats stay
+described in [docs/remote-format.md](docs/remote-format.md).
+
+- **Four key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024, X25519): codes,
+  lattices and an elliptic curve, unrelated hard problems, so one breakthrough isn't enough. The largest instances on offer (a 1.4 MB key each),
   since in a P = NP world the instance's size is the only thing left that pushes back.
+- **Two layers, two processes** (since 0.1.1-alpha.15): FrodoKEM and ML-KEM key an inner layer (SHAKE256, ChaCha20),
+  Classic McEliece and X25519 an outer one (BLAKE2b), each in a process of its own, so one coding mistake in a
+  combiner or cipher, or one memory bug, exposes one layer at most. An optional cross-check build (`make xcheck`,
+  never packaged) redoes every Remote computation with liboqs and OpenSSL and stops on any difference
+  ([docs/remote.md](docs/remote.md#two-layers-different-code-not-only-different-mathematics)).
 - **Single-use keys** in bundles made for one correspondent: each opens one package and is then destroyed.
-- **Every package signed** with SLH-DSA (hash-based), checked against the identity the bundle was made for.
+- **Every package signed** with SLH-DSA (hash-based) and Ed25519, both checked against the identity the bundle was
+  made for before anything is decrypted; the signature travels sealed inside the package.
 - **Signed files and messages:** a remote identity signs a file (`--remote-sign`, a `.pnp-rsig` beside it) or a
   message as text to paste into mail or chat (`--text`; about 41 KB, since hash-based signatures are large).
-- **Fingerprints compared by people**, never trusted automatically. Carrying the `.pub` file on a pad from a
-  meeting is the strongest way.
+- **Fingerprints compared by people**, never trusted automatically: shown in hex and as 40 words, compared exactly
+  with `--expect`, with a loud warning when a new identity borrows a trusted one's name. Carrying the `.pub` file on
+  a pad from a meeting is the strongest way.
 - **Size hidden** like a Native container (powers of two, at least 1 MiB).
 - **Drop bundles** for strangers: one key per period (a week by default) that anyone who trusts the owner may send
-  with, signed by a new identity carried inside the encryption, with an optional reply bundle. A drop key gives up
+  with, signed by a new identity carried inside the encryption, with an optional reply bundle, and a signed drop
+  notice that `--to` checks (the current bundle, keys retired early). A drop key gives up
   forward secrecy for its lifetime, so it is destroyed a grace period after its days end
   ([docs/remote.md](docs/remote.md#drop-bundles-anyone-may-send-without-saying-who-they-are);
-  [an example drop page](https://pnp.regulusarms.com/drop-example.html)).
+  an example drop page for [v2](https://pnp.regulusarms.com/drop-example.html), and the one for the retired
+  [v1](https://pnp.regulusarms.com/drop-example-v1.html)).
 
 ## Options
 
@@ -374,12 +402,13 @@ pnp -d tip.pdf.pnp                              # Bob: decrypted; the signer sho
 | `--meet --self DEV --courier DEV [--from GROUP]`, `--import SELF CYLINDER`, `--move KEYSET --to CYLINDER` | The meeting wizard (with `--from`, the creator's re-meeting of an existing group), the import at home, moving a key set (to the vault) |
 | `--courier-check DEVICE` | Write a whole pnp drive and read it back, once per new drive |
 | `--groups FOLDER`, `--group NAME` | Where pnp looks for your groups (default: mounted drives), and which one to use |
-| `--remote-identity NAME`, `--trust ID.pub`, `--fingerprint FILE` | PNP Remote (computational only): make an identity, trust someone's after comparing its fingerprint, or show a fingerprint |
+| `--remote-identity NAME`, `--trust ID.pub [--expect FP]`, `--fingerprint FILE [--card]` | PNP Remote (computational only): make an identity, trust someone's after comparing its fingerprint (exactly, with `--expect`), or show a fingerprint in hex and words |
 | `--remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub` | A bundle of `N` single-use keys for one correspondent (`--expires DAYS` or `--indefinite`; default a year) |
 | `--to BUNDLE --identity MY.pnp-id FILE...`, `--bundle-info FILE` | Encrypt and sign a remote package with the next key of a bundle (several files go in one package, decrypted into a new folder); show a bundle's owner, recipient, expiry and keys left. Decrypt with `-d` as usual |
 | `--remote-sign FILE --identity MY.pnp-id [--text]`, `--remote-verify SIG [FILE]` | Sign a file (a detached `.pnp-rsig`) or a message (a signed message as text); check either against your trusted identities |
 | `--export-identity ID`, `--trust -` | A public identity as text to share; trust one from pasted text (after comparing its fingerprint) |
 | `--remote-drop N --identity MY.pnp-id` | A drop bundle: `N` keys anyone who trusts you may send with, one per period (`--days D`, default 7; `--start DATE`; `--grace G`, default 7) |
+| `--drop-notice DROP.pnp-drop --identity MY.pnp-id` | A signed drop notice (the current drop bundle, keys retired early) that `--to` reads and checks (`--notice FILE`, or found beside the bundle) |
 | `--to DROP.pnp-drop FILE...` | Send with a drop bundle, signed by a new identity (kept beside the package unless `--forget-identity`; or `--identity`); `--reply N` puts a reply bundle inside |
 | `--retire-drop NAME.pnp-drop.key [--keys N\|N-M]` | Destroy drop keys now |
 | `-V`, `--version` | Print the version |
@@ -512,7 +541,8 @@ make deb                # builds a .deb in build/ (needs dpkg-dev); reproducible
 
 For development: `make sanitize` runs the tests under AddressSanitizer and UndefinedBehaviorSanitizer,
 `make analyze` runs gcc's `-fanalyzer`, cppcheck and clang's scan-build, and `make fuzz-run` fuzzes every parser of
-untrusted input (needs clang). CI runs all of them. `tests/ci-local.sh` runs the whole CI workflow locally (needs
+untrusted input (needs clang). With `-j N` each runs N things side by side, and `make test` runs the suite's parts
+(tests/run.sh) side by side as well. CI runs all of them. `tests/ci-local.sh` runs the whole CI workflow locally (needs
 docker), every job in a fresh container as on GitHub.
 
 ## Disclaimer: if P = NP, build from source
@@ -533,7 +563,8 @@ building from source is the safest way to get pnp:
    (only hardware random sources) and that nothing is sent over the network. Two parts rely on problems being
    hard, and neither touches a Native one-time pad: the optional passphrase lock (`--protect`: src/protect.c,
    kdf.c, blake2b.c, chacha20.c), which only ever adds to the pad's protection, and PNP Remote (src/remote.c,
-   rcli.c, rsign.c, keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c), a separate suite with its own file types. The
+   rlayer.c, rcli.c, rsign.c, words.c, keccak.c, sha512.c, c25519.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c), a separate
+   suite with its own file types. The
    interactive mode (src/tui.c) is the largest file but never touches key bytes: it only reads file headers to
    match files with keys and bundles, then calls the same functions as the command line.
 3. Build it yourself with your distribution's own compiler (`make`, then `sudo make install`).
@@ -553,12 +584,13 @@ MIT. See [LICENSE](LICENSE).
 | [docs/workflow.md](docs/workflow.md) | What to use when, and why: every feature as a short story, from encrypting a file to the meeting, kill cards and PNP Remote |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 | [docs/group.md](docs/group.md) | Pairs and groups: seals, signatures and messages for people who meet in person, the meeting, kill notices, limits |
-| [docs/remote.md](docs/remote.md) | PNP Remote, for people who can't meet: the computational suite, its three worlds, identities, bundles, packages and drop bundles |
+| [docs/remote.md](docs/remote.md) | PNP Remote, for people who can't meet: the computational suite, its three worlds, Remote v2, identities, bundles, packages, drop bundles and drop notices |
 | [docs/remote-design.md](docs/remote-design.md) | Why PNP Remote is built the way it is: six layers, the maths behind each, and what survives better attacks, quantum computers, the collapse of one family of hard problems, or P = NP |
 | [docs/research.md](docs/research.md) | Every paper and standard pnp relies on, and exactly what was taken from each |
 | [docs/code-cylinder.md](docs/code-cylinder.md) | Setting up an encrypted key drive (an external hard disk) to carry with you, and why pnp relies on physical security |
 | [docs/hidden.md](docs/hidden.md) | Hidden files and decoy keys: several files in one container, keys made later that open part of it to an innocent file, and the rules for using them under coercion |
-| [docs/format.md](docs/format.md) | The file formats (containers, ranges and keys, format 002, key shares, keys locked with a passphrase, PNP Remote's files), and how to decrypt without pnp |
+| [docs/format.md](docs/format.md) | The file formats (containers, ranges and keys, format 002, key shares, keys locked with a passphrase), and how to decrypt without pnp |
+| [docs/remote-format.md](docs/remote-format.md) | PNP Remote's file formats: v2's identities, bundles, packages, signatures and drop notices, and the retired v1's |
 | [docs/threat-model.md](docs/threat-model.md) | Who pnp defends against, who it can't, and every assumption the guarantee rests on |
 | [docs/recovery.md](docs/recovery.md) | What an interrupted run can leave behind, and how to recover |
 | [docs/reproducible.md](docs/reproducible.md) | Rebuilding a published package bit for bit, and checking the signed checksums |

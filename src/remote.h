@@ -1,96 +1,129 @@
 /* PNP Remote (the economic-warfare mode): identities, key bundles and remote packages (docs/remote.md,
- * docs/format.md). Computationally secure only, never part of the P = NP claim: for people who can't meet. This
+ * docs/remote-format.md). Computationally secure only, never part of the P = NP claim: for people who can't meet. This
  * file is the formats and the cryptography; rcli.c is the command line (trust store, spent keys, the warning).
  *
  * Every file here has its own magic, none of which a Native (one-time pad) path accepts. */
 #ifndef PNP_REMOTE_H
 #define PNP_REMOTE_H
 
+#include "c25519.h"
+#include "keccak.h"
 #include "frodo.h"
 #include "mceliece.h"
 #include "mlkem.h"
 #include "protect.h"
 #include "rng.h"
+#include "sha512.h"
 #include "slhdsa.h"
+#include "words.h"
 
 #include <stddef.h>
 #include <stdint.h>
 
 #define RM_MAGIC_LEN 8
 #define RM_ID_LEN 16
-#define RM_FP_LEN 32
+#define RM_FP_LEN RS_FP_LEN /* 64 */
 #define RM_LABEL_MAX 64
 
-static const char RM_MAGIC_ID_PUB[RM_MAGIC_LEN] = {'P', 'N', 'P', 'I', 'K', '0', '0', '1'};
-static const char RM_MAGIC_ID_PRIV[RM_MAGIC_LEN] = {'P', 'N', 'P', 'I', 'S', '0', '0', '1'};
-static const char RM_MAGIC_ID_PRIV_P[RM_MAGIC_LEN] = {'P', 'N', 'P', 'I', 'P', '0', '0', '1'};
-static const char RM_MAGIC_BUNDLE[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'B', '0', '0', '1'};
-static const char RM_MAGIC_BKEY[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'S', '0', '0', '1'};
-static const char RM_MAGIC_BKEY_P[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'P', '0', '0', '1'};
-static const char RM_MAGIC_PKG[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'C', '0', '0', '1'};
-static const char RM_MAGIC_PKG2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'C', '0', '0', '2'}; /* several files */
-/* drop bundles (anyone may send with them, docs/remote.md "Drop bundles"): public, private, private locked; and
- * the anonymous packages sent with them, one file or several */
-static const char RM_MAGIC_DROP[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'D', '0', '0', '1'};
-static const char RM_MAGIC_DKEY[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'K', '0', '0', '1'};
-static const char RM_MAGIC_DKEY_P[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'L', '0', '0', '1'};
-static const char RM_MAGIC_DPKG[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'A', '0', '0', '1'};
-static const char RM_MAGIC_DPKG2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'A', '0', '0', '2'};
+/* Remote v2 (docs/remote.md "Remote v2"): three post-quantum KEMs and X25519, Ed25519 beside SLH-DSA in every
+ * signature (both must verify), and one package layout for paired and drop packages with the sender sealed inside.
+ * Remote v1 (SLH-DSA alone, three KEMs, the sender in the clear) was retired in 0.1.1-alpha.13: its layouts stay in
+ * docs/remote-format.md, and pnp recognises its files only to refuse them (rm_retired). */
+static const char RM_MAGIC_ID_PUB2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'I', 'K', '0', '0', '2'};
+static const char RM_MAGIC_ID_PRIV2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'I', 'S', '0', '0', '2'};
+static const char RM_MAGIC_ID_PRIV_P2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'I', 'P', '0', '0', '2'};
+static const char RM_MAGIC_BUNDLE2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'B', '0', '0', '2'};
+static const char RM_MAGIC_BKEY2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'S', '0', '0', '2'};
+static const char RM_MAGIC_BKEY_P2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'P', '0', '0', '2'};
+static const char RM_MAGIC_DROP2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'D', '0', '0', '2'};
+static const char RM_MAGIC_DKEY2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'K', '0', '0', '2'};
+static const char RM_MAGIC_DKEY_P2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'L', '0', '0', '2'};
+static const char RM_MAGIC_ENV[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'E', '0', '0', '2'}; /* every v2 package */
 
-/* identity files: magic, created (LE32 days since 1970), label length (1), label (64, zero-padded), key */
+/* identity files: magic, created (LE32 days since 1970), label length (1), label (64, zero-padded), then the keys:
+ * public, the SLH-DSA public key (64) and the Ed25519 public key (32); private, the SLH-DSA private key (128) and the
+ * Ed25519 seed (32). Protected: magic, protection block, then everything after the magic under ChaCha20. */
 #define RM_ID_META (RM_MAGIC_LEN + 4 + 1 + RM_LABEL_MAX)
-#define RM_ID_PUB_LEN (RM_ID_META + PNP_SLH_PK)
-#define RM_ID_PRIV_LEN (RM_ID_META + PNP_SLH_SK)
-/* protected: magic, protection block, then label/created/key (everything after the magic) under ChaCha20 */
-#define RM_ID_PRIV_P_LEN (RM_ID_PRIV_LEN + PNP_PROTECT_LEN)
+#define RM_ID_PUB2_LEN (RM_ID_META + PNP_SLH_PK + PNP_ED_PK)
+#define RM_ID_PRIV2_LEN (RM_ID_META + PNP_SLH_SK + PNP_ED_SEED)
+#define RM_ID_PRIV2_P_LEN (RM_ID_PRIV2_LEN + PNP_PROTECT_LEN)
 
-/* one key set: the three KEMs' public keys; and its slot: SHA3-256 of each public key (the combiner needs them,
- * and a McEliece private key doesn't hold its 1.36 MB public key), then the three private keys */
-#define RM_SET_PUB (PNP_MCE_PK + PNP_FRODO_PK + PNP_MLKEM_PK)
-#define RM_SLOT (3 * 32 + PNP_MCE_SK + PNP_FRODO_SK + PNP_MLKEM_SK)
+/* A composite signature: Ed25519 (64) || SLH-DSA-SHAKE-256s (29,792), with the same context ctx, over one message's
+ * two digests D = SHA3-512(m) || SHA-512(m) (RM_DG bytes, struct rm_dg): Ed25519 signs "PNP composite v2" ||
+ * LEN8(ctx) || ctx || D, SLH-DSA signs SHA3-512(m) (D's first half) with context ctx. Both must verify. Ed25519's
+ * message carries both digests so that it stays unforgeable while SHA-512 and Ed25519 hold, whatever happens to
+ * SHA-3 (a collision in D is one in both hashes: docs/research.md, hash combiners). */
+#define RM_CSIG (PNP_ED_SIG + PNP_SLH_SIG)
+#define RM_DG 128
+struct rm_dg { /* the two digests of one message, computed in one pass */
+    struct pnp_keccak k;
+    struct pnp_sha512 s;
+#ifdef PNP_XCHECK
+    void *xc; /* OpenSSL's, computed alongside (xcheck.c) */
+#endif
+};
+void rm_dg_init(struct rm_dg *g);
+void rm_dg_update(struct rm_dg *g, const void *in, size_t n);
+void rm_dg_final(struct rm_dg *g, uint8_t d[RM_DG]); /* wipes the state */
+void rm_dg(uint8_t d[RM_DG], const void *in, size_t n);
+
+/* one key set: the four KEMs' public keys (X25519's last); and its slot: SHA3-256 of each post-quantum public key
+ * (the combiner needs them, and a McEliece private key doesn't hold its 1.36 MB public key), then the four private
+ * keys (X25519's last: its public key is recomputed from it, one scalar multiplication) */
+#define RM_SET_PUB2 (PNP_MCE_PK + PNP_FRODO_PK + PNP_MLKEM_PK + PNP_X25519_LEN)
+#define RM_SLOT2 (3 * 32 + PNP_MCE_SK + PNP_FRODO_SK + PNP_MLKEM_SK + PNP_X25519_LEN)
 #define RM_MAX_KEYS 1000
 
-/* public bundle: magic, ID, created, expires (0: never), count, owner's public key, owner's label (1 + 64), the
- * fingerprint of the identity it is for, 3 reserved; then count key sets; then the owner's SLH-DSA signature */
-#define RM_BUNDLE_HDR 200
-/* private bundle: magic, ID, count, expires, the "for" fingerprint (64 bytes); then, when protected, the
- * protection block; then count state bytes (0 unused, 1 spent: its slot is zeroed); then the slots (each under its
- * own ChaCha20 stream when protected) */
-#define RM_BKEY_HDR 64
+/* private bundle: magic, ID, count, expires, the "for" fingerprint (64), zeros to 96 bytes; then, when protected,
+ * the protection block; then count state bytes (0 unused, 1 spent: its slot is zeroed); then the slots (each under
+ * its own ChaCha20 stream when protected) */
+#define RM_BKEY_HDR 96
 
 /* Drop bundles. Key i is for senders from day start + i*days to start + (i+1)*days - 1, and any number of them may
- * use it (the three KEMs are IND-CCA2, so reusing an encapsulation key keeps secrecy; what reuse gives up is
- * forward secrecy for the key's lifetime). Its private half is destroyed grace days after its window ends.
- * Public drop bundle: magic, ID, created, start, days, count, owner's public key, owner's label (1 + 64), grace,
- * zeros to 200 bytes; then count key sets; then the owner's SLH-DSA signature (context "PNP Remote drop bundle
- * v1"). Private drop bundle: magic, ID, count, start, days, grace, zeros to 64 bytes; then as a private bundle
- * (protection block when locked, state bytes: 0 live, 1 destroyed; slots). */
+ * use it (the KEMs are IND-CCA2, so reusing an encapsulation key keeps secrecy; what reuse gives up is forward
+ * secrecy for the key's lifetime). Its private half is destroyed grace days after its window ends. The private drop
+ * bundle: magic, ID, count, start, days, grace, zeros to 64 bytes; then as a private bundle (protection block when
+ * locked, state bytes: 0 live, 1 destroyed; slots). The private drop bundle's header is 96 bytes too (zeros from 40). */
 #define RM_DROP_DAYS_MAX 366
 #define RM_GRACE_MAX 365
 
-/* A drop package is laid out as a remote package (same header), but nothing in it names the sender: the contents
- * start with the sender block, the sender's public identity and the length of an optional reply bundle (a bundle
- * the sender made for the drop's owner), then that bundle, then the file or list and files. After the container's
- * n - 16 bytes come the sender's signature, encrypted (the ChaCha20 stream continues over it), then the tag over
- * header || everything encrypted. The signature covers SHA3-512(header || the decrypted container), context "PNP
- * Remote drop package v1". So the container holds at most RM_DPKG_MAX_N bytes (the signature's 29792 must fit
- * under ChaCha20's 2^32 blocks too). */
-#define RM_SENDER_LEN (PNP_SLH_PK + 1 + RM_LABEL_MAX + 8)
-#define RM_DPKG_MAX_N ((uint64_t)1 << 37)
-#define RM_REPLY_MAX (200 + (uint64_t)RM_MAX_KEYS * RM_SET_PUB + PNP_SLH_SIG)
-
-/* remote package: magic, bundle ID, key index (LE32), McEliece, FrodoKEM and ML-KEM ciphertexts, the container
- * size n (LE64); then n bytes (ChaCha20 of LE64 length || contents || zeros, then the 16-byte tag); then the
- * sender's SLH-DSA signature. The contents: the file (PNPRC001), or the list of files then the files (PNPRC002). */
-#define RM_PKG_HDR (RM_MAGIC_LEN + RM_ID_LEN + 4 + PNP_MCE_CT + PNP_FRODO_CT + PNP_MLKEM_CT + 8)
+/* a package's container: n bytes, from 1 MiB up to ChaCha20's 32-bit block counter (256 GiB; the inner layer's) */
 #define RM_PKG_MIN_N ((uint64_t)1 << 20)
-#define RM_PKG_MAX_N ((uint64_t)1 << 38) /* ChaCha20's 32-bit block counter: 256 GiB */
+#define RM_PKG_MAX_N ((uint64_t)1 << 38)
+
+/* public bundles (paired and drop): a 288-byte header (remote.c has the offsets), N key sets, the owner's composite
+ * signature */
+#define RM_BUNDLE_HDR2 288
+
+/* A package (PNPRE002), paired or drop alike, in two layers (rlayer.c; docs/remote-format.md "Packages"): the clear
+ * header (magic, bundle ID, key number, the four KEMs' ciphertexts (X25519's: the ephemeral public key), n), then the
+ * sealed signature header (inner layer, then outer, each its stream's nonce 1), then its two tags (inner, outer),
+ * then the container (n - 32 bytes: inner layer, then outer), then its two tags (inner, outer). The sealed header
+ * holds the kind (1 one file, 2 several), the sender's public keys and label, and the sender's composite signature
+ * (context "PNP Remote package v2") of the digests D (rm_dg) of clear header || sealed header bytes 0-161 || the
+ * container as it is in the file. Each layer's sealed-header tag covers its own encryption of the sealed header
+ * and is checked before anything in it is read; each layer's container tag covers clear header || its encryption
+ * of the container || its encryption of the sealed header. The contents (after the container's 8-byte length): R
+ * (8), a reply bundle of R bytes, then the file, or the list of files and the files. */
+#define RM2_PKG_HDR (RM_MAGIC_LEN + RM_ID_LEN + 4 + PNP_MCE_CT + PNP_FRODO_CT + PNP_MLKEM_CT + PNP_X25519_LEN + 8)
+#define RM2_SENDER (1 + PNP_SLH_PK + PNP_ED_PK + 1 + RM_LABEL_MAX) /* kind and sender: what D covers */
+#define RM2_SEALED (RM2_SENDER + RM_CSIG)
+#define RM2_STAG 32  /* the sealed header's two tags */
+#define RM2_CTAGS 32 /* the container's two tags, at its end */
+#define RM2_ROOM (8 + RM2_CTAGS) /* a container of n bytes holds n - 40 bytes of contents */
+#define RM2_BODY (RM2_PKG_HDR + RM2_SEALED + RM2_STAG) /* where the container starts */
+#define RM2_BODY_ONE_LAYER (RM2_BODY - 16) /* 0.1.1-alpha.14 and earlier: one sealed-header tag (refused, named) */
+#define RM2_KIND_FILE 1
+#define RM2_KIND_FILES 2
+#define RM2_REPLY_MAX (RM_BUNDLE_HDR2 + (uint64_t)RM_MAX_KEYS * RM_SET_PUB2 + RM_CSIG)
 
 struct rm_id {
     char label[RM_LABEL_MAX + 1];
     int32_t created;
     uint8_t pk[PNP_SLH_PK];
     uint8_t sk[PNP_SLH_SK]; /* private identities only */
+    uint8_t ed_pk[PNP_ED_PK];
+    uint8_t ed_sk[PNP_ED_SEED]; /* private identities only */
     int has_sk;
 };
 
@@ -99,6 +132,7 @@ struct rm_bundle {           /* a public bundle's header (a paired bundle, or a 
     int32_t created, expires; /* expires 0: never; a drop bundle: the last key's last day */
     uint32_t count;
     uint8_t owner_pk[PNP_SLH_PK];
+    uint8_t owner_ed[PNP_ED_PK];
     char owner_label[RM_LABEL_MAX + 1];
     uint8_t for_fp[RM_FP_LEN]; /* zeros in a drop bundle */
     int drop;
@@ -106,11 +140,32 @@ struct rm_bundle {           /* a public bundle's header (a paired bundle, or a 
     uint32_t days, grace;   /* each key's days, and the days its private half is kept after them */
 };
 
-/* SHAKE256("PNP identity v1" || pk), and its printed form: 16 groups of 4 hex digits (79 characters + NUL) */
-void rm_fingerprint(const uint8_t pk[PNP_SLH_PK], uint8_t fp[RM_FP_LEN]);
-void rm_fp_str(const uint8_t fp[RM_FP_LEN], char out[80]);
+/* A retired Remote v1 file, by its first n bytes (its magic): a short name for it ("a Remote v1 identity"...), or
+ * NULL if it isn't one. Readers call it to say why such a file is refused. */
+const char *rm_retired(const void *b, size_t n);
+/* the sentence that follows: where v1 is described, and which pnp still reads it */
+#define RM_RETIRED_NOTE                                                                                               \
+    "Remote v1 was retired in pnp 0.1.1-alpha.13 (its formats are kept in docs/remote-format.md); pnp "               \
+    "0.1.1-alpha.12 and earlier read it"
 
-/* A new identity (SLH-DSA key pair from pnp_rng). 0, or -1 with the reason in err. */
+/* A fingerprint, 64 bytes: SHAKE256(I, 32 bytes) || the first 32 bytes of SHA-512(I), where I = "PNP identity v2"
+ * || SLH-DSA public key || Ed25519 public key. Two hash families side by side, so that finding a second identity
+ * with someone's fingerprint (or two with one) means breaking both (docs/remote.md). Its printed form: 32 groups of
+ * 4 hex digits (159 characters + NUL). */
+#define RM_FP_STR 160
+void rm_fingerprint2(const uint8_t pk[PNP_SLH_PK], const uint8_t ed_pk[PNP_ED_PK], uint8_t fp[RM_FP_LEN]);
+void rm_fp_str(const uint8_t fp[RM_FP_LEN], char out[RM_FP_STR]);
+/* an identity's own fingerprint */
+void rm_id_fp(const struct rm_id *id, uint8_t fp[RM_FP_LEN]);
+
+/* 1 if s is UTF-8 text without control characters (C0, DEL, C1), as a new identity's name must be. Names read from
+ * files aren't held to it (older pnp didn't check), so every name shown is cleaned anyway (rm_shown). */
+int rm_name_printable(const char *s);
+/* a name as pnp shows it: a copy with control characters (C0, DEL, C1) as "?" (pnp_clean); returns out */
+#define RM_SHOWN (RM_LABEL_MAX + 1)
+const char *rm_shown(const char *label, char out[RM_SHOWN]);
+/* A new identity (an SLH-DSA key pair and an independent Ed25519 key, from pnp_rng), named label (1-64 bytes,
+ * rm_name_printable). 0, or -1 with the reason in err. */
 int rm_id_new(struct rm_id *id, const char *label, struct pnp_rng *rng, char *err, size_t errlen);
 /* Writes an identity's public file, and its private file (pp non-NULL with key: protected). */
 int rm_id_write_pub(const struct rm_id *id, const char *path, int force, char *err, size_t errlen);
@@ -122,8 +177,15 @@ typedef int (*rm_unlock_fn)(const struct pnp_protect *pp, uint8_t key[32], char 
 int rm_id_read(struct rm_id *id, const char *path, rm_unlock_fn unlock, char *err, size_t errlen);
 /* A public identity's bytes (as its .pnp-id.pub file holds them), and reading them back (what: a name for messages;
  * PNP Remote's text form, rsign.c, carries them). 0, or -1 with err. */
-void rm_id_pub_bytes(const struct rm_id *id, uint8_t buf[RM_ID_PUB_LEN]);
+void rm_id_pub_bytes(const struct rm_id *id, uint8_t buf[RM_ID_PUB2_LEN]);
 int rm_id_parse_pub(const uint8_t *buf, size_t n, struct rm_id *id, const char *what, char *err, size_t errlen);
+
+/* Composite signatures: signs d with ctx as id (a private identity; SLH-DSA hedged with bytes from rng),
+ * and checks one against the two public keys (1 if both halves verify, else 0). */
+int rm_csign(uint8_t sig[RM_CSIG], const char *ctx, const uint8_t d[RM_DG], const struct rm_id *id,
+             struct pnp_rng *rng, char *err, size_t errlen);
+int rm_cverify(const uint8_t sig[RM_CSIG], const char *ctx, const uint8_t d[RM_DG], const uint8_t pk[PNP_SLH_PK],
+               const uint8_t ed_pk[PNP_ED_PK]);
 
 /* Makes a bundle of count key sets owned by owner (private identity) for the identity whose fingerprint is
  * for_fp, valid until expires (days, 0: never). Writes pub_path and priv_path (protected when pp is set). progress
@@ -164,22 +226,7 @@ int rm_bkey_destroy(const char *path, const struct rm_bkey *k, uint32_t idx, cha
  * them. The number destroyed, or -1 with err. */
 int rm_drop_sweep(const char *path, int32_t today, char *err, size_t errlen);
 
-/* Encrypts the nin files in_paths to out_path for key index idx of the bundle at bundle_path (already checked with
- * rm_bundle_read), signed by sender. One file makes a PNPRC001 package (the file alone); several make a PNPRC002
- * package, which holds their names (each file's last path component) and contents. size: the container's size n
- * (0: automatic, the next power of two holding 8 + the contents + 16, at least 1 MiB). A drop bundle makes a drop
- * package (PNPRA001/2: the sender inside, see above), carrying the public bundle at reply_path when it isn't NULL.
- * 0, or -1 with err. */
-int rm_pkg_encrypt(const char *const *in_paths, int nin, const char *out_path, const char *bundle_path,
-                   const struct rm_bundle *b, uint32_t idx, const struct rm_id *sender, const char *reply_path,
-                   uint64_t size, int force, struct pnp_rng *rng, char *err, size_t errlen);
-
-/* A drop package's sender block: the sender's public identity (in id) and the reply bundle's length. 0, or -1 with
- * err. */
-int rm_sender_parse(const uint8_t b[RM_SENDER_LEN], struct rm_id *id, uint64_t *reply_len, char *err,
-                    size_t errlen);
-
-/* A PNPRC002 package's list of files, inside the container: count (LE32, 2 to RM_FILES_MAX), then for each file
+/* A package's list of files (when it holds several), inside the container: count (LE32, 2 to RM_FILES_MAX), then for each file
  * its name's length (1 byte), the name, its size (LE64). Names are 1-255 bytes without "/" or NUL, never "." or
  * "..", all different. */
 #define RM_FILES_MAX 1000
@@ -197,37 +244,39 @@ void rm_list_free(struct rm_list *l);
 /* 1 if name is acceptable as a file name in a package (see above) */
 int rm_name_ok(const char *name, size_t len);
 
-/* A package's header: which bundle and key; multi: several files; drop: a drop package (PNPRA00x). */
+/* A package's clear header: which bundle and key, and the container's size (one file or several, paired or drop, is
+ * known only once it's opened) */
 struct rm_pkg {
     uint8_t bundle_id[RM_ID_LEN];
     uint32_t idx;
     uint64_t n;
-    int multi, drop;
 };
 int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen);
 
-/* Decrypts the package at pkg_path with its private bundle: checks the signature with sender_pk (the identity
- * the bundle was made for), decapsulates, checks the tag, then writes out_path (or with verify, nothing). For a
- * PNPRC002 package out_path is a new folder holding the files, built under a hidden name beside it and renamed into
- * place only after every check passes; an existing folder is refused, or with force moved aside to
- * out_path.old-N (never deleted). files: the package's file names (several files only; malloc'd, one per line,
- * or NULL). On success, and unless verify, the key's slot is then destroyed in place. key: the protected bundle's
- * key (NULL when it isn't protected). 0 (err may hold a warning), or -1 with err (nothing written, slot
- * untouched). */
-struct rm_drop_info;
-int rm_pkg_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t sender_pk[PNP_SLH_PK],
-                   const uint8_t *key, const char *out_path, int force, int verify, char **files,
-                   struct rm_drop_info *di, char *err, size_t errlen);
+/* ---- packages (PNPRE002) */
 
-/* For a drop package (sender_pk NULL): where its side files go, and what was found. The sender's public identity is
- * written to sender_path, and a reply bundle, when the package holds one, to reply_path (neither with verify). A
- * drop key is never destroyed by decrypting (others may send with it); one whose time is over (window + grace) is
- * destroyed instead, and the package refused. */
-struct rm_drop_info {
-    const char *sender_path, *reply_path; /* in */
-    struct rm_id sender;                  /* out: who signed it (the public identity inside) */
-    int has_reply;                        /* out */
-    int32_t first, last;                  /* out: the key's window */
+/* Encrypts the nin files in_paths to out_path for key index idx of the bundle at bundle_path (already checked with
+ * rm_bundle_read; paired or drop), signed by sender (a private identity), carrying the public bundle at reply_path
+ * inside when it isn't NULL. Several files go in with their names (each file's last path component). size: the
+ * container's size n (0: automatic, the next power of two holding 8 + the contents + 16, at least 1 MiB). 0, or -1
+ * with err. */
+int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, const char *bundle_path,
+                   const struct rm_bundle *b, uint32_t idx, const struct rm_id *sender, const char *reply_path,
+                   uint64_t size, int force, struct pnp_rng *rng, char *err, size_t errlen);
+
+/* What decrypting a package needs and finds. Paired (a private bundle made for one identity): the sender in the
+ * sealed header must have that identity's fingerprint, or the package is refused before its container is read;
+ * drop: whoever signed it is reported. Then pass 1 checks the tag and the signature over the encrypted container
+ * (nothing decrypted), pass 2 decrypts into part files, and the outputs are put in place only if pass 2 read the
+ * same bytes. A paired key's slot is then destroyed; a drop key stays (and one whose time is over is destroyed
+ * instead, the package refused). */
+struct rm_env_info {
+    const char *sender_path, *reply_path; /* in (drop: the sender's public identity; either: the reply bundle) */
+    struct rm_id sender;                  /* out: who signed it */
+    int has_reply, drop, multi;           /* out */
+    int32_t first, last;                  /* out: a drop key's window */
 };
+int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *key, const char *out_path, int force,
+                   int verify, char **files, struct rm_env_info *ei, char *err, size_t errlen);
 
 #endif

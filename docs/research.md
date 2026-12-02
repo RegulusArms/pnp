@@ -147,8 +147,12 @@ Open copy: https://eprint.iacr.org/2016/027
   - Where: src/rng.h, src/rng.c, docs/entropy.md, tests/entropy/.
 - **RFC 7693:** M-J. Saarinen, J-P. Aumasson, "The BLAKE2 Cryptographic Hash and Message Authentication Code
   (MAC)", 2015.
-  - Used: BLAKE2b and its test vectors.
-  - Where: src/blake2b.c, tests/test_kdf.c.
+  - Used: BLAKE2b and its test vectors; since 0.1.1-alpha.15 also its keyed mode (section 2.5: the key length in
+    the parameter block, the key zero-padded to one block and hashed first; section 3.3's reference code), for PNP
+    Remote's outer layer (combiner, keystream, tags).
+  - pnp's changes: the outer keystream compresses the key block once and copies that state for each 64-byte block,
+    which gives the same output as the keyed hash of each block's 9-byte message (checked against hashlib).
+  - Where: src/blake2b.c, src/rlayer.c, tests/test_kdf.c, tests/test_pq.c (test_layers), tests/remote_vectors.py.
 - **RFC 8439:** Y. Nir, A. Langley, "ChaCha20 and Poly1305 for IETF Protocols", 2018.
   - Used: ChaCha20, sections 2.3-2.4.
   - Where: src/chacha20.c, docs/format.md.
@@ -257,8 +261,160 @@ re-reading each against the code is listed in TODO.md.
   TODO.md). What pnp adds on top: a fresh encapsulation per package, so each package has its own ChaCha20 and MAC
   keys from the combiner; keys rotated per period and destroyed after it. Where: src/remote.c, src/rcli.c,
   docs/remote-design.md section 7.
+- **RFC 7748:** A. Langley, M. Hamburg, S. Turner, "Elliptic Curves for Security", RFC 7748, IETF, January 2016.
+  https://www.rfc-editor.org/rfc/rfc7748.
+  - Used (Remote v2): X25519 (section 5): the scalar's clamping (clear bits 0-2 and 255, set bit 254), the u
+    coordinate's top bit masked, the Montgomery ladder with conditional swaps, a24 = 121665, the result
+    x2 * z2^(p-2); the base point u = 9; the all-zero output check (section 6.1) for low-order points.
+  - Checked: the two vectors of section 5.2, the 1,000-iteration test, and section 6.1's two key pairs and shared
+    secret, in tests/test_pq.c; and the `cryptography` package (below) on 8 random key pairs. The vectors were
+    written from knowledge of the RFC; the second one of section 5.2 was copied wrongly at first and corrected from
+    the `cryptography` package's output, so the RFC's text is still to be re-read against them (still to pin).
+  - pnp's changes: X25519 used as a KEM with a fresh ephemeral key per package, its two public keys put raw into
+    the combiner (see X-Wing below); a bundle with any key set's X25519 key of low order is refused as a whole.
+  - Where: src/c25519.c, src/remote.c (bundles, packages).
+- **RFC 8032:** S. Josefsson, I. Liusvaara, "Edwards-Curve Digital Signature Algorithm (EdDSA)", RFC 8032, IETF,
+  January 2017. https://www.rfc-editor.org/rfc/rfc8032.
+  - Used: Ed25519 (section 5.1): the curve -x^2 + y^2 = 1 + d x^2 y^2 with d = -121665/121666; sqrt(-1) =
+    2^((p-1)/4); the base point (y = 4/5, x even); key generation from a 32-byte seed through SHA-512 and clamping
+    (5.1.5); deterministic signing (5.1.6); decoding (5.1.3) with x = u v^3 (u v^7)^((p-5)/8); the extended
+    coordinates and the addition formula of 5.1.4; L = 2^252 + 27742317777372353535851937790883648493. Pure Ed25519
+    only (no Ed25519ph or Ed25519ctx).
+  - Checked: section 7.1's tests 1 and 2 (keys and signatures) and the `cryptography` package on 6 random keys and
+    messages, in tests/test_pq.c. Written from knowledge of the RFC; not yet re-read against it.
+  - pnp's changes: strict verification (S < L, A and R canonical, A not of small order, the cofactorless equation
+    compared by encoding), the rules surveyed by Chalkias, Garillot and Nikolaenko (below), so that a signature has
+    one valid form; signing recomputes the public key from the seed instead of taking it from the caller.
+  - Where: src/c25519.c; composite signatures in src/remote.c (rm_csign, rm_cverify).
+- **FIPS 180-4:** NIST, "Secure Hash Standard (SHS)", FIPS PUB 180-4, August 2015. doi:10.6028/NIST.FIPS.180-4.
+  - Used: SHA-512 (sections 4.1.3, 4.2.3: the 80 round constants, 5.1.2: padding with a 128-bit length, 5.3.5:
+    the initial value, 6.4.2: the computation).
+  - Checked: Python's hashlib on 13 lengths around the 128-byte block, whole and fed in pieces, and the "abc"
+    example, in tests/test_pq.c. Written from knowledge of the standard; not yet re-read against it.
+  - Where: src/sha512.c (Ed25519's hash; and since 0.1.1-alpha.14 the second half of every v2 fingerprint and of
+    every composite signature's digests, src/remote.c).
+- **TweetNaCl:** D. J. Bernstein, W. Janssen, T. Lange, P. Schwabe, "TweetNaCl: a crypto library in 100 tweets",
+  LATINCRYPT 2014, LNCS 8895 (pages and DOI from memory: still to pin).
+  - Used: the field representation mod 2^255 - 19 (16 signed 64-bit limbs of 16 bits), its carry (a floor division
+    by 2^16, the top carry folded back as 38), the reduction to canonical bytes by subtracting p twice with a
+    masked select, the inversion and square-root exponent chains, the Ed25519 scalar multiplication as an addition
+    and a doubling per bit with masked swaps. From knowledge of the library, not re-read for this.
+  - pnp's changes: carries written as exact floor divisions (no shift of a negative number), the scalar reduction
+    mod L done a bit at a time with a masked subtraction instead of TweetNaCl's modL, its own code throughout.
+  - Where: src/c25519.c. That three carries before packing are enough for every input pnp packs is argued in the
+    code's comments; Schoolderman, Moerman, Smetsers and van Eekelen machine-checked TweetNaCl's X25519 (CSF 2021),
+    which is still to read and pin.
+- **X-Wing:** M. Barbosa, D. Connolly, J. D. Duarte, A. Kaiser, P. Schwabe, K. Varner, B. Westerbaan, "X-Wing: The
+  Hybrid KEM You've Been Looking For", IACR Communications in Cryptology, 2024 (also IACR ePrint 2024/039; details
+  from memory: still to pin).
+  - Used: the idea that a Diffie-Hellman shared secret should go into the combiner together with the ciphertext
+    (the ephemeral public key) and the recipient's public key, raw. From knowledge of the paper; not re-read
+    (still to pin, with a comparison of the two combiners).
+  - Where: src/remote.c (combine2).
+- **Chalkias, Garillot, Nikolaenko 2020:** K. Chalkias, F. Garillot, V. Nikolaenko, "Taming the many EdDSAs",
+  Security Standardisation Research (SSR) 2020, LNCS 12529 (pages and DOI from memory: still to pin).
+  - Used: the list of verification choices that make Ed25519 implementations disagree (canonical S, canonical A and
+    R, small-order A and R, cofactored or cofactorless equation), from knowledge of the paper; not re-read (still
+    to pin).
+  - Where: src/c25519.c (pnp_ed25519_verify), tests/test_pq.c's strictness cases.
+- **The `cryptography` package** (Python Cryptographic Authority), version 3.4.8 on the development machine, over
+  OpenSSL: the source of the X25519 and Ed25519 vectors in tests/c25519_vectors.h (tests/c25519_vectors.py, with
+  hashlib for SHA-512, and for the fingerprint and composite-digest vectors).
+- **RFC 10073 (composite ML-DSA):** M. Ounsworth, J. Gray, M. Pala, J. Klaußner, S. Fluhrer, "Composite
+  Module-Lattice-Based Digital Signature Algorithm (ML-DSA) for Use in X.509 Public Key Infrastructure", RFC 10073,
+  IETF, November 2026 (published from draft-ietf-lamps-pq-composite-sigs-19).
+  https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-sigs/. Read on 2026-12-01: sections 1.3, 2.1, 2.2,
+  3.2, 3.3, 4 and 6 of the datatracker text (not the whole document).
+  - Used: the shape of the composite message, M' = Prefix || Label || len(ctx) || ctx || PH(M) with len(ctx) one
+    byte and ctx at most 255 bytes, which both component algorithms sign (section 2.1, signing step 4); the
+    security statement that a composite is EUF-CMA "if at least one of its component algorithms is EUF-CMA secure
+    and the pre-hashed message representative PH is collision resistant" (section 1.3); and the choice of SHA-512
+    as PH for the Ed25519 composites (section 6), matching RFC 8032.
+  - pnp's changes: its own prefix ("PNP composite v2") and no separate label; PH(m) is two digests, SHA3-512(m) ||
+    SHA-512(m), so that the collision-resistance condition above holds while either hash family does (the
+    combiners below), where the RFC uses one hash per composite; the SLH-DSA half signs SHA3-512(m) alone, since
+    SLH-DSA-SHAKE is built from SHAKE256 anyway. Before 0.1.1-alpha.14 both halves signed SHA3-512(m) alone.
+  - Where: src/remote.c (rm_dg, ed_message, rm_csign, rm_cverify), src/rsign.c, tests/test_pq.c (test_composite).
+
+### Hash combiners
+
+Used for Remote v2's fingerprints and composite digests (0.1.1-alpha.14): two hashes side by side, so that a
+weakness in one family (SHA-3 or SHA-2) isn't enough.
+
+- **Fischlin, Lehmann and Pietrzak 2008:** M. Fischlin, A. Lehmann, K. Pietrzak, "Robust Multi-Property Combiners
+  for Hash Functions Revisited", ICALP 2008, LNCS 5126 (DOI 10.1007/978-3-540-70583-3_53 from a search result;
+  pages still to pin). Read: the authors' version, https://ir.cwi.nl/pub/13783/13783A.pdf, abstract and section 1.
+  The full version: "Robust Multi-Property Combiners for Hash Functions", Journal of Cryptology 27(3), 2014
+  (DOI 10.1007/s00145-013-9148-7 from a search result; pages still to pin), IACR ePrint 2016/723 (abstract page
+  read, not the paper).
+  - Used: the concatenation combiner C(M) = H0(M) || H1(M) "preserves the property of being collision-resistant
+    (CR) and target collision-resistant (TCR), because a collision M != M' for the combiner is always also a
+    collision for both components" (section 1), and also preserves the MAC property, but not pseudorandomness
+    (the XOR combiner does that, and doesn't preserve CR). pnp needs only collision resistance (and second
+    preimages, which the same argument covers: a second preimage for C is one for both components) from it.
+  - pnp's changes: none to the combiner; the fingerprint truncates each half to 256 bits, so a broken hash leaves
+    the other's 256-bit half, not a 512-bit one.
+  - Where: src/remote.c (rm_fingerprint2, rm_dg).
+- **Pietrzak 2008:** K. Pietrzak, "Compression from Collisions, or why CRHF Combiners have a Long Output", CRYPTO
+  2008 (LNCS volume, pages and DOI still to pin). Read: the authors' version, https://ir.cwi.nl/pub/13776/13776A.pdf,
+  abstract and section 1.
+  - Used: that a robust black-box combiner for collision resistance can't have an output much shorter than the
+    concatenation's: for two components of output length l, none with output 2l - omega(log l) exists (Theorem 1 as
+    stated in section 1), answering the question of Boneh and Boyen (below) and extending Pietrzak (EUROCRYPT 2007,
+    IACR ePrint 2006/348, abstract read). This is why pnp's fingerprint is 64 bytes rather than 32 with the two
+    hashes mixed.
+  - Where: the fingerprint's length (src/remote.h RM_FP_LEN, src/words.h).
+- **Boneh and Boyen 2006:** D. Boneh, X. Boyen, "On the Impossibility of Efficiently Combining Collision Resistant
+  Hash Functions", CRYPTO 2006, LNCS 4117, pp. 570-583, 2006 (DOI 10.1007/11818175_34, from the PDF's file name).
+  Read: the published version, in full.
+  - Used: concatenation H1(M) || H2(M) is a secure combiner because "any collision on H leads to a collision on
+    both H1 and H2" (property (*), section 1; Definition 1 makes it exact, with advantage 1 for concatenation), and
+    Theorem 1: a black-box combiner that calls each Hi at most once and outputs n < v1 + ... + vl bits can't be
+    proven secure (relative to some H1..Hl the reduction succeeds with probability at most q^2 / 2^(v+1)). Combiners
+    that call a hash more than once are left open there (section 4); Pietrzak 2008 (above) closes most of that gap.
+  - pnp's changes: each half is truncated to 256 bits before concatenating (Theorem 1's case l = 1, also noted in
+    its section 1.1 after Kelsey: truncating a collision-resistant hash need not keep it collision resistant, so the
+    truncated halves are an assumption about SHAKE256 and SHA-512 themselves, as with any 256-bit hash).
+  - Where: src/remote.c (rm_fingerprint2, rm_dg), the fingerprint's length.
+- **Joux 2004:** A. Joux, "Multicollisions in Iterated Hash Functions. Application to Cascaded Constructions",
+  CRYPTO 2004, LNCS 3152, pp. 306-316, 2004 (DOI 10.1007/978-3-540-28628-8_19, from the PDF's file name). Read: the
+  published version, in full.
+  - Used: the limit of concatenation. For an iterated F with an n_f-bit chaining value, 2^t-collisions cost about
+    t * 2^(n_f/2) (section 3), so a collision on F || G costs about n_g * 2^(n_f/2) + 2^(n_g/2) for n_f <= n_g,
+    and a preimage about n_g * 2^(n_f/2) + 2^(n_f) + 2^(n_g) (sections 4.1, 4.2), even when G is a random oracle:
+    the pair is about as strong as its stronger half, not as strong as both together. Section 5: the attack needs
+    collisions on the full internal state, so it doesn't apply to truncations of a hash with a large state.
+  - pnp's reading: the concatenation is a hedge (one hash family broken still leaves the other), not extra
+    strength, and pnp's text claims only the hedge. Both halves are truncations of large-state hashes (SHA-512's
+    512-bit chaining value; SHAKE256's 512-bit capacity), so the multicollision step costs about 2^256 on either,
+    no less than a birthday search on a 256-bit half. That the sponge's capacity plays the chaining value's part
+    here is pnp's reasoning, not a claim of the paper (which treats Merkle-Damgard iteration).
+  - Where: docs/remote.md (the SHAKE256 row's explanation), docs/remote-format.md (fingerprints).
 - **OpenSSL 3.5.5** (27 January 2026), the system library on the development machine: the source of the SLH-DSA
   and ML-KEM vectors in tests/pq_vectors.h (tests/pq_vectors.py).
+
+### Implementation independence (two layers, 0.1.1-alpha.15)
+
+- **NSA, Commercial Solutions for Classified (CSfC).** Seen only as excerpts in web search results on 2026-12-01;
+  nsa.gov refused automated fetches of the documents themselves (HTTP 403), so none was read in full: **still to
+  pin**, with exact titles, versions and wording. What the excerpts said: the CSfC threat factsheet gives the reason
+  for two layers as keeping an adversary from exploiting a single cryptographic implementation to compromise both
+  layers; the Mobile Access Capability Package (May 2019) allows inner and outer components from the same
+  manufacturer only where NSA has determined they meet its implementation independence criteria, and says the outer
+  and inner endpoints must not use the same operating system; the CSfC Components List asks a manufacturer to show
+  sufficient independence in the code base and cryptographic implementations of each layer; the Data-at-Rest
+  Capability Package (v5.1.0, March 2026) names designs pairing an outer and an inner layer, for example SWFDE/FE
+  (software full-disk encryption outside, file encryption inside).
+  - Used: the reasoning only (layers should fail independently in code, not only in mathematics), for splitting
+    Remote's KEMs into two layers on different primitives, running each in its own process, and the wording
+    "CSfC-shaped, not CSfC-approved" for pnp's layers and for pnp + LUKS at rest. No CSfC requirement is claimed met.
+  - Where: src/rlayer.c, docs/remote.md ("Two layers"), docs/threat-model.md (section 9).
+- **liboqs 0.16.0** (Open Quantum Safe, https://github.com/open-quantum-safe/liboqs, tag 0.16.0) and **OpenSSL 3.5**
+  (libcrypto): the second implementations the cross-check build compares with at run time. liboqs is built with
+  only the three KEMs (tests/xcheck/liboqs.sh); its `OQS_randombytes_custom_algorithm` hook hands it the random
+  bytes pnp drew, as tests/oqs_vectors.c does. Classic McEliece private keys differ in layout (pnp keeps the support,
+  liboqs control bits), so the cross-check regenerates liboqs's from the delta stored in pnp's key.
+  - Where: src/xcheck.c, tests/xcheck/.
 
 ### Background for remote-design.md
 
@@ -285,8 +441,42 @@ where an entry says so; the rest is from knowledge of the paper and still to pin
   for High-Rate McEliece Cryptosystems", IEEE Transactions on Information Theory 59(10), pp. 6830-6844, October
   2013. doi:10.1109/TIT.2013.2272036. Open copy: https://eprint.iacr.org/2010/331.
   - Used: Goppa codes can be told apart from random codes only at rates close to 1, far from mceliece8192128's. The
-    title supports "high rate"; the exact range is still to pin.
+    title supports "high rate"; the exact range is still to pin. Superseded for this question in 2026 (below,
+    "Classic McEliece in 2026"): it is kept as the state of knowledge before then.
   - Where: docs/remote-design.md section 3.1.
+- **Classic McEliece in 2026.** Read on 2026-12-01: the IACR ePrint abstract pages only (each PDF refused the
+  fetch with HTTP 403), so every figure below is the abstract's, and none of the papers' methods were checked.
+  - Ghoshal, Ishai, Jain, Sun, "Quasipolynomial Cryptanalysis of the McEliece Cryptosystem (or: PIR Meets McEliece)",
+    IACR ePrint 2026/1630 (received 2026-08-07, revised 2026-08-27), https://eprint.iacr.org/2026/1630. Used: a
+    classical n^O(log n) distinguisher for Goppa-McEliece that the abstract says applies to all Classic McEliece
+    parameter sets considered in the NIST process, with "improved (though not yet practical)" concrete estimates;
+    heuristic key recovery. No figures in the abstract.
+  - K. Vedenev, "Extending Distinguishing to Key Recovery for Subfield Subcodes of GRS codes", IACR ePrint 2026/1747
+    (received 2026-08-20, last revised 2026-11-13), https://eprint.iacr.org/2026/1747. Used: key recovery from about
+    one run of the distinguisher, "about 2^90 to 2^101 bit operations for Classic McEliece, excluding memory
+    access", heuristic; not broken down by parameter set. The page says the concerns of 2026/1810 don't apply to its
+    latest revision.
+  - M.-J. O. Saarinen, "Bit Operation Cost of 'Holdout' Key-Recovery Attacks Against Classic McEliece", IACR ePrint
+    2026/1786 (received 2026-08-24, revised 2026-09-15), https://eprint.iacr.org/2026/1786. Used: a conditional
+    arithmetic estimate of 2^137.48 bit operations (2^55.18 bits of memory) for mceliece8192128, memory traffic not
+    counted, below NIST's classical reference level for its category.
+  - S. A. Weis, "Improving GIJS Key Recovery for Classic McEliece", IACR ePrint 2026/1984 (version 0.5, revised
+    2026-10-06), https://eprint.iacr.org/2026/1984. Used: one run of the attack at 2^89 to 2^98 bit operations with
+    free memory, 2^107 to 2^117 with square-root memory cost (the author's best estimate), 2^117 to 2^128 under the
+    Classic McEliece guide's rule, across the five parameter sets (not given per set in the abstract); four
+    heuristic assumptions tested on small keys; "None of this is close to practical, and a run at full size cannot
+    be tested."
+  - D. Apon, "An Algebraic-Geometry Lower Bound against the ePrint:2026/1747 McEliece Key-Recovery Attack", IACR
+    ePrint 2026/1810 (2026-08-28), https://eprint.iacr.org/2026/1810. Used: under a stated nondegeneracy condition,
+    Vedenev's algorithm (as then written) needs more than 259 held positions for mceliece8192128 and costs more than
+    2^1500 bit operations there.
+  - T. Hemmert (BSI), "Key recovery for the McEliece cryptosystem using higher-order vanishing", IACR ePrint
+    2026/1339 (2026-07-02), https://eprint.iacr.org/2026/1339. Read but not used: a separate key-recovery approach,
+    conjectured to apply to Classic McEliece's sets at a cost the abstract calls still significantly higher than
+    their target level.
+  - Still to pin: a BSI statement on Classic McEliece (said to be from October 2026: security lower than assumed, no
+    practical attack on the TR-02102-1 parameter sets) wasn't found on bsi.bund.de; the papers' full texts.
+  - Where: docs/remote-design.md section 3.1 and its degradation table.
 - **Grover 1996:** L. K. Grover, "A fast quantum mechanical algorithm for database search", Proceedings of the 28th
   Annual ACM Symposium on Theory of Computing (STOC '96), pp. 212-219, 1996. doi:10.1145/237814.237866. Open copy:
   https://arxiv.org/abs/quant-ph/9605043.

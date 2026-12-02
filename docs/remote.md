@@ -18,12 +18,12 @@ pnp names each way of protecting a file by the kind of security it gives, not by
 | --- | --- | --- |
 | PNP Native | Pads exchanged in person: one-time pad + one-time MAC. The reason pnp exists. | INFORMATION-THEORETIC CONFIDENTIALITY |
 | PNP Protected | `--protect`: a memory-hard KDF over a passphrase, an extra lock on a Native key. | COMPUTATIONAL SECURITY |
-| PNP Remote | Three key encapsulations combined, single-use keys, signed packages. Drop bundles: keys anyone may send with, one per period. | COMPUTATIONAL SECURITY |
+| PNP Remote | v2: four key encapsulations combined (three post-quantum, plus X25519), single-use keys, every signature made with both SLH-DSA and Ed25519, the sender sealed inside every package. Drop bundles: keys anyone may send with, one per period. (v1, three key encapsulations and SLH-DSA alone, was retired in 0.1.1-alpha.13.) | COMPUTATIONAL SECURITY |
 
 Native's guarantee holds when the pad is uniformly random, at least as long as the file, never reused, kept secret
 in transit and in storage, and the computers at both ends aren't compromised.
 
-Every remote file has its own magic (docs/format.md), so no remote package can be mistaken for a Native ciphertext,
+Every remote file has its own magic ([remote-format.md](remote-format.md)), so no remote package can be mistaken for a Native ciphertext,
 and every remote encrypt and decrypt says which profile it is.
 
 ## Three worlds
@@ -87,12 +87,216 @@ an attacker nothing). So each sacrifice PNP Remote makes names the attack it mak
 | Each key generated from its own randomness (its own code, its own lattice) | No precomputation shared across keys |
 | An unstructured lattice (FrodoKEM) beside a structured one (ML-KEM) | A hedge against attacks that use ring or module structure |
 | Hash-based signatures (SLH-DSA) | Forging needs a break of the hash function, not of any number-theoretic problem |
+| v2: X25519 as a fourth key encapsulation (+32 bytes per key set and per package, under a millisecond) | A third family of hard problem (elliptic-curve discrete logarithms), so a classical attacker must break codes, lattices **and** curves; and a fourth, separate implementation, so a flaw shared by pnp's three post-quantum KEMs isn't enough |
+| v2: Ed25519 beside SLH-DSA in every signature (+32 bytes per identity, +64 per signature) | Forging needs both broken: a flaw in pnp's own SLH-DSA, or a weakness of SHAKE256, isn't enough while Ed25519 (and SHA-512, a different hash design) holds against a classical attacker |
+| v2: the sender's identity and signature sealed inside every package | Telling who sent a package, or testing a suspect's public key against it, needs the package's key: the same four KEMs |
+| Two layers, each with its own combiner, cipher and tags, each in its own process (+16 bytes per package; the outer BLAKE2b keystream is slower than ChaCha20, and decrypting passes the container through the outer layer twice) | One programming mistake in a combiner, cipher or tag isn't enough, and neither is reading one layer's memory: an attacker needs a flaw in each layer's code, or all four KEMs broken |
 | Drop keys rotated every period (a week by default), private halves destroyed after it | Limits what one stolen or broken drop key opens to one period's packages (a drop key gives up single use, see below) |
 
 Costs that would fall only on the user (slow key generation for its own sake, cipher cascades on the file itself)
 are left out.
 
+## Remote v2: hard to trace, hard to fake, hard to break
+
+Remote v2 (since 0.1.1-alpha.11, and the only version since 0.1.1-alpha.13) keeps v1's model and changes its formats
+([remote-format.md](remote-format.md)). "Hard", never "impossible": every line is computational and rests on
+something named.
+
+| | Means | Carried by | Rests on |
+| --- | --- | --- | --- |
+| Hard to trace | an observer can't read who sent a package from it, or whether it was sent with a paired bundle or a drop bundle | the sealed signature header, one package magic, the same size for paired and drop packages, size buckets, random bundle IDs | the package key staying secret (the four KEMs) |
+| Hard to fake | nobody passes as someone else, sends a package the recipient accepts without being its intended sender, or passes one package off as another | fingerprints checked out of band, composite Ed25519 + SLH-DSA signatures (both must verify) over the encrypted container and the header (recipient's bundle, key, all four ciphertexts), bundles made for one identity, the tag | SLH-DSA (SHAKE256) **or** Ed25519 (SHA-512) holding, SHAKE256 **or** SHA-512 for the fingerprints, and the sender's private identity staying private |
+| Hard to break | the contents stay secret | four KEMs (codes, two kinds of lattice, curves) in two layers, each with its own combiner, cipher and tags, each in its own process; single-use paired keys, slots destroyed after use | one of the four KEMs holding, with its layer's combiner (SHAKE256 inside, BLAKE2b outside) and cipher (ChaCha20 inside, BLAKE2b outside) |
+
+**What "hard to trace" doesn't cover.** Every package carries its bundle's ID and its key's number in the clear (the
+recipient needs them to find the private key). So packages sent with one bundle can be linked to each other and
+counted, and anyone who has seen a paired bundle (it names its owner, and the identity it was made for) can tell from
+a package who sent it and to whom. A drop package names only the drop bundle, so its sender stays hidden either way.
+Replacing the clear ID and number with a random tag per key is on the list (TODO.md).
+
+None of the three survives a practical P = NP algorithm: v2 changes nothing there, and nothing public-key does.
+
+**What the curve adds, and what it doesn't.** Against a quantum computer X25519 and Ed25519 fall (Shor's algorithm),
+and the three post-quantum KEMs and SLH-DSA carry the whole load, as in v1. They are there for the other failures:
+
+| If... | Remote v1 (retired) | Remote v2 |
+| --- | --- | --- |
+| better attacks arrive | holds while one of three KEMs holds | holds while one of four holds |
+| a quantum computer arrives | about 128-bit security | the same (X25519 and Ed25519 gone) |
+| one family of hard problem collapses | holds | holds |
+| codes and lattices both collapse, to a classical attacker | falls | holds while X25519 holds |
+| a flaw shared by pnp's three post-quantum implementations | falls | holds while X25519 holds |
+| a flaw in pnp's SLH-DSA (forgery) | signatures fall | hold while Ed25519 holds (classical attacker) |
+| a coding mistake in pnp's combiner, cipher or MAC (a wrong length, offset or input) | falls | holds while the other layer's code is right and one of its KEMs holds (since 0.1.1-alpha.15) |
+| SHAKE256 weakened (signatures, fingerprints) | fall | hold while Ed25519 and SHA-512 hold |
+| SHA-512 weakened | not used | hold while SLH-DSA and SHAKE256 hold |
+| practical P = NP | falls | falls |
+
+The SHAKE256 row holds because Ed25519 signs two digests of what is signed, SHA3-512 and SHA-512 side by side, and
+every fingerprint is a SHAKE256 half and a SHA-512 half side by side (64 bytes, 40 words): forging either then means
+a collision, or a second preimage, in both hash families at once (concatenation keeps collision resistance while
+either hash has it; docs/research.md, hash combiners). With one hash broken outright, a fingerprint is as strong as
+the other's 256-bit half. The pair is a hedge, not extra strength: two hashes side by side are about as strong as the
+stronger one, not as both together (Joux, CRYPTO 2004). Until 0.1.1-alpha.13 Ed25519 signed the SHA3-512 digest alone and fingerprints were
+SHAKE256 alone, so this row didn't yet hold.
+
+Until 0.1.1-alpha.14, SHAKE256 was the one key combiner: a weakness that broke it as a random oracle would have
+exposed every package. Since 0.1.1-alpha.15 there are two (below): SHAKE256 for the inner layer, BLAKE2b for the
+outer, so such a weakness exposes one layer.
+
+**Packages.** Paired and drop packages share one layout and one magic (`PNPRE002`). After the clear header (bundle
+ID, key number, the four ciphertexts, the container size) comes the **sealed signature header**: the kind of
+contents (one file or several), the sender's public keys and name, and the sender's composite signature, all
+encrypted with the package key, and followed by a **tag of its own** (a one-time MAC under a key from the same
+derivation), which the recipient checks before reading a byte of it. The signature covers the clear header, the
+sender's keys and name, and the **encrypted** container, so the recipient checks it before decrypting anything. Signing the header ties the
+signature to this bundle, this key and these ciphertexts: the recipient can't re-encrypt a signed package to someone
+else as if it had been sent to them, and an outsider can't swap the signature, which is sealed and under the tag
+(docs/research.md, Davis 2001).
+
+Receiving goes in this order: the private bundle; the four decapsulations; the sealed header's tag (any change to
+the sealed header gives this one error, so the errors can't be used to read it byte by byte); the sealed header (for
+a paired bundle, the sender must be the identity the bundle was made for, or the package is refused before its
+container is read; no error repeats a name from the sealed header before the signature checks out);
+**pass 1**, one read of the encrypted container to check the tag and then both signatures, decrypting nothing;
+**pass 2**, decrypting into hidden part files, which are put in place only if pass 2 read exactly the bytes pass 1
+checked. No plaintext from an unauthenticated package is written anywhere, at the price of reading the package
+twice. Replies work on paired packages too now (`--reply N`).
+
+## Two layers: different code, not only different mathematics
+
+The four KEMs are independent **mathematically**: a breakthrough against lattices says nothing about codes or curves.
+Until 0.1.1-alpha.14 they were not independent **in code**: all four secrets met in one SHAKE256 combiner, which keyed
+one ChaCha20 stream and one MAC. One programming mistake there (an input dropped or cut short, a key passed twice, a
+wrong offset) would have exposed every package however strong the KEMs, and every package would still have
+decrypted fine, so nothing would have shown it. This was tried: a combiner that took 32 of its 128 secret bytes (so
+McEliece's secret only) passed all of pnp's 247 Remote checks.
+
+Since 0.1.1-alpha.15 the four KEMs are split between **two layers**, one encrypting inside the other
+([remote-format.md](remote-format.md) gives the bytes):
+
+| Layer | KEMs | Combiner | Cipher | Tags |
+| --- | --- | --- | --- | --- |
+| Inner | FrodoKEM, ML-KEM | SHAKE256 | ChaCha20 | pnp's one-time MAC |
+| Outer | Classic McEliece, X25519 | keyed BLAKE2b (no SHA-3) | BLAKE2b keystream | keyed BLAKE2b |
+
+Reading a package needs both layers' keys, and each layer's key needs both of its KEMs broken, so the mathematics is
+unchanged: all four must fall. What changes is that a mistake in one layer's combiner, cipher or tag code now
+exposes that layer only; the other still stands on its own two KEMs and its own code. The outer layer avoids SHA-3
+on purpose: pnp's three post-quantum KEMs all use pnp's Keccak inside, so if that one file were wrong, X25519's
+secret still reaches the outer key through BLAKE2b. (BLAKE2b's round comes from ChaCha's, so the two ciphers are
+related designs in different code; what is diversified here is the code, not the mathematics.)
+
+**Each layer in processes of its own.** At the very start of a run that reads or makes a package (and of every
+interactive session), before a passphrase is typed, a key file read or an identity unlocked, pnp starts one process
+per layer. Each of these **layer parents** never touches package data: for every package it starts a **worker**, a
+fresh copy of itself, which gets that layer's private keys (or public keys, when encrypting), decapsulates, makes its
+keys, encrypts or decrypts the chunks the main process passes it, then wipes everything and exits. **The layer keys
+never exist in the main process**, which reads and writes the files, signs and checks signatures, and parses what
+comes out, and **a worker never holds anything of the main process's secrets**: it was copied from a parent that was
+started before they existed. Whatever the KEMs' code leaves behind on a worker's stack goes when the worker exits, so
+the next package (hours later, in an interactive session) is decoded in a clean process. Each layer process closes
+every file but its two pipes (and, for encrypting, the hardware random sources, which are opened and start-up
+tested before the layers are started), and runs under its own seccomp filter: reading and writing those, memory and
+`getrandom`, nothing else, not even opening a file; a parent may also start and wait for its workers, a worker can't.
+A memory bug in one layer's code, or in the main process's parsing of a package's contents, can then not read the
+other layer's key. If a layer process stops, or a random source fails its health test in one, that package fails,
+nothing is written, and the layer processes aren't used again in that run ("restart pnp"). Every message between the
+processes carries a counter, so a message read out of order stops the run rather than being taken for another.
+
+0.1.1-alpha.15 started the layer processes for each package by copying the main process after the private bundle's
+slot was read and decrypted (and, when sending, after the identity was unlocked): each layer process then held a
+copy of the other layer's private keys too, and the separation didn't hold. Since 0.1.1-alpha.16 the order is the
+fix: the layer processes are copied from the main process before any of that exists. As a second line, the slot, a
+locked bundle's key and every private identity are kept in memory that is wiped in any process copied after it was
+filled.
+
+What is still shared: the main process holds the slot's private keys briefly when reading a private bundle (until it
+hands each layer its two and wipes them), and your identity's private key when signing; the random sources (rng.c);
+and one author wrote both layers.
+
+**The cross-check build.** `make xcheck` builds `build/pnp-xcheck`, which does all of PNP Remote's cryptography a
+second time with liboqs (Classic McEliece, FrodoKEM, ML-KEM) and OpenSSL 3.5 (SHA-3, SHA-512, BLAKE2b, ChaCha20,
+X25519, Ed25519, SLH-DSA), from their own results where it can (a layer's keys are recomputed from liboqs's shared
+secrets, not pnp's), and stops as soon as the two disagree: key generation, encapsulation and decapsulation, both
+combiners, every chunk of both keystreams, every tag, the digests and both halves of every signature. pnp's one-time
+MAC has no library version; it is recomputed by plain double-and-add. This catches a wrong answer anywhere on the
+path, not a timing leak. It is never part of pnp or its package, which stay libc only: it is for whoever wants a
+second opinion at run time, built from source:
+
+```
+tests/xcheck/liboqs.sh          # liboqs 0.16.0, the three KEMs only, into .oqs/ (needs git, cmake)
+make xcheck                     # needs libssl-dev (OpenSSL 3.5 or newer)
+build/pnp-xcheck -V             # names the libraries it compares with
+```
+
+It reads and writes exactly the same files as pnp. CI builds it and runs `tests/xcheck/run.sh`, which also makes
+each comparison fail in turn to show the run then stops.
+
+This follows the reasoning of the NSA's Commercial Solutions for Classified programme, which layers two independent
+encryptions so that a flaw in one implementation can't expose both, and wants the layers' code bases independent.
+pnp's layers are CSfC-shaped, not CSfC-approved: one author wrote both, and the algorithms aren't CNSA 2.0's
+(docs/threat-model.md, "One code base").
+
+**Identities, fingerprints in words.** A v2 identity holds an SLH-DSA and an Ed25519 key pair, made independently;
+its fingerprint covers both, twice: SHAKE256 and SHA-512 of "PNP identity v2" || both public keys, 32 bytes of each
+(64 bytes). pnp shows every fingerprint twice, together: as 128 hex digits and as **40 words** from the EFF large
+word list (the same 512 bits in base 7776, no shortening), easier to print, read aloud or recognise. A name is 1-64
+bytes of UTF-8 text without control characters; pnp shows every name it reads with control characters as `?`, so a
+name can't move the cursor or rewrite the lines around it. `--fingerprint --card` prints the block an owner
+publishes:
+
+```
+PNP Remote identity: Jane Reporter
+Fingerprint (v2):
+  63fb 7884 d665 6cd6 7424 0719 7096 6f16
+  fbd4 f9c0 f406 74df 3741 d652 6ac6 3b88
+  a4e2 8bb5 7283 1230 30f7 c064 a410 58e9
+  c2cc 01a7 eefe 92a3 3fb7 59b8 d564 0441
+In words:
+  agreeable handed estate eradicate
+  reemerge vascular freeing blimp
+  submitter parakeet backer registrar
+  ceramics pagan sloped repeater
+  tantrum thriving pasty coerce
+  matchbox drained floss recycling
+  zesty snack crushed unstylish
+  denial rotting pliable zoologist
+  gratify overlaid rocker landscape
+  mardi scrap repayment chloride
+```
+
+**Checking a fingerprint exactly.** `pnp --trust FILE --expect "FINGERPRINT"` compares the identity's fingerprint
+with one from a second source (hex or words, pasted or typed), exactly, and refuses on any difference before asking
+for `yes`; several `--expect`, from several sources, must all match. A drop owner has to publish in the open, and a
+stranger has nobody to call: whoever controls the page the source downloads from can replace the identity and the
+bundle together. What a source has to verify is one fingerprint, the owner's, against somewhere that page doesn't
+control (a printed card, a column, a profile); everything else is signed by it. When a new identity has the name of
+one you already trust but another key (a second "Jane Reporter"), pnp says so loudly, in `--trust`, `--to`,
+`--bundle-info`, `--remote-verify` and when decrypting a drop package.
+
+**Drop notices.** `pnp --drop-notice DROP.pnp-drop --identity MY.pnp-id` writes `DROP.pnp-drop.notice`, a signed
+message pnp can also read: the owner's fingerprint, the current drop bundle (its ID and SHA3-256), its keys, and the
+keys retired early (taken from the private drop bundle). The owner publishes it beside the bundle and makes a new
+one whenever keys are retired or the bundle is replaced. `--to` reads it (beside the bundle, or `--notice FILE`):
+it refuses a bundle the notice doesn't name, a notice changed after signing or signed by someone else, and today's
+key if the notice says it was retired; it shows the notice's date, so an old one is visible. Without a notice, `--to`
+says it couldn't check. A notice can't prove it is the latest: the owner's publishing it, and its date, do that.
+
+**Remote v1, retired.** Since 0.1.1-alpha.13 pnp neither makes nor reads Remote v1 files: identities, bundles, drop
+bundles, packages, signatures, and the upgrade statements that carried a v1 identity's trust over to v2. Each is
+refused by its magic, with a message saying v1 was retired and that pnp 0.1.1-alpha.12 and earlier read it.
+`--remote-format` and `--upgrade-identity` are refused the same way. The reason: while pnp read both versions, a v1
+file signed with the SLH-DSA key of an identity trusted only as v2 was accepted on that key alone, so against an
+SLH-DSA forgery, the case v2's Ed25519 half is there for, v1 was a way around it. Now every signature pnp accepts
+is a composite one. Whoever still has a v1 identity makes a new one (`pnp --remote-identity`), and each
+correspondent checks its fingerprint as for any new identity. v1's design (below) and its byte layouts
+([remote-format.md](remote-format.md)) stay documented, for the record and because v2 is built on them.
+
 ## How it works
+
+What follows is v1's design, which v2 keeps except where the section above says otherwise (v1 itself is retired:
+pnp no longer makes or reads its files).
 
 **Identities.** Each person makes an identity: an SLH-DSA-SHAKE-256s key pair (`NAME.pnp-id`, private;
 `NAME.pnp-id.pub`, public). Its **fingerprint** is SHAKE256("PNP identity v1" || public key), 32 bytes, shown as
@@ -206,7 +410,7 @@ doesn't decide how files travel (a web page, a mailbox, a drive): pnp works on f
 
 **Drop keys, reused within a period.** A drop bundle holds N keys, each for a period of days (7 by default): key 1
 for the first period, key 2 for the next, and so on. Everyone sending in a period uses that period's key. Reusing
-an encapsulation key is what the three KEMs are built for: each is designed to be IND-CCA2 secure, which means
+an encapsulation key is what the KEMs are built for: each is designed to be IND-CCA2 secure, which means
 many messages to one key stay secret. What reuse gives up is **forward secrecy within the period**: whoever takes
 the private drop bundle before a key is destroyed can read every package sent with that key. So keys are rotated,
 and each key's private half is destroyed a grace period after its days end (7 days by default, for packages that
@@ -221,7 +425,8 @@ can pick the same key, and the second package is then lost without its sender ev
 locks it). The public drop bundle carries the owner's public identity and is signed by it.
 
 **Sending.** `pnp --to NAME-drop-....pnp-drop FILE...`, with the owner's identity trusted first (`pnp --trust`,
-after checking the fingerprint against a second source: a printed card, a column, a profile). pnp takes the key for
+after checking the fingerprint against a second source: a printed card, a column, a profile; `--expect` compares
+it exactly). pnp checks the drop notice beside the bundle, if there is one (Remote v2, above), and takes the key for
 today. With no `--identity`, it makes a **new identity for this package** and signs with it:
 
 - kept beside the package as `FILE.pnp.sender.pnp-id`, so the sender can show later that they sent it (by signing
@@ -233,8 +438,9 @@ today. With no `--identity`, it makes a **new identity for this package** and si
 owner, which travels inside the package. The sender keeps its private half (`FILE.pnp.reply.pnp-bundle.key`), so the
 owner can answer without ever learning who the sender is.
 
-**What's in a drop package.** The same header as a remote package (bundle ID, key number, the three ciphertexts,
-the container size) and the same combiner, cipher and container. Inside the container, before the files: the
+**What's in a drop package.** Exactly what's in any v2 package (above): the sender and signature in the sealed
+header, the reply bundle at the start of the contents. In the retired v1: the same header as a remote package (bundle ID,
+key number, the three ciphertexts, the container size) and the same combiner, cipher and container. Inside the container, before the files: the
 sender's public identity and the reply bundle. After the container: the sender's SLH-DSA signature, **encrypted**,
 then the integrity tag over everything. Nothing in the clear names the sender, and the signature can't be tested
 against a suspected sender's public key without decrypting first. The signature covers the header and everything
@@ -242,8 +448,9 @@ decrypted, so it belongs to this one package: the owner can't re-encrypt the sig
 they had been sent to them (docs/research.md, Davis 2001).
 
 **Receiving.** `pnp -d FILE.pnp` finds the private drop bundle (`-k`, beside the package, the current folder; the
-interactive mode also looks on the code cylinder), decrypts, checks the tag, then checks the signature against the
-identity inside. Only when all pass is anything written: the file (or folder), the sender's public identity as
+interactive mode also looks on the code cylinder) and checks the package: the tag and the sealed signature over the
+encrypted container, before decrypting (the retired v1 decrypted first, then checked the tag, then the signature
+against the identity inside). Only when all pass is anything written: the file (or folder), the sender's public identity as
 `FILE.from.pnp-id.pub`, and the reply bundle as `FILE.reply.pnp-bundle` if there was one. pnp says who signed: a
 trusted identity by name, otherwise "an identity you don't trust" with its name and fingerprint (anyone can pick
 any name). The drop key isn't destroyed: others may still send with it. To answer, the owner trusts the sender's
@@ -252,21 +459,23 @@ compare it with) and sends with the reply bundle: `pnp --to FILE.reply.pnp-bundl
 
 **Retiring keys early.** `pnp --retire-drop NAME.pnp-drop.key [--keys N | N-M]` destroys keys now (all live keys
 by default), for example when the computer holding the private drop bundle may have been compromised. Senders still
-have the public drop bundle, which stays validly signed, so the owner has to tell them: publish a new drop bundle,
-and say which keys are retired (`pnp --remote-sign --text` makes a signed statement). pnp doesn't read such
-statements yet: a format it could check before sending is planned (TODO.md).
+have the public drop bundle, which stays validly signed, so the owner has to tell them: publish a new drop notice
+(`pnp --drop-notice`, above), which `--to` reads and checks before sending.
 
 [An example of a journalist's drop page](https://pnp.regulusarms.com/drop-example.html) shows how the pieces fit:
-the identity and its fingerprint, the current drop bundle, and a signed statement.
+the identity and its fingerprint in hex and words, the current drop bundle, and its drop notice. [The same page for
+Remote v1](https://pnp.regulusarms.com/drop-example-v1.html), now retired, is kept for the record: it shows the v1
+pieces, with a free-form signed statement in place of the notice, and its commands work only with pnp
+0.1.1-alpha.12 and earlier.
 
 ## Commands
 
 ```
-pnp --remote-identity NAME [--protect]                 # NAME.pnp-id + NAME.pnp-id.pub; prints the fingerprint
-pnp --trust THEIR.pnp-id.pub                            # after comparing the fingerprint, type yes
-pnp --fingerprint FILE                                  # an identity's or a bundle owner's fingerprint
+pnp --remote-identity NAME [--protect]                 # NAME.pnp-id + NAME.pnp-id.pub (v2); prints the fingerprint
+pnp --trust THEIR.pnp-id.pub [--expect FP]...           # after comparing the fingerprint, type yes
+pnp --fingerprint FILE [--card]                         # an identity's or a bundle owner's fingerprint, hex and words
 pnp --remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub [--expires DAYS | --indefinite] [--protect]
-pnp --to BUNDLE --identity MY.pnp-id [--size N] FILE   # FILE.pnp, a signed remote package
+pnp --to BUNDLE --identity MY.pnp-id [--size N] [--reply N] FILE  # FILE.pnp, a signed remote package
 pnp --to BUNDLE --identity MY.pnp-id A B C              # A+2.pnp: three files in one package (-o to name it)
 pnp -d FILE.pnp [-k NAME.pnp-bundle.key]                # decrypt; the key is destroyed after
 pnp --verify FILE.pnp                                   # check only; the key is kept
@@ -278,9 +487,10 @@ pnp --export-identity MY.pnp-id.pub [-o FILE]           # the public identity as
 pnp --trust -                                           # paste someone's identity text, then type yes
 pnp --remote-drop N --identity MY.pnp-id [--days D] [--start DATE] [--grace G] [--protect]
                                                         # a drop bundle: NAME-drop-START-TAG.pnp-drop (+ .key)
-pnp --to DROP.pnp-drop [--identity MY.pnp-id | --forget-identity] [--reply N] FILE...
+pnp --to DROP.pnp-drop [--identity MY.pnp-id | --forget-identity] [--reply N] [--notice FILE] FILE...
                                                         # a drop package (signed by a new identity unless --identity)
 pnp --retire-drop NAME.pnp-drop.key [--keys N|N-M]      # destroy drop keys now
+pnp --drop-notice DROP.pnp-drop --identity MY.pnp-id    # DROP.pnp-drop.notice: current bundle, retired keys
 ```
 
 In the interactive mode, **R** opens the remote screen: send the file under the cursor (or the files selected with
@@ -292,29 +502,41 @@ clipboard (the OSC 52 escape sequence: xterm, kitty, WezTerm, foot, iTerm2, Wind
 terminals refuse it, then nothing happens), `w` saves it to a file, and `p` prints it on the plain screen to select
 with the mouse. Enter on a remote package decrypts it after the warning screen; Enter on a signature or a signed
 message checks it; Enter on an identity (a file or its text) or a bundle shows its fingerprint or details. The
-remote screen also makes drop bundles and retires drop keys; sending with a drop bundle asks whom to sign as (a new
-identity, kept or not, or one of yours) and whether to include a reply bundle.
+remote screen also makes drop bundles, retires drop keys and makes a drop notice. A retired v1 file is listed as
+"Remote v1 (retired)", and Enter on it only says so. Trusting an identity asks whether you have its
+fingerprint from a second source and, if so, compares it exactly. Sending with a drop bundle asks whom to sign as (a
+new identity, kept or not, or one of yours), and whether to include a reply bundle. The remote screen
+lists identities and bundles from the folder you're browsing, and writes new ones there: to use the ones on your
+code cylinder, browse to it first. Only decrypting also looks on the cylinder by itself.
 
 ## What it rests on
 
 [remote-design.md](remote-design.md) explains, with the maths, how each layer below holds up as computational
 security degrades.
 
-- The three KEMs: Classic McEliece 8192128 (random binary Goppa codes), FrodoKEM-1344-SHAKE (plain Learning With
-  Errors) and ML-KEM-1024 (Module-LWE, FIPS 203). Secrecy holds while at least one of them stays unbroken and the
-  combiner (SHAKE256) behaves like a good hash.
-- SLH-DSA-SHAKE-256s (FIPS 205): signatures (on bundles, packages, files and messages) hold while SHAKE256 does.
-  It is stateless: one identity can sign as often as needed (the standard's bound is 2^64 signatures per key).
-- ChaCha20 for the file, keyed once per package.
-- The integrity check: pnp's Wegman-Carter MAC, with its key from the combiner (so here it is only as strong as
-  the combiner's secrecy).
+- The KEMs: Classic McEliece 8192128 (random binary Goppa codes), FrodoKEM-1344-SHAKE (plain Learning With
+  Errors), ML-KEM-1024 (Module-LWE, FIPS 203) and X25519 (RFC 7748, elliptic-curve Diffie-Hellman, used as
+  a KEM with an ephemeral sender key), in two layers. Secrecy holds while at least one of them stays unbroken and
+  its layer's combiner (SHAKE256 inside, BLAKE2b outside) behaves like a good hash. Classic McEliece is weaker than
+  it was taken to be: structural attacks published in 2026 estimate key recovery well below its claimed level, though
+  none is practical or has been run at full size ([remote-design.md](remote-design.md) section 3.1).
+- SLH-DSA-SHAKE-256s (FIPS 205) and Ed25519 (RFC 8032, strict verification): every signature (on bundles,
+  packages, files and messages) is made with both, both must verify, and forging needs both broken. SLH-DSA
+  is stateless: one identity can sign as often as needed (the standard's bound is 2^64 signatures per key).
+- ChaCha20 (inner) and a keyed-BLAKE2b keystream (outer) for the file, each keyed once per package.
+- The integrity checks: the inner layer's Wegman-Carter MAC and the outer layer's keyed BLAKE2b tag, each with its
+  key from its layer's combiner (so each is only as strong as its combiner's secrecy).
 - Trust: the fingerprint comparison. A swapped `.pub` file that you trust without comparing defeats everything.
 - Single use: the sender's record and the recipient's slot destruction. Copying a private bundle before a slot is
   destroyed keeps that key alive in the copy.
-- Drop keys: IND-CCA2 security of the three KEMs (reuse within a period), destruction on time (it happens at a pnp
+- Drop keys: IND-CCA2 security of the KEMs (reuse within a period), destruction on time (it happens at a pnp
   run on the computer that made the drop bundle, so a copy elsewhere keeps the keys), and the owner's identity
   checked against a second source before sending.
 - Every computer involved behaves honestly while pnp runs (docs/threat-model.md).
 
 The implementations are pnp's own, in C with libc only, and agree byte for byte with OpenSSL 3.5 (SLH-DSA, ML-KEM)
-and liboqs 0.16 (FrodoKEM, ML-KEM, Classic McEliece) on the test vectors in tests/. Sources: docs/research.md.
+and liboqs 0.16 (FrodoKEM, ML-KEM, Classic McEliece) on the test vectors in tests/; SHA-512, X25519 and Ed25519
+agree with RFC 7748's and RFC 8032's examples, FIPS 180-4's, Python's hashlib and the `cryptography` package
+(OpenSSL). Known answers for both layers' combiners and the outer keystream come from hashlib
+(tests/remote_vectors.py). The cross-check build (above) compares every result with liboqs and OpenSSL at run time.
+Sources: docs/research.md.

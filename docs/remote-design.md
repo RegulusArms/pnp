@@ -1,5 +1,10 @@
 # PNP Remote: Layered Defence Against Computational Security Degradation
 
+> **Since 0.1.1-alpha.15** the key encapsulations no longer meet in one combiner: they are split between two layers,
+> each with its own combiner, cipher and tags, each run in its own process, so that the layers are independent in
+> code as well as in mathematics. This document keeps the single-combiner design it was written for; the current
+> layout is in [remote.md](remote.md) ("Two layers") and [remote-format.md](remote-format.md) ("Packages").
+
 ## Abstract
 
 PNP Remote lets two people exchange files confidentially without ever meeting, and it is built to lose security
@@ -17,8 +22,14 @@ should be its own expensive problem, with no shared shortcut and no single point
 > When you can meet, eliminate the mathematical problem. When you cannot meet, make the mathematical problem as
 > expensive as possible.
 
-How to use Remote is in [remote.md](remote.md); the byte layouts are in [format.md](format.md); sources are in
+How to use Remote is in [remote.md](remote.md); the byte layouts are in [remote-format.md](remote-format.md); sources are in
 [research.md](research.md).
+
+This document describes Remote v1's layers, on which v2 is built (v1 itself was retired in 0.1.1-alpha.13: pnp
+no longer makes or reads its files). Remote v2 adds a fourth key encapsulation (X25519, a third family of
+hard problem) to the first layer and an Ed25519 signature beside every SLH-DSA one to the fourth, and seals the
+sender inside every package; [remote.md](remote.md#remote-v2-hard-to-trace-hard-to-fake-hard-to-break) gives what
+that changes in each tier of degradation below (nothing, in tier D4, practical P = NP).
 
 ## 1. Threat model: four tiers of degradation
 
@@ -97,7 +108,8 @@ algorithm exploits.
 | FrodoKEM-1344-SHAKE | Plain (unstructured) Learning With Errors | 21,520 bytes | 5 |
 | ML-KEM-1024 (FIPS 203) | Module Learning With Errors | 1,568 bytes | 5 |
 
-Category 5 means each is designed to be at least as hard to break as exhaustive key search on AES-256.
+Category 5 means each is designed to be at least as hard to break as exhaustive key search on AES-256. For
+Classic McEliece, the structural attacks published in 2026 put the estimates below that claim (section 3.1).
 
 ### 3.1 Classic McEliece: syndrome decoding
 
@@ -121,9 +133,20 @@ Later algorithms (Stern, MMT, BJMM) lower this. Grover search speeds up the iter
 root, roughly 2^150 quantum iterations for Prange. These are back-of-envelope iteration counts computed from the
 formula above for illustration, not the submission's own security estimate.
 
-**Against degradation:** 48 years of cryptanalysis have shaved the exponent only gradually (D1), and quantum gives
-a square root at best (D2). The one known structural distinguisher for Goppa codes works only on high-rate codes,
-far from these parameters.
+**Against degradation:** for decades cryptanalysis shaved the exponent only gradually (D1), and quantum gives a
+square root at best (D2). That changed in 2026. Until then the one known structural distinguisher for Goppa codes
+worked only on high-rate codes, far from these parameters (ref 4); Ghoshal, Ishai, Jain and Sun then gave a
+classical quasipolynomial distinguisher that, by their abstract, applies to every Classic McEliece parameter set
+considered by NIST, with improved but not yet practical concrete estimates. Key-recovery attacks built on it
+followed. Their estimates are heuristic and disputed: one abstract (Vedenev) gives about 2^90 to 2^101 bit
+operations across the parameter sets with memory access not counted; one (Saarinen) gives 2^137.48 for
+mceliece8192128, conditional and without memory traffic; one (Weis) puts a single run at 2^107 to 2^117 across the
+sets when memory access is charged, and says none of it is close to practical; one (Apon) argues that Vedenev's
+algorithm as first written costs more than 2^1500 for mceliece8192128, which Vedenev's later revision says doesn't
+apply to it. Nothing has been run at full size. Against a claimed level far above these figures, McEliece 8192128 is
+no longer the conservative anchor this design took it for. pnp's position doesn't change: all four KEMs must fall,
+and the other three are unaffected (docs/research.md, "Classic McEliece in 2026"; what was read was the abstracts
+only).
 
 ### 3.2 FrodoKEM: plain LWE
 
@@ -336,7 +359,7 @@ only D4 removes every computational layer at once.
 
 | Layer | D1: better attacks | D2: quantum | D3: one family collapses | D4: P = NP |
 | --- | --- | --- | --- | --- |
-| McEliece 8192128 | Gradual loss of a few bits | Square-root speedup at best | Survives a lattice collapse | Falls |
+| McEliece 8192128 | Structural attacks since 2026: estimates from about 2^90 to well above 2^130 (heuristic, disputed, none run at full size) | Square-root speedup at best | Survives a lattice collapse | Falls |
 | FrodoKEM-1344 | Gradual loss | Square-root speedup at best | Survives a structured-lattice collapse | Falls |
 | ML-KEM-1024 | Gradual loss | Square-root speedup at best | Falls if structured lattices fall | Falls |
 | Combiner (SHAKE256) | Holds while any one KEM holds | About 128 bits | Holds while any one KEM holds | Falls |

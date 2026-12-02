@@ -2,6 +2,163 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.1-alpha.16
+
+- **Fixed: in 0.1.1-alpha.15 both layer processes started with copies of the slot's private keys,** and of a locked
+  bundle's key and the sender's identity keys: each was copied from pnp's main process after those were read, so the
+  separation between the layers didn't hold. Now the layer processes are started at the very beginning of a run (and
+  of every interactive session), before any key, passphrase or identity exists in pnp, and each layer does every
+  package in a fresh worker process of its own, which wipes its keys and exits at the package's end: nothing one
+  package leaves behind is there when the next is decoded. As a second line, the slot, a locked bundle's key and
+  every private identity are now kept in memory that would be empty in any process copied from pnp later.
+  docs/remote.md, "Two layers".
+- **The layer processes stop cleanly:** every message to and from them carries a counter, so one read out of order
+  stops the run instead of being taken for another; a layer that stops, answers wrongly, or whose random source fails
+  its health test ends the layer processes for the rest of the run, and pnp says to restart it. Ctrl-C finishes the
+  exchange in hand first.
+- **Ed25519 signing leaves nothing of the key on the stack:** its helpers wipe their intermediate values and signing
+  ends by zeroing the stack they used. A comparison of the stack after signatures with two keys found 1,191
+  key-dependent bytes before, none now.
+- **docs/remote-design.md is up to date on Classic McEliece:** the 2026 structural attacks (a quasipolynomial
+  distinguisher reaching every NIST parameter set, and key-recovery estimates from about 2^90 to well above 2^130,
+  heuristic and disputed, none run at full size) mean it is no longer the conservative anchor the design took it
+  for. All four KEMs must still fall to read a package. Sources in docs/research.md.
+- **"1 key", not "1 keys",** in what `--remote-keygen`, `--remote-drop` and `--retire-drop` say (and "1 package sent"
+  when a one-key bundle is used up).
+- **docs/remote.md says what "hard to trace" doesn't cover:** packages carry their bundle's ID and key number in the
+  clear, so packages from one bundle can be linked and counted, and whoever has seen a paired bundle can tell who
+  sent a package and to whom.
+- For developers: a new test part, `tests/run.sh remote-layers`: each layer process scans its own memory for markers
+  kept beside the main process's secrets (and must find one planted on purpose), runs fail with the layers started in
+  0.1.1-alpha.15's order, and a comparison of runs with different keys under `setarch -R` finds no byte in the next
+  package's processes that depends on the last package's key (and finds thousands when each layer does its packages
+  in one process). Also: many packages back to back with one pair of layer processes, the counters wrapping, a worker
+  that can't be started, a layer answering too much or out of step, a source failing, and Ctrl-C mid-package.
+
+## 0.1.1-alpha.15
+
+Remote packages change layout in this version: packages made by 0.1.1-alpha.14 and earlier are refused (with a
+message saying so); identities, bundles, drop bundles and signatures are unchanged. Ask senders to send again.
+
+- **Every Remote package is now in two layers, so one programming mistake can't expose it.** The four key
+  encapsulations were independent mathematically, but all four secrets went through one combiner, one cipher and one
+  integrity check: a single slip there (an input dropped or cut short) would have exposed every package, and
+  packages would still have decrypted, so nothing would have shown it. Now FrodoKEM and ML-KEM key an inner layer
+  (SHAKE256, ChaCha20, the one-time MAC) and Classic McEliece and X25519 an outer one (BLAKE2b throughout, no SHA-3),
+  one inside the other. Reading a package still needs all four broken; a mistake in one layer's code now exposes
+  that layer only. Packages are 16 bytes larger. docs/remote.md, "Two layers".
+- **Each layer runs in its own process.** Its keys never exist in pnp's main process, and it can open no file:
+  it holds only its two pipes (and the random source when encrypting), under a seccomp filter of its own. A memory
+  bug in one layer, or in reading a package's contents, can't reach the other layer's key.
+  This didn't hold: the layer processes started as copies of the main process and held its keys. Fixed in
+  0.1.1-alpha.16.
+- **An optional cross-check build:** `make xcheck` (after `tests/xcheck/liboqs.sh`) builds `pnp-xcheck`, which does
+  all of Remote's cryptography a second time with liboqs and OpenSSL and stops if the two ever differ. It is never
+  part of pnp or its package, which stay libc only. CI builds and tests it.
+- **docs/threat-model.md has a new section, "One code base":** what pnp's layers share in code and what limits
+  each, and why a pnp file on a LUKS drive is under two independent implementations.
+- For developers: known-answer tests for both combiners, the outer keystream and keyed BLAKE2b, from hashlib
+  (tests/remote_vectors.py); tests of the layer processes (PNP_TEST_LAYER_PROBE, PNP_TEST_LAYER_CRASH); the cross-check
+  build's own suite (tests/xcheck/run.sh), which makes each comparison fail in turn. PNP Remote's tests, which
+  were split between v1-era and v2-specific files, are one suite again, in five self-contained parts (tests/remote/:
+  identities, packages, drop bundles, signatures, the interactive mode) with the duplicated checks dropped; the
+  sanitizer run is split by part across five CI runners (`make sanitize SAN_PARTS="remote-pkg"`), so it takes as long
+  as its slowest part rather than all of them.
+
+## 0.1.1-alpha.14
+
+Remote v2 changes its layouts in this version (v2 isn't final yet): identities stay as they were, but bundles, drop
+bundles, packages and signatures made by earlier versions are refused. Make new bundles and drop bundles, and sign
+again.
+
+- **Signatures and fingerprints now survive a weakness in SHAKE256.** Ed25519 used to sign the same SHA3-512
+  digest as SLH-DSA, and a fingerprint was SHAKE256 alone, so a flaw in that one hash family would have reached both
+  halves of a signature. Now Ed25519 signs a SHA3-512 and a SHA-512 digest of the same bytes, and a fingerprint is a
+  SHAKE256 half and a SHA-512 half (64 bytes). Forging a signature or matching a fingerprint then takes a break of
+  both hash families. As written in docs/remote.md: "SHAKE256 weakened: hold while Ed25519 and SHA-512 hold".
+  - **Fingerprints are twice as long:** 32 groups of hex digits, or 40 words, wherever pnp shows them, on cards,
+    and with `--expect`. Every correspondent compares the new, longer fingerprint once. The first half is the old
+    fingerprint, so identities you trusted before stay trusted.
+- **A package's sealed header has a tag of its own,** checked before pnp reads anything in it. Before, a package
+  changed in transit could give different errors depending on what was changed. Someone who could send the
+  recipient altered copies and see the errors could have learned the sender's name, one byte at a time. Now every
+  change to the sealed header gives the same error. Errors no longer repeat the name in a sealed header before its
+  signature checks out.
+- **Names are cleaned wherever they're shown.** `--fingerprint` and `--bundle-info` printed names from files as
+  they were, so a name with terminal control characters could rewrite the lines around it, such as an owner's
+  fingerprint. Those characters now show as `?`, as they already did everywhere else. `--remote-identity` refuses
+  a new name with control characters, or one that isn't UTF-8 text.
+
+## 0.1.1-alpha.13
+
+- **Remote v1 is retired.** pnp no longer makes or reads Remote v1 files (identities, bundles, drop bundles,
+  packages, signatures, signed messages and identities as text), nor the upgrade statements that carried a v1
+  identity over to v2. Each is refused with a message saying v1 was retired and that pnp 0.1.1-alpha.12 and earlier
+  read it; the interactive mode lists such a file as "Remote v1 (retired)". `--remote-format` and
+  `--upgrade-identity` are refused the same way, and the remote screen's format and upgrade rows are gone.
+  - Why: while pnp read both versions, a v1 file signed with the SLH-DSA key of someone trusted only as a v2
+    identity was accepted on that key alone. Against a forged SLH-DSA signature, the case v2's Ed25519 half is there
+    for, v1 was a way around it. Now every signature pnp accepts carries both halves.
+  - If you have a v1 identity, make a new one (`pnp --remote-identity`) and have each correspondent check its
+    fingerprint. A v1 identity left among your trusted identities is ignored and can be deleted.
+  - v1's design and byte layouts stay described in docs/remote.md and docs/remote-format.md, and the v1 drop page
+    stays on the site, marked retired.
+- The same-name warning now compares whole fingerprints, so a second identity with a trusted one's name and
+  SLH-DSA key but another Ed25519 key is flagged too.
+
+## 0.1.1-alpha.12
+
+- **Fixed: reading a text identity or signature could write one or two bytes past the end of a buffer.** When the
+  base64 block left out its closing `=` padding, pnp decoded one or two bytes more than the block holds. Such text
+  was always refused, but the write itself was out of bounds. Since 0.1.1-alpha.2 this affected `--trust -`,
+  `--remote-verify` and anything else that reads the text form. pnp now refuses the text before decoding it. Found
+  by the fuzzer; the input is kept in tests/fuzz/regress/.
+- For developers: fixed a decoy test that failed about once in a hundred runs, when no gap was left that could hold
+  its range.
+
+## 0.1.1-alpha.11
+
+- **PNP Remote v2, the new default: hard to trace, hard to fake, hard to break** (docs/remote.md, the formats in the
+  new docs/remote-format.md).
+  - Every key adds **X25519** to Classic McEliece, FrodoKEM and ML-KEM, and every signature is made with both
+    **Ed25519** and SLH-DSA, both of which must verify. Against a classical attacker, a collapse of codes and
+    lattices together, a flaw shared by pnp's three post-quantum implementations, a flaw in its SLH-DSA or a
+    weakness of SHAKE256 is no longer enough. Against a quantum computer v2 is as strong as v1, no more.
+  - **One package layout** for paired and drop packages (`PNPRE002`), with the sender's identity and signature
+    **sealed inside**: an observer can't tell who sent a package, test a suspect's key against it, or tell a paired
+    package from a drop package of the same size. The signature covers the encrypted container and is checked
+    before anything is decrypted; a package from someone other than the bundle's intended sender is refused before
+    its contents are read; nothing is written unless a second read matches the checked bytes. Paired packages can
+    carry a reply bundle too (`--reply`).
+  - **Fingerprints in words:** every fingerprint is shown in hex and as 20 words (the same 256 bits), and
+    `--fingerprint --card` prints a block to publish. **`--trust --expect`** compares a fingerprint from a second
+    source exactly. A new identity that borrows a trusted identity's name gets a loud warning.
+  - **`--upgrade-identity`** makes a v1 identity v2 (same SLH-DSA key, a new Ed25519 key) and an upgrade statement
+    that lets everyone who trusts the v1 identity trust the v2 one without a new check.
+  - **Drop notices** (`--drop-notice`): a signed statement of the current drop bundle and the keys retired early,
+    which `--to` reads and checks before sending.
+  - v1 files stay readable; `--remote-format 1` still makes v1 identities, bundles and signatures. A package's
+    version follows its bundle's.
+  - The interactive mode does all of it: upgrade, drop notice, a v2/v1 row, a fingerprint from a second source when
+    trusting, reply bundles on v2 bundles.
+  - X25519, Ed25519 and SHA-512 are pnp's own (src/c25519.c, src/sha512.c), checked against RFC 7748's and RFC
+    8032's examples and an independent implementation, with strict Ed25519 verification and the secret-dependent
+    steps checked for conditional jumps.
+- **Site:** the example drop page now shows Remote v2 (fingerprint in words, a drop notice pnp checks), made with
+  real pnp output; the v1 example stays at
+  [drop-example-v1.html](https://pnp.regulusarms.com/drop-example-v1.html).
+- `--fingerprint` and `--bundle-info` now say which version a fingerprint is (`(v1 fingerprint)`, `(v2
+  fingerprint)`) and add the words on a second line.
+- For developers: faster tests and CI.
+  - `make test` runs the suite's parts side by side (tests/run.sh; `tests/run.sh remote` runs one part), so it now
+    takes about as long as its slowest part instead of the sum of all of them.
+  - `make -j N analyze` and `make -j N fuzz-run` run in parallel too; each harness still gets its full
+    `FUZZ_SECONDS`.
+  - In CI, the sanitizer run is a job of its own, and every job picks whichever of Ubuntu's archive and Azure's
+    mirror answers faster (.github/apt-mirror.sh).
+  - Fixed tests that could fail about once in 256 runs: they wrote a fixed byte over a byte that could already hold
+    that value.
+
 ## 0.1.1-alpha.10
 
 - **pnp is now described as two experimental suites:** PNP Native, for a world where P = NP (information-theoretic),

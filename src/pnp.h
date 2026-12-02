@@ -75,6 +75,14 @@ struct pnp_protect;
 void pnp_set_quiet(int q);
 int pnp_is_quiet(void);
 int pnp_rng_start(struct pnp_rng *rng, int verbose, const char *what);
+/* PNP Remote's layer processes (rlayer.c) are started before anything secret exists: pnp_layers_boot opens the
+ * random sources first when the run may encrypt (quietly: a run that can't encrypt still decrypts), then forks
+ * them. pnp_layer_rng: those sources (NULL when not opened, or no hardware source passed its start-up test);
+ * pnp_rng_report says about them what pnp_rng_start would have (and refuses as it would). */
+void pnp_layers_boot(int encrypt);
+void pnp_layers_end(void); /* both ended, the sources closed; safe to call twice */
+struct pnp_rng *pnp_layer_rng(void);
+int pnp_rng_report(struct pnp_rng *rng, int verbose, const char *what);
 int pnp_protect_make(struct pnp_protect *pp, uint8_t key[32], const struct protect_opts *po, const char *what);
 int pnp_protect_open(const struct pnp_protect *pp, uint8_t key[32], const char *passfile, const char *what);
 /* the interactive mode: "pnp" alone in a terminal */

@@ -34,22 +34,50 @@ The first version is in 0.1.0-alpha.9 ([docs/group.md](docs/group.md)). Still to
 ## PNP Remote
 
 PNP Remote, the computational suite for people who can't meet, is in 0.1.1-alpha.0, with signatures, drop bundles and
-packages holding several files since 0.1.1-alpha.2 ([docs/remote.md](docs/remote.md)). Still to come:
+packages holding several files since 0.1.1-alpha.2, and Remote v2 (X25519 and Ed25519 added, the sender sealed
+inside every package, fingerprints in words, `--expect`, drop notices) since 0.1.1-alpha.11, the only version since
+Remote v1 was retired in 0.1.1-alpha.13 ([docs/remote.md](docs/remote.md)), and packages in two layers, each in its
+own process, with an optional cross-check build, since 0.1.1-alpha.15 (the processes started before any secret
+exists, a worker per package, since 0.1.1-alpha.16). Still to come:
 
+- [ ] **Keep the private bundle's keys out of the main process too:** today it reads a slot (and unlocks it, for a
+  locked bundle) before handing each layer its two private keys and wiping its copy (the layer processes, started
+  before that, no longer get a copy: 0.1.1-alpha.16). Each layer process could read its own part of the slot, with a
+  key of its own for locked bundles, so no single process ever holds all four.
+- [ ] **A random tag for each key instead of the bundle ID in the clear:** every package carries its bundle's ID and
+  key number, so packages from one bundle can be linked and counted, and anyone who has seen a paired bundle can tell
+  who sent a package and to whom (docs/remote.md says so). A tag per key, known only to the bundle's two sides, would
+  take that away; it changes the package and bundle layouts.
+- [ ] **Pin the CSfC sources:** the NSA documents behind the two-layer reasoning were seen only in search excerpts
+  (docs/research.md); read them in full and cite titles, versions and wording.
 - [ ] **An experimental profile:** oversized, non-standard parameters (larger FrodoKEM and Classic McEliece
   instances), clearly labelled as having no validated security estimate.
-- [ ] **Drop notices:** a signed, dated statement from a drop bundle's owner that pnp reads before sending (the
-  current bundle, keys retired early), so a retired drop bundle is refused instead of relying on senders reading a
-  web page.
-- [ ] **Re-reading the standards against the code:** FIPS 202, 203 and 205 and the FrodoKEM and Classic McEliece
-  specifications, line by line (today the code agrees byte for byte with OpenSSL and liboqs on test vectors).
+- [ ] **A reference decryptor and composition test vectors for Remote:** a short script, written from
+  docs/remote-format.md alone with independent libraries, that checks a bundle's signature and decrypts a package,
+  so that anything the format document leaves out shows up; and a small fixed-randomness bundle and package
+  published with their hashes.
+- [ ] **One table of every magic pnp writes or reads**, across Native, shares, protected keys, pairs and groups,
+  couriers, kill notices and Remote (Remote's is in docs/remote-format.md).
+- [ ] **Edge-case vectors for X25519 and Ed25519** from Project Wycheproof, beside the RFC and cross-checked ones.
+- [ ] **Endorsements (later):** an organisation's identity vouching for its members' identities, so that one
+  widely published fingerprint (a newspaper's, printed in every issue) lets a source check its journalists. pnp
+  would always say whose word it is taking.
+- [ ] **Re-reading the standards against the code:** FIPS 202, 203, 205 and 180-4, RFC 7748 and 8032, and the
+  FrodoKEM and Classic McEliece specifications, line by line (today the code agrees byte for byte with OpenSSL,
+  liboqs and the `cryptography` package on test vectors).
 - [ ] **Constant-time checks for the new code:** the compiler check that guards the MAC (docs/constant-time.md),
   extended to FrodoKEM's sampler and rejection mask, ML-KEM's reduction and selection, and Classic McEliece's
   decoder.
-- [ ] **The independent audit** to cover src/keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c, remote.c,
-  rcli.c and rsign.c.
+- [ ] **The independent audit** to cover src/keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c, sha512.c, c25519.c,
+  words.c, remote.c, rcli.c and rsign.c.
 
 ## Interactive mode
+
+- [ ] **Remote identities and bundles on the code cylinder:** when a code cylinder is chosen, the Remote screen
+  (R) should list the identities and private bundles kept on it, not only those in the current folder, when signing,
+  sharing, making bundles or drop notices, or choosing whom to send as. Identities and keys on the cylinder show in
+  green, those in the current folder in yellow. New private identities and bundles should be offered the cylinder
+  as their destination.
 
 - [ ] **Prepare drives from the interactive mode:** set up each kind of drive pnp uses without leaving it: a
   code cylinder (a key drive, with LUKS2 encryption if wanted) and the raw pnp drives used by pairs and groups
@@ -58,6 +86,13 @@ packages holding several files since 0.1.1-alpha.2 ([docs/remote.md](docs/remote
   would hand that one step to a small, separately readable helper (asking for the password through `sudo` or
   `pkexec`), with the same safeguards as now: external drives only, nothing mounted, the drive shown and ERASE
   typed before anything is changed.
+
+- [ ] **Ctrl-C cancels an operation, not the session:** today Ctrl-C during an operation in the interactive mode
+  stops it and ends the whole session. Going back to the file browser instead would mean every operation that can
+  be interrupted leaves everything clean for the next one in the same process: no part files left under hidden
+  names, locked buffers wiped, the pool reservations of group messages released, the Remote layer processes back in
+  step. The risk is crash safety: pnp's promise never to leave a half-written file under a real name is tested
+  operation by operation, and each operation's cancel path would need the same tests before this is done.
 
 ## Risky quality-of-life improvements
 
@@ -80,3 +115,33 @@ Convenient, but each works against part of the design. Only with a good answer t
 - [ ] TPM 2.0 (`/dev/tpmrm0`) as an extra hardware source, for machines whose TPM isn't already behind
   `/dev/hwrng`.
 - [ ] arm64 packages (no RDSEED there: `/dev/hwrng` only).
+
+## Completed
+
+### PNP Remote
+
+- [x] **Known answers for the combiners** (0.1.1-alpha.15): both layers' combiners, the outer keystream and keyed
+  BLAKE2b checked against hashlib working from the format's description (tests/remote_vectors.py), and a check that
+  one bit of any input changes the keys. A combiner using 32 of its 128 secret bytes passed every test before.
+- [x] **The threat model's "one code base" section** (0.1.1-alpha.15): what pnp's layers share in code and what
+  limits each, and pnp on a LUKS drive as two independent implementations for data at rest ("CSfC-shaped, not
+  CSfC-approved").
+- [x] **Two layers in every package** (0.1.1-alpha.15): FrodoKEM + ML-KEM inside (SHAKE256, ChaCha20, one-time MAC),
+  Classic McEliece + X25519 outside (BLAKE2b throughout), so one coding mistake in a combiner, cipher or tag exposes
+  one layer.
+- [x] **Each layer in its own process** (0.1.1-alpha.15): the layer keys never exist in the main process; each layer
+  process can open no file and holds only its pipes (and the random source when encrypting).
+- [x] **The cross-check build** (0.1.1-alpha.15): `make xcheck` builds `pnp-xcheck`, which redoes Remote's
+  cryptography with liboqs and OpenSSL and stops on any difference; never packaged.
+- [x] **Layer processes that hold nothing of the main process's** (0.1.1-alpha.16): in 0.1.1-alpha.15 they were
+  copied from the main process after the keys were read, and held them all. Now they start before any secret exists
+  (in the interactive mode too), each package runs in a fresh worker per layer, every message carries a counter, and
+  the slot, a locked bundle's key and private identities are kept in memory a later copy wouldn't get. Tested by
+  memory scans in each layer process and a comparison of runs with different keys (tests/remote/layers.sh).
+- [x] **Wipe what Ed25519 signing leaves on the stack** (0.1.1-alpha.16): the helpers wipe their intermediate
+  values, and signing ends by zeroing the stack its helpers used (register spills); tests/test_pq.c compares the
+  stack after signatures with two keys and finds no key-dependent byte (1,191 before).
+- [x] **Say what a bundle gives away about the packages sent with it** (0.1.1-alpha.16): docs/remote.md, "What
+  'hard to trace' doesn't cover". The format change is still to do (above).
+- [x] **"1 key", not "1 keys"** (0.1.1-alpha.16), in the messages of `--remote-keygen`, `--remote-drop` and
+  `--retire-drop`.

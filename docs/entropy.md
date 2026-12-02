@@ -1,7 +1,9 @@
 # Measuring the hardware random sources
 
 pnp's health tests (src/rng.h) assume each hardware source gives at least **4 bits of min-entropy per byte**, and
-their cutoffs are computed from that. This page checks the assumption against real hardware with NIST's
+their cutoffs are computed from that. (When PNP Remote sends a package, its layer processes read the sources too:
+each package's worker starts from the health state left by the start-up test and tests every byte it reads, and a
+failure there stops the run. docs/remote.md, "Two layers".) This page checks the assumption against real hardware with NIST's
 SP 800-90B entropy assessment, and says how to measure your own machine.
 
 ## Results

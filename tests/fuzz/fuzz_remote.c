@@ -1,6 +1,8 @@
-/* Fuzzing PNP Remote's file readers (src/remote.c, src/rsign.c): identities, bundles and drop bundles, private
- * bundles, packages, signatures, signed messages, identities as text, lists of files and drop packages' sender
- * blocks all arrive from someone else (a correspondent, an anonymous sender, or whoever is in between). The first byte picks the reader; the rest is the file.
+/* Fuzzing PNP Remote's file readers (src/remote.c, src/rsign.c, src/words.c): identities, bundles and drop
+ * bundles, private bundles, packages, signatures, signed messages, identities as text, lists of files and
+ * fingerprints typed or pasted (--expect) all arrive from someone else (a correspondent, an anonymous sender, or
+ * whoever is in between), and so do retired Remote v1 files, which every reader must refuse. The first byte picks
+ * the reader; the rest is the file.
  * Inputs are small (fuzz-run's -max_len), so bundles and packages, which are at least a megabyte, exercise their
  * header and size checks; identities are parsed whole. */
 #define _GNU_SOURCE
@@ -27,7 +29,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     char path[64], err[1024];
     snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
-    switch (data[0] % 9) {
+    switch (data[0] % 11) {
     case 0: {
         struct rm_id id;
         if (rm_id_read(&id, path, NULL, err, sizeof err) == 0) {
@@ -36,11 +38,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             if (l < 1 || l > RM_LABEL_MAX)
                 abort();
             uint8_t fp[RM_FP_LEN];
-            char s[80];
-            rm_fingerprint(id.pk, fp);
+            char s[RM_FP_STR], shown[RM_SHOWN];
+            rm_id_fp(&id, fp);
             rm_fp_str(fp, s);
-            if (strlen(s) != 79)
+            if (strlen(s) != RM_FP_STR - 1)
                 abort();
+            /* a name as shown: no control character left (C0, DEL, C1) */
+            for (const unsigned char *q = (const unsigned char *)rm_shown(id.label, shown); *q; q++)
+                if (*q < 0x20 || *q == 0x7f || (q[0] == 0xc2 && q[1] >= 0x80 && q[1] < 0xa0))
+                    abort();
         }
         break;
     }
@@ -69,32 +75,34 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         struct rs_info in;
         if (rs_parse(data + 1, size - 1, &in, err, sizeof err) == 0) {
             size_t l = strlen(in.label);
-            if (l < 1 || l > RM_LABEL_MAX || (in.kind != RS_KIND_FILE && in.kind != RS_KIND_TEXT) || size - 1 != RS_LEN)
+            if (l < 1 || l > RM_LABEL_MAX || (in.kind != RS_KIND_FILE && in.kind != RS_KIND_TEXT) ||
+                size - 1 != RS_LEN2)
                 abort();
-            uint8_t d[64] = {0};
-            (void)rs_check(data + 1, d);
+            uint8_t d[RM_DG] = {0};
+            (void)rs_check(data + 1, size - 1, d);
         }
         break;
     }
     case 5: { /* a signed message as text: what comes out must be canonical, and armoring it again reads back */
         char *msg = NULL, *c = NULL;
-        size_t ml, cl;
-        uint8_t *sig = malloc(RS_LEN);
-        if (sig && rs_dearmor_message((const char *)data + 1, size - 1, &msg, &ml, sig, err, sizeof err) == 0) {
-            if (strlen(msg) != ml || rs_canon(msg, ml, &c, &cl, err, sizeof err) < 0 || cl != ml || memcmp(c, msg, ml))
+        size_t ml, cl, sl;
+        uint8_t *sig = malloc(RS_LEN2);
+        if (sig && rs_dearmor_message((const char *)data + 1, size - 1, &msg, &ml, sig, &sl, err, sizeof err) == 0) {
+            if (strlen(msg) != ml || rs_canon(msg, ml, &c, &cl, err, sizeof err) < 0 || cl != ml || memcmp(c, msg, ml) ||
+                sl != RS_LEN2)
                 abort();
-            char *again = rs_armor_message(msg, ml, sig), *m2 = NULL;
-            uint8_t *s2 = malloc(RS_LEN);
-            size_t l2;
-            if (!again || !s2 || rs_dearmor_message(again, strlen(again), &m2, &l2, s2, err, sizeof err) < 0 ||
-                l2 != ml || memcmp(m2, msg, ml) || memcmp(s2, sig, RS_LEN))
+            char *again = rs_armor_message(msg, ml, sig, sl), *m2 = NULL;
+            uint8_t *s2 = malloc(RS_LEN2);
+            size_t l2, sl2;
+            if (!again || !s2 || rs_dearmor_message(again, strlen(again), &m2, &l2, s2, &sl2, err, sizeof err) < 0 ||
+                l2 != ml || memcmp(m2, msg, ml) || sl2 != sl || memcmp(s2, sig, sl))
                 abort();
             free(again), free(m2), free(s2);
         }
         free(msg), free(c), free(sig);
         break;
     }
-    case 7: { /* a multi-file package's list of files (PNPRC002, inside the container) */
+    case 7: { /* a multi-file package's list of files (inside the container) */
         struct rm_list l;
         int r = rm_list_parse(data + 1, size - 1, &l, err, sizeof err);
         if (r == 1) {
@@ -107,16 +115,22 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
         break;
     }
-    case 8: { /* a drop package's sender block (inside the container, from whoever sent it) */
-        if (size - 1 < RM_SENDER_LEN)
+    case 8:
+    case 9: { /* a retired Remote v1 file (by its magic): every reader refuses it, and says so */
+        if (!rm_retired(data + 1, size - 1))
             break;
         struct rm_id id;
-        uint64_t rl;
-        if (rm_sender_parse(data + 1, &id, &rl, err, sizeof err) == 0) {
-            size_t l = strlen(id.label);
-            if (l < 1 || l > RM_LABEL_MAX || id.has_sk || rl > RM_REPLY_MAX)
-                abort();
-        }
+        struct rm_bundle b;
+        struct rm_bkey k;
+        struct rm_pkg p;
+        struct rs_info in;
+        if (rm_id_read(&id, path, NULL, err, sizeof err) == 0 || !strstr(err, "retired") ||
+            rm_id_parse_pub(data + 1, size - 1, &id, "fuzz", err, sizeof err) == 0 || !strstr(err, "retired") ||
+            rm_bundle_read(path, &b, err, sizeof err) == 0 || !strstr(err, "retired") ||
+            rm_bkey_read(path, &k, NULL, 0, err, sizeof err) == 0 || !strstr(err, "retired") ||
+            rm_pkg_peek(path, &p, err, sizeof err) == 0 || !strstr(err, "retired") ||
+            rs_parse(data + 1, size - 1, &in, err, sizeof err) == 0 || !strstr(err, "retired"))
+            abort();
         break;
     }
     case 6: { /* a public identity as text */
@@ -126,10 +140,26 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             char *again = rs_armor_id(&id);
             struct rm_id id2;
             if (l < 1 || l > RM_LABEL_MAX || id.has_sk || !again ||
-                rs_dearmor_id(again, strlen(again), &id2, err, sizeof err) < 0 || memcmp(id.pk, id2.pk, PNP_SLH_PK))
+                rs_dearmor_id(again, strlen(again), &id2, err, sizeof err) < 0 || memcmp(id.pk, id2.pk, PNP_SLH_PK) ||
+                memcmp(id.ed_pk, id2.ed_pk, PNP_ED_PK))
                 abort();
             free(again);
         }
+        break;
+    }
+    case 10: { /* a fingerprint typed or pasted (--expect): 128 hex digits or 40 words; what reads back writes back */
+        char *t = malloc(size), w[RS_WORDS_MAX];
+        uint8_t fp[RM_FP_LEN], fp2[RM_FP_LEN];
+        if (!t)
+            break;
+        memcpy(t, data + 1, size - 1);
+        t[size - 1] = 0;
+        if (rs_fp_parse(t, fp, err, sizeof err) == 0) {
+            rs_fp_words(fp, w);
+            if (rs_fp_parse(w, fp2, err, sizeof err) < 0 || memcmp(fp, fp2, sizeof fp))
+                abort();
+        }
+        free(t);
         break;
     }
     }

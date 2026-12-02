@@ -23,10 +23,15 @@
 #include "mac.h"
 #include "pnp.h"
 #include "rcli.h"
+#include "rlayer.h"
+#include "words.h"
 #include "progress.h"
 #include "protect.h"
 #include "rng.h"
 #include "sandbox.h"
+#ifdef PNP_XCHECK
+#include "xcheck.h"
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
@@ -118,7 +123,7 @@ static void secure_setup(void)
     }
     madvise(r, SECURE_LEN, MADV_DONTDUMP);
 #ifdef MADV_WIPEONFORK
-    madvise(r, SECURE_LEN, MADV_WIPEONFORK); /* pnp never forks; this is for anything that ever might */
+    madvise(r, SECURE_LEN, MADV_WIPEONFORK); /* a Remote package's layer processes (rlayer.c) start with it zeroed */
 #endif
     buf_in = r, buf_pad = r + CHUNK, buf_out = r + 2 * CHUNK, buf_share = r + 3 * CHUNK;
     pass = (char *)r + 4 * CHUNK, preset = pass + PNP_PASS_MAX;
@@ -151,6 +156,9 @@ static void setup_process(void)
     struct rlimit none = {0, 0};
     setrlimit(RLIMIT_CORE, &none);
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+#ifdef PNP_XCHECK
+    xc_init(); /* the cross-check build's libraries, loaded before any sandbox */
+#endif
     secure_setup();
     sandbox_early = pnp_sandbox_early() == 0;
 }
@@ -272,14 +280,16 @@ static void usage(FILE *f)
             "                                    pairs and groups: see man pnp (PAIRS AND GROUPS)\n"
             );
     fprintf(f, /* in two parts: one string literal is kept under the 4095 bytes C requires compilers to take */
-            "       pnp --remote-identity NAME | --trust ID.pub | --fingerprint FILE | --bundle-info FILE\n"
+            "       pnp --remote-identity NAME | --fingerprint FILE [--card] | --bundle-info FILE\n"
+            "       pnp --trust ID.pub|- [--expect FINGERPRINT]...\n"
             "       pnp --remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub [--expires DAYS|--indefinite]\n"
-            "       pnp --to BUNDLE --identity MY.pnp-id [--size N] FILE...\n"
+            "       pnp --to BUNDLE --identity MY.pnp-id [--size N] [--reply N] FILE...\n"
             "       pnp --remote-sign FILE --identity MY.pnp-id [--text] | --remote-verify SIG [FILE]\n"
             "       pnp --export-identity ID [-o FILE] | --trust - (paste an identity's text)\n"
             "       pnp --remote-drop N --identity MY.pnp-id [--days D] [--start DATE] [--grace G]\n"
-            "       pnp --to DROP.pnp-drop [--identity MY.pnp-id | --forget-identity] [--reply N] FILE...\n"
-            "       pnp --retire-drop NAME.pnp-drop.key [--keys N|N-M]\n"
+            "       pnp --to DROP.pnp-drop [--identity MY.pnp-id | --forget-identity] [--reply N] [--notice F] FILE...\n"
+            "       pnp --retire-drop NAME.pnp-drop.key [--keys N|N-M] | --drop-notice DROP.pnp-drop --identity ID\n"
+            "                                    Remote v2 (Remote v1 was retired in 0.1.1-alpha.13)\n"
             "                                    PNP Remote, for people who can't meet: COMPUTATIONAL SECURITY\n"
             "                                    only, never part of the P = NP claim (man pnp: PNP REMOTE)\n"
             "\n"
@@ -421,9 +431,8 @@ static int hwrng_denied(const struct pnp_rng *rng)
 
 /* opens the hardware sources for making what (a pad, a passphrase); returns -1 (after explaining) if none can be
  * used */
-static int open_sources(struct pnp_rng *rng, int verbose, const char *what)
+static int report_sources(struct pnp_rng *rng, int verbose, const char *what)
 {
-    pnp_rng_open(rng);
     if (verbose) {
         fprintf(stderr, "pnp: random sources:\n");
         list_sources(rng, stderr);
@@ -449,6 +458,12 @@ static int open_sources(struct pnp_rng *rng, int verbose, const char *what)
         }
     }
     return 0;
+}
+
+static int open_sources(struct pnp_rng *rng, int verbose, const char *what)
+{
+    pnp_rng_open(rng);
+    return report_sources(rng, verbose, what);
 }
 
 static int exists(const char *path)
@@ -2267,13 +2282,10 @@ out:
     return ret;
 }
 
-/* The EFF large word list (data/eff_large_wordlist.txt, CC BY 3.0 US), made into "word", lines by the Makefile:
- * 7776 = 6^5 words, so each is log2(7776) = 12.9 bits. */
-static const char *const WORDS[] = {
-#include "wordlist.h"
-};
-#define NWORDS 7776
-_Static_assert(sizeof WORDS / sizeof *WORDS == NWORDS, "the EFF large word list has 7776 words");
+/* The EFF large word list (words.c's pnp_words, from data/eff_large_wordlist.txt, CC BY 3.0 US): 7776 = 6^5 words,
+ * so each is log2(7776) = 12.9 bits. */
+#define WORDS pnp_words
+#define NWORDS PNP_NWORDS
 
 /* n words into buf (space-separated), each chosen uniformly from the sources the pad would come from */
 int pnp_make_passphrase(int n, char *buf, size_t len, int verbose)
@@ -2334,6 +2346,33 @@ int pnp_is_quiet(void) { return quiet; }
 int pnp_rng_start(struct pnp_rng *rng, int verbose, const char *what)
 {
     return open_sources(rng, verbose, what);
+}
+
+static struct pnp_rng layer_rng;
+static int layer_rng_open;
+
+void pnp_layers_boot(int encrypt)
+{
+    char err[256];
+    if (encrypt) { /* first: the layers inherit the sources, with health state from the thrown-away start-up bytes */
+        pnp_rng_open(&layer_rng);
+        layer_rng_open = 1;
+    }
+    if (rl_boot(layer_rng_open && layer_rng.hardware_ok ? &layer_rng : NULL, err, sizeof err) < 0)
+        say("%s", err);
+}
+
+struct pnp_rng *pnp_layer_rng(void) { return layer_rng_open ? &layer_rng : NULL; }
+
+int pnp_rng_report(struct pnp_rng *rng, int verbose, const char *what) { return report_sources(rng, verbose, what); }
+
+/* the end of a run that started them: the layer processes, and their sources */
+void pnp_layers_end(void)
+{
+    rl_shutdown();
+    if (layer_rng_open)
+        pnp_rng_close(&layer_rng);
+    layer_rng_open = 0;
 }
 
 int pnp_protect_make(struct pnp_protect *pp, uint8_t key[32], const struct protect_opts *po, const char *what)
@@ -2482,6 +2521,44 @@ int main(int argc, char **argv)
     char *checks[MAX_SHARES];
     struct decoy_opts dopt = {0, 0, checks, 0};
     long v;
+#ifdef PNP_TEST
+    /* test builds: pnp-test --test-layers BKEY:PKG... checks each package (as --verify: nothing written, the keys
+     * kept) one after another with one pair of layer processes, as a long interactive session would
+     * (tests/remote/layers.sh); then an encryption asked of a worker before it has a key, which must be refused */
+    if (argc > 1 && !strcmp(argv[1], "--test-layers")) {
+        setup_process();
+        quiet = 1;
+        pnp_layers_boot(0);
+        char err[1024];
+        int bad = 0;
+        for (int i = 2; i < argc && !pnp_stop; i++) {
+            char *bkey = strdup(argv[i]), *pkg = bkey ? strchr(bkey, ':') : NULL;
+            if (!pkg) {
+                free(bkey);
+                return 2;
+            }
+            *pkg++ = 0;
+            struct rm_env_info ei;
+            memset(&ei, 0, sizeof ei);
+            int r = rm_env_decrypt(pkg, bkey, NULL, NULL, 0, 1, NULL, &ei, err, sizeof err);
+            fprintf(stderr, "package %d: %s\n", i - 1, r == 0 ? "checks out" : err);
+            bad |= r != 0;
+            free(bkey);
+        }
+        struct rl_pair *lp = rl_get();
+        uint8_t x = 0, y[16];
+        if (rl_package(lp, err, sizeof err) == 0) {
+            int r = rl_call(lp, RL_INNER, RL_ENC, &x, 1, NULL, 0, y, sizeof y, NULL, err, sizeof err);
+            fprintf(stderr, "encrypting before a key: %s\n", r == RL_FAIL ? err : "NOT refused");
+        } else {
+            fprintf(stderr, "encrypting before a key: %s\n", err);
+        }
+        rl_end(lp);
+        pnp_layers_end();
+        exit_for_signal();
+        return bad;
+    }
+#endif
     /* pairs and groups (seals, signatures, messages, kills, meetings): their own command line, gcli.c */
     if (argc > 1 && pnp_is_group_command(argv[1])) {
         setup_process();
@@ -2490,10 +2567,16 @@ int main(int argc, char **argv)
         exit_for_signal();
         return ret;
     }
-    /* PNP Remote (identities, bundles, remote packages): its own command line, rcli.c */
+    /* PNP Remote (identities, bundles, remote packages): its own command line, rcli.c. A package to make: the
+     * sources opened and the layer processes started first, before an identity is read or a passphrase typed. */
     if (pnp_is_remote_command(argc, argv)) {
         setup_process();
+        int layers = pnp_remote_needs_layers(argc, argv);
+        if (layers)
+            pnp_layers_boot(1);
         int ret = pnp_remote_cli(argc, argv);
+        if (layers)
+            pnp_layers_end();
         exit_for_signal();
         return ret;
     }
@@ -2593,7 +2676,12 @@ int main(int argc, char **argv)
         case 'q': quiet = 1; break;
         case 'v': verbose = 1; break;
         case OPT_SOURCES: sources = 1; break;
-        case 'V': printf("pnp %s\n", PNP_VERSION); return 0;
+        case 'V':
+            printf("pnp %s\n", PNP_VERSION);
+#ifdef PNP_XCHECK
+            printf("cross-check build: PNP Remote also computed by %s\n", xc_versions());
+#endif
+            return 0;
         case 'h': usage(stdout); return 0;
         default: usage(stderr); return 2;
         }
@@ -2639,6 +2727,7 @@ int main(int argc, char **argv)
     if (argc == 1 + strict && optind == argc && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) && term &&
         strcmp(term, "dumb") != 0) {
         int ret = pnp_tui();
+        pnp_layers_end();
         pnp_clear_passphrase();
         exit_for_signal();
         return ret;
@@ -2694,9 +2783,15 @@ int main(int argc, char **argv)
         say("--kdf-memory and --passphrase-file go with --protect");
         return 2;
     }
+    /* a PNP Remote package: rcli.c decrypts (or checks) it, with the layer processes started now, before the
+     * private bundle is read or its passphrase typed (the peek reads only the clear header's magic) */
+    int remote = dec && pnp_is_remote_package(argv[optind]);
+    if (remote)
+        pnp_layers_boot(0);
     pnp_remote_sweep(quiet); /* drop keys whose time is over are destroyed at every run (rcli.c) */
-    if (dec && pnp_is_remote_package(argv[optind])) { /* a PNP Remote package: rcli.c decrypts it */
+    if (remote) {
         int ret = pnp_remote_decrypt(argv[optind], keys, nkeys, out_opt, force, po.passfile, verify);
+        pnp_layers_end();
         exit_for_signal();
         return ret;
     }

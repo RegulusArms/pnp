@@ -1,5 +1,5 @@
-/* BLAKE2b, straight from RFC 7693 (sections 2 and 3, and its Appendix C reference code), unkeyed. Checked against
- * Python's hashlib.blake2b in tests/test_kdf.c. */
+/* BLAKE2b, straight from RFC 7693 (sections 2 and 3, and its Appendix C reference code), unkeyed and keyed. Checked
+ * against Python's hashlib.blake2b in tests/test_kdf.c (unkeyed) and tests/test_pq.c (keyed, Remote's outer layer). */
 #define _GNU_SOURCE
 #include "blake2b.h"
 
@@ -78,6 +78,23 @@ void pnp_blake2b_init(struct pnp_blake2b *s, size_t outlen)
     memcpy(s->h, IV, sizeof IV);
     s->h[0] ^= 0x01010000ULL ^ outlen; /* parameter block: digest length, no key, fanout 1, depth 1 */
     s->outlen = outlen;
+}
+
+void pnp_blake2b_init_key(struct pnp_blake2b *s, size_t outlen, const uint8_t *key, size_t keylen)
+{
+    pnp_blake2b_init(s, outlen);
+    s->h[0] ^= (uint64_t)keylen << 8; /* the parameter block's key length */
+    memcpy(s->b, key, keylen);         /* the key, zero-padded to a whole block, is the first block (RFC 7693 3.3) */
+    s->c = sizeof s->b;
+}
+
+void pnp_blake2b_key_block(struct pnp_blake2b *s)
+{
+    /* what update does with a full buffer once more bytes come: the key block is never the last one when a message
+     * follows, so compressing it now gives the same state */
+    s->t[0] = sizeof s->b;
+    compress(s, 0);
+    s->c = 0;
 }
 
 void pnp_blake2b_update(struct pnp_blake2b *s, const void *in, size_t n)
