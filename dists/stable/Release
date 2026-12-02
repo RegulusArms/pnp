@@ -1,0 +1,19 @@
+Origin: pnp
+Label: pnp
+Codename: stable
+Date: Wed, 02 Dec 2026 18:33:44 UTC
+Architectures: amd64
+Components: main
+Description: pnp releases (merges to main), for Debian 12+, Ubuntu 22.04+ and systems based on them
+MD5Sum:
+ 172385ea939fe5275ea3632a92cfd4ca 2390 main/binary-amd64/Packages
+ 41f399892fab482a9fb05771d10c3d63 1328 main/binary-amd64/Packages.gz
+ 9439f026546ec7906f55917b5bfcf443 159 main/binary-amd64/Release
+SHA1:
+ 1b46a2d0059a6cbb85f786ecadbfc6a0e2f7ad8f 2390 main/binary-amd64/Packages
+ abd1c23cfd07168e4652ef2cc9cef4b5ceae57a0 1328 main/binary-amd64/Packages.gz
+ f212f9806e87089c77073482960ac2c98d684d25 159 main/binary-amd64/Release
+SHA256:
+ 4da39b4e0641ba7bce6163520a2f15d0f4c7425c0fdf5e107ba7b197d641a61e 2390 main/binary-amd64/Packages
+ 798206a5b48d54e96478a67d1654f54e722e9fd3f395a1e4c1548defe6715a1c 1328 main/binary-amd64/Packages.gz
+ 527eacb5c6d3e1f361840f66742ff48e353eac1493ff4cce12c524864d0fb5d1 159 main/binary-amd64/Release
