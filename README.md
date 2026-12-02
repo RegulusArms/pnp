@@ -1,5 +1,11 @@
 # pnp
 
+> [!IMPORTANT]
+> **pnp is a research project and a thought experiment.** It designs a tool for a world where P = NP, or where
+> computational security keeps degrading over time. Its design choices and trade-offs are made for that timeline
+> and that thought experiment. They are not necessarily the best choices for the world we live in today, and
+> shouldn't be treated as such.
+
 [![Release build](https://img.shields.io/github/actions/workflow/status/RegulusArms/pnp/deb.yml?branch=main&label=release%20build)](https://github.com/RegulusArms/pnp/actions/workflows/deb.yml?query=branch%3Amain)
 [![Dev build](https://img.shields.io/github/actions/workflow/status/RegulusArms/pnp/deb.yml?branch=DEV&label=dev%20build)](https://github.com/RegulusArms/pnp/actions/workflows/deb.yml?query=branch%3ADEV)
 [![Release](https://img.shields.io/github/v/release/RegulusArms/pnp?include_prereleases&sort=semver&filter=v*)](https://github.com/RegulusArms/pnp/releases)
