@@ -90,6 +90,13 @@ own process, with an optional cross-check build, since 0.1.1-alpha.15. Still to 
   `pkexec`), with the same safeguards as now: external drives only, nothing mounted, the drive shown and ERASE
   typed before anything is changed.
 
+- [ ] **Ctrl-C cancels an operation, not the session:** today Ctrl-C during an operation in the interactive mode
+  stops it and ends the whole session. Going back to the file browser instead would mean every operation that can
+  be interrupted leaves everything clean for the next one in the same process: no part files left under hidden
+  names, locked buffers wiped, the pool reservations of group messages released, the Remote layer processes back in
+  step. The risk is crash safety: pnp's promise never to leave a half-written file under a real name is tested
+  operation by operation, and each operation's cancel path would need the same tests before this is done.
+
 ## Risky quality-of-life improvements
 
 Convenient, but each works against part of the design. Only with a good answer to the risk.
