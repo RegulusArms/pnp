@@ -135,7 +135,8 @@ formula above for illustration, not the submission's own security estimate.
 
 **Against degradation:** for decades cryptanalysis shaved the exponent only gradually (D1), and quantum gives a
 square root at best (D2). That changed in 2026. Until then the one known structural distinguisher for Goppa codes
-worked only on high-rate codes, far from these parameters (ref 4); Ghoshal, Ishai, Jain and Sun then gave a
+worked only on high-rate codes, far from these parameters (ref 4: for n = 8192 only Goppa polynomials of degree
+below 20, a rate above 0.968, against degree 128 and a rate of 0.797 here); Ghoshal, Ishai, Jain and Sun then gave a
 classical quasipolynomial distinguisher that, by their abstract, applies to every Classic McEliece parameter set
 considered by NIST, with improved but not yet practical concrete estimates. Key-recovery attacks built on it
 followed. Their estimates are heuristic and disputed: one abstract (Vedenev) gives about 2^90 to 2^101 bit

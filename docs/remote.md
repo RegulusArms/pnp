@@ -408,13 +408,15 @@ bundle** is for people who have never been in touch. A journalist, say, publishe
 journalist's identity can send a file with it, and nothing outside the encryption says who sent it. A drop bundle
 doesn't decide how files travel (a web page, a mailbox, a drive): pnp works on files only.
 
-**Drop keys, reused within a period.** A drop bundle holds N keys, each for a period of days (7 by default): key 1
-for the first period, key 2 for the next, and so on. Everyone sending in a period uses that period's key. Reusing
-an encapsulation key is what the KEMs are built for: each is designed to be IND-CCA2 secure, which means
-many messages to one key stay secret. What reuse gives up is **forward secrecy within the period**: whoever takes
-the private drop bundle before a key is destroyed can read every package sent with that key. So keys are rotated,
-and each key's private half is destroyed a grace period after its days end (7 days by default, for packages that
-arrive late), at the first pnp run after that (pnp records the private drop bundles made on that computer, in
+**Drop keys, reused within a period.** A drop bundle holds N keys, each for a period of days (7 by default): key 1 for
+the first period, key 2 for the next, and so on. Everyone sending in a period uses that period's key. Reusing an
+encapsulation key is what the KEMs are built for: each is designed to be IND-CCA2 secure, which means an attacker who
+may have any other ciphertext for the key decrypted, including ones it made, still can't tell the key of the one it
+targets from random; many packages to one key then stay secret together, with the attacker's advantage growing at most
+in proportion to their number (docs/research.md). What reuse gives up is **forward secrecy within the period**: whoever
+takes the private drop bundle before a key is destroyed can read every package sent with that key. So keys are rotated,
+and each key's private half is destroyed a grace period after its days end (7 days by default, for packages that arrive
+late), at the first pnp run after that (pnp records the private drop bundles made on that computer, in
 `$XDG_STATE_HOME/pnp/drops`), or earlier with `--retire-drop`. A package for a destroyed key can't be read.
 
 The other way, a separate single-use key for each sender, fails here. Strangers can't coordinate, so two of them

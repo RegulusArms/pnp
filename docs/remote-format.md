@@ -251,7 +251,8 @@ because a McEliece private key doesn't hold its 1.36 MB public key).
 
 ss_X25519 is X25519(ephemeral private key, the recipient's X25519 key) on the sender's side and X25519(the
 recipient's private key, the ephemeral public key) on the recipient's. The X25519 public keys go into the outer
-combiner raw, as X-Wing does: a Diffie-Hellman shared secret alone isn't bound to the exchange.
+combiner raw, as X-Wing does (docs/research.md): seen as a KEM, X25519 isn't ciphertext second-preimage resistant,
+so its ciphertext (the ephemeral key) has to be hashed, and the recipient's key guards against multi-target attacks.
 
 The two keystreams are XORed into the same bytes with independent keys, so the result is at least as hard to
 predict as the harder of the two; reading the contents needs both layers' keys, so all four KEMs broken. Each layer
