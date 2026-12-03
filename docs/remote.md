@@ -291,7 +291,7 @@ file signed with the SLH-DSA key of an identity trusted only as v2 was accepted 
 SLH-DSA forgery, the case v2's Ed25519 half is there for, v1 was a way around it. Now every signature pnp accepts
 is a composite one. Whoever still has a v1 identity makes a new one (`pnp --remote-identity`), and each
 correspondent checks its fingerprint as for any new identity. v1's design (below) and its byte layouts
-([remote-format.md](remote-format.md)) stay documented, for the record and because v2 is built on them.
+([old/remote-v1-format.md](old/remote-v1-format.md)) stay documented, for the record and because v2 is built on them.
 
 ## How it works
 

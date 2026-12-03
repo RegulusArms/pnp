@@ -590,7 +590,8 @@ MIT. See [LICENSE](LICENSE).
 | [docs/code-cylinder.md](docs/code-cylinder.md) | Setting up an encrypted key drive (an external hard disk) to carry with you, and why pnp relies on physical security |
 | [docs/hidden.md](docs/hidden.md) | Hidden files and decoy keys: several files in one container, keys made later that open part of it to an innocent file, and the rules for using them under coercion |
 | [docs/format.md](docs/format.md) | The file formats (containers, ranges and keys, format 002, key shares, keys locked with a passphrase), and how to decrypt without pnp |
-| [docs/remote-format.md](docs/remote-format.md) | PNP Remote's file formats: v2's identities, bundles, packages, signatures and drop notices, and the retired v1's |
+| [docs/remote-format.md](docs/remote-format.md) | PNP Remote's file formats: v2's identities, bundles, packages, signatures and drop notices |
+| [docs/old/](docs/old/) | Retired documentation, kept as a record of how pnp developed: each file says when it was retired and what replaced it (Remote v1's file formats) |
 | [docs/threat-model.md](docs/threat-model.md) | Who pnp defends against, who it can't, and every assumption the guarantee rests on |
 | [docs/recovery.md](docs/recovery.md) | What an interrupted run can leave behind, and how to recover |
 | [docs/reproducible.md](docs/reproducible.md) | Rebuilding a published package bit for bit, and checking the signed checksums |
