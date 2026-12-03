@@ -40,6 +40,14 @@ Remote v1 was retired in 0.1.1-alpha.13 ([docs/remote.md](docs/remote.md)), and 
 own process, with an optional cross-check build, since 0.1.1-alpha.15 (the processes started before any secret
 exists, a worker per package, since 0.1.1-alpha.16). Still to come:
 
+- [ ] **Remote v3: a code-based KEM in the inner layer and a lattice signature beside SLH-DSA.** HQC-256 joins
+  FrodoKEM and ML-KEM in the inner layer, so that layer no longer rests on lattices alone, and against a quantum
+  attacker a package needs lattices, Goppa codes and quasi-cyclic codes all broken. ML-DSA-87 joins every signature,
+  beside SLH-DSA and Ed25519, so against a quantum attacker a forgery needs a hash-function break and a lattice break,
+  not a hash-function break alone (and a flaw in pnp's own SLH-DSA is no longer enough). Costs: about 7 KB more per
+  key, 21 KB more per package, 4.6 KB more per signature. HQC's numbers wait on its final standard (FIPS 207); ML-DSA
+  comes first. As with v1, v2 will be retired when v3 ships: new identities and bundles for everyone, v2's
+  documentation kept in docs/old/.
 - [ ] **Keep the private bundle's keys out of the main process too:** today it reads a slot (and unlocks it, for a
   locked bundle) before handing each layer its two private keys and wiping its copy (the layer processes, started
   before that, no longer get a copy: 0.1.1-alpha.16). Each layer process could read its own part of the slot, with a
