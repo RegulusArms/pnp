@@ -560,10 +560,87 @@ weakness in one family (SHA-3 or SHA-2) isn't enough.
   - Where: src/rlayer.c, docs/remote.md ("Two layers"), docs/threat-model.md (section 9).
 - **liboqs 0.16.0** (Open Quantum Safe, https://github.com/open-quantum-safe/liboqs, tag 0.16.0) and **OpenSSL 3.5**
   (libcrypto): the second implementations the cross-check build compares with at run time. liboqs is built with
-  only the three KEMs (tests/xcheck/liboqs.sh); its `OQS_randombytes_custom_algorithm` hook hands it the random
+  only the KEMs pnp compares (tests/xcheck/liboqs.sh: the three, and since 0.1.1-alpha.17 sntrup761 for pnp's
+  sntrup code); its `OQS_randombytes_custom_algorithm` hook hands it the random
   bytes pnp drew, as tests/oqs_vectors.c does. Classic McEliece private keys differ in layout (pnp keeps the support,
   liboqs control bits), so the cross-check regenerates liboqs's from the delta stored in pnp's key.
   - Where: src/xcheck.c, tests/xcheck/.
+
+### Remote v3 (0.1.1-alpha.17)
+
+- **NSA PP-26-4956:** National Security Agency, "Immediate Actions to Push Toward Post-Quantum", Cybersecurity
+  Advisory PP-26-4956, version 1.0, December 2026, 7 pages. Read in full (nsa.gov refuses automated fetches; read
+  from a copy).
+  - Used: section 1's list of algorithms to flag in an inventory as not approved in CNSA 2.0 or 1.0, which includes
+    "elliptic curves other than P-384 or P-521 for ECDH or ECDSA, EdDSA"; appendix table II (CNSA 1.0: ECDH and ECDSA
+    on P-384, SHA-384); table I (CNSA 2.0: ML-KEM-1024, ML-DSA-87, SHA-384 or SHA-512). The advisory doesn't say why
+    EdDSA or other curves are flagged, or that they are broken.
+  - Where: the move of Remote's classical leg from Curve25519 to P-384 (docs/remote.md, "What v3 changes"); the
+    choice of ML-DSA-87's parameter set.
+- **OpenSSH commit 5b63da2:** D. Miller, "upstream: switch default key type generated to ECDSA NISTP384; ok markus@",
+  openssh-portable (OpenBSD ssh-keygen.c 1.513, 2026-12-03), https://github.com/openssh/openssh-portable/commit/5b63da2.
+  Read in full: DEFAULT_KEY_TYPE_NAME "ed25519" -> "ecdsa", DEFAULT_BITS_ECDSA 256 -> 384. No reason given; Ed25519
+  is still supported, only the default changed. Where: as the advisory above.
+- **Anthropic and OpenAI, joint statement,** "Joint statement from Anthropic and OpenAI on recent advances in
+  cryptography", 2026-12-05, https://www.anthropic.com/news/joint-statement-cryptography. Read in full. It says
+  weaknesses were found "in the underlying mathematics" of some cryptography in use, reported to the US government,
+  and that they "do not affect NIST's post-quantum standards". It names no algorithm or curve, so it says nothing
+  about P-384 against Curve25519. Used only as context for the advisory's timing; nothing in pnp depends on it. Its
+  NSA and CISA links weren't read (still to pin).
+- **Renes, Costello and Batina 2016:** J. Renes, C. Costello, L. Batina, "Complete addition formulas for prime order
+  elliptic curves", EUROCRYPT 2016, LNCS 9665, pp. 403-428, https://eprint.iacr.org/2015/1060. Read in full.
+  - Used: Algorithm 4 (complete projective addition for a = -3) and Algorithm 6 (doubling for a = -3), transcribed
+    step by step with the paper's step numbers; the identity (0 : 1 : 0) needs no special case, so scalar
+    multiplication has no branch on secret data.
+  - Where: src/p384.c.
+- **NTRU Prime round 3:** D. J. Bernstein, B. B. Brumley, M.-S. Chen, C. Chuengsatiansup, T. Lange, A. Marotzke,
+  B.-Y. Peng, N. Tuveri, C. van Vredendaal, B.-Y. Yang, "NTRU Prime: round 3", NIST PQC round-3 submission,
+  2020-10-07, https://ntruprime.cr.yp.to/nist/ntruprime-20201007.pdf. Read in part.
+  - Used: section 2.3 (Streamlined NTRU Prime: key generation retries g until invertible in R/3; encapsulation C =
+    (c, HashConfirm(r, K)); decapsulation re-encrypts and chooses, in secret, between HashSession(1, r, C) and
+    HashSession(0, ρ, C)); section 3.1 (Hash = the first 32 bytes of SHA-512, with a prefix byte; Encode and Decode,
+    Figures 1-2); section 3.2 (HashConfirm, HashSession, Hash_4(K) cached in the private key); section 3.9
+    (sntrup1277: p = 1,277, q = 7,879, w = 492); section 4.1 (the field (Z/q)[x]/(x^p - x - 1)); Table 1 (sntrup1277:
+    private key 3,059, public key 2,067, ciphertext 1,847; sntrup761: 1,763, 1,158, 1,039), checked by running
+    Figure 1's Encode; section 7.2 (pre-quantum Core-SVP 2^270 for sntrup1277) and 8.6 (category 5).
+  - pnp's change: none to the scheme. Its own rule on top: a public key must re-encode to its own bytes (Decode
+    reduces each value mod its range, so strings Encode never makes would decode).
+  - Not read: the security sections (the IND-CCA2 claim is the designers', still to pin), NTRU LPRime. From memory,
+    still to pin: NIST didn't select NTRU Prime after round 3.
+  - Where: src/sntrup.c, src/rlayer_outer.c, docs/remote-format.md.
+- **OpenSSH's sntrup761.c** (public domain; Bernstein, Chuengsatiansup, Lange, van Vredendaal), `$OpenBSD:
+  sntrup761.c,v 1.9 2026/01/20`, read in liboqs 0.16.0's copy (src/kem/ntruprime/sntrup761_openssh/): the sampling,
+  key generation and encapsulation.
+  - Used: Small_random (4p bytes as p 32-bit words, g_i = (((L_i & 0x3fffffff) x 3) >> 30) - 1); Short_random (bit 0
+    cleared in the first w words, the others set to (L_i & ~2) | 1, a constant-time sort of the p words, out = (L_i &
+    3) - 1); the order of random reads (g until invertible, then f, then ρ's 320 bytes; encapsulation reads r only);
+    the private key's layout (f, 1/g, the public key, ρ, Hash_4 of the public key). pnp's code makes the same key
+    pairs and ciphertexts from the same random bytes, which the cross-check build compares at sntrup761.
+  - pnp's change: words read little-endian explicitly (the reference reads machine order: the same on x86-64).
+  - Not read: its arithmetic and decapsulation. Which sntrup1277 reference (SUPERCOP or libntruprime) has known
+    answers, and whether it samples the same way, still to pin; until then sntrup1277 itself is checked by pnp's
+    own tests and the cross-check's sntrup761 run of the same code.
+  - Where: src/sntrup.c, src/xcheck.c, tests/test_pq.c.
+- **draft-josefsson-mceliece-05:** S. Josefsson (ed.), the Classic McEliece team, "Classic McEliece", IETF
+  Internet-Draft, 2026-06-23, work in progress, https://datatracker.ietf.org/doc/draft-josefsson-mceliece/. Read in
+  full. Used: clause 3 (SHAKE256 is Classic McEliece's only symmetric primitive) and 9.1 (PRG and Hash are
+  SHAKE256). That puts McEliece on pnp's Keccak code, which is why the outer worker's Keccak trap is lifted around
+  McEliece's calls and no others. Where: src/rlayer.c, docs/remote.md.
+- **Standards the new code follows, not read for pnp (still to pin):** NIST FIPS 204 (ML-DSA), FIPS 186-5 (ECDSA),
+  SP 800-186 (P-384's domain parameters), SP 800-56A Rev. 3 (ECDH: the shared secret as the x-coordinate), SEC 1 v2.0
+  (compressed points), RFC 6979 (deterministic nonces, section 3.6's additional data for the hedged form). The code
+  was written from what these are generally known to say, and each result is checked against implementations that
+  follow them: ML-DSA-87 key generation from a seed, signing with a context (deterministic and hedged) and
+  verification against the openssl 3.5 command line; P-384 keys, ECDH, ECDSA and RFC 6979's deterministic nonces
+  (pnp's hedge left empty) against the `cryptography` package (OpenSSL); SHA-384 and HMAC-SHA-384 against hashlib
+  (tests/p384_mldsa_vectors.py, tests/test_pq.c), and every step again at run time by the cross-check build.
+  pnp's P-384 constants (p, n, b, G) are checked only through that: its keys, shared secrets and signatures match
+  the `cryptography` package's.
+- **Giacon-Heuer-Poettering and X-Wing again:** the outer combiner now has three components (McEliece, sntrup1277,
+  ECDH P-384), each secret at a fixed length and every ciphertext in the clear header it hashes, so it is of the same
+  GHP18 kind as before; X-Wing's reason for hashing the Diffie-Hellman public keys carries over from X25519 to
+  P-384. A written argument for the two layers together, and for ECDH on a prime-order curve as a KEM inside it, is
+  still to do.
 
 ### Background for remote-design.md
 

@@ -1,20 +1,20 @@
 # PNP Remote, identities (tests/remote/common.sh has the set-up): making them, fingerprints in hex and words, trust,
-# --expect, the same-name warning, identities as text, names with control characters, and Remote v1's files (retired
-# in 0.1.1-alpha.13) refused with the reason. Mallory picks the name "Alice".
+# --expect, the same-name warning, identities as text, names with control characters, and Remote v1's and v2's files
+# (retired in 0.1.1-alpha.13 and 0.1.1-alpha.17) refused with the reason. Mallory picks the name "Alice".
 source "$R/tests/remote/common.sh"
 
-check 'people && [[ $(head -c 8 "$RD/a/Alice.pnp-id") == PNPIS002 && $(head -c 8 "$RD/a/Alice.pnp-id.pub") == PNPIK002 ]] &&
+check 'people && [[ $(head -c 8 "$RD/a/Alice.pnp-id") == PNPIS003 && $(head -c 8 "$RD/a/Alice.pnp-id.pub") == PNPIK003 ]] &&
        [[ $(stat -c %a "$RD/a/Alice.pnp-id") == 600 && $(stat -c %a "$RD/a/Alice.pnp-id.pub") == 644 ]] &&
-       [[ $(size_of "$RD/a/Alice.pnp-id") == 237 && $(size_of "$RD/a/Alice.pnp-id.pub") == 173 ]] &&
+       [[ $(size_of "$RD/a/Alice.pnp-id") == 285 && $(size_of "$RD/a/Alice.pnp-id.pub") == 2782 ]] &&
        grep -q "identity key from" "$RD/a/made" &&
        grep -Eq "^([0-9a-f]{4} ){31}[0-9a-f]{4}$" "$RD/a/fp" && [[ $(wc -w <"$RD/a/words") == 40 ]]' \
-    "--remote-identity: a private identity (PNPIS002, 237 bytes, 600) and a public one (PNPIK002, 173, 644); a 512-bit fingerprint in 32 groups and 40 words"
-check '[[ $(as a --fingerprint Alice.pnp-id.pub) == "identity Alice (v2 fingerprint): $(cat "$RD/a/fp")"$'"'"'\n'"'"'"in words: $(cat "$RD/a/words")" ]] &&
-       [[ $(as a --fingerprint Alice.pnp-id | head -1) == "identity Alice (v2 fingerprint): $(cat "$RD/a/fp")" ]] &&
+    "--remote-identity: a private identity (PNPIS003, 285 bytes, 600) and a public one (PNPIK003, 2782, 644); a 512-bit fingerprint in 32 groups and 40 words"
+check '[[ $(as a --fingerprint Alice.pnp-id.pub) == "identity Alice (v3 fingerprint): $(cat "$RD/a/fp")"$'"'"'\n'"'"'"in words: $(cat "$RD/a/words")" ]] &&
+       [[ $(as a --fingerprint Alice.pnp-id | head -1) == "identity Alice (v3 fingerprint): $(cat "$RD/a/fp")" ]] &&
        [[ $(as a --fingerprint Alice.pnp-id | tail -1) == "in words: $(cat "$RD/a/words")" ]]' \
     "--fingerprint: the same fingerprint, in hex and in words, from the public and the private identity"
 check 'as a --fingerprint --card Alice.pnp-id.pub >"$T/out" && [[ $(sed -n 1p "$T/out") == "PNP Remote identity: Alice" ]] &&
-       [[ $(sed -n 2p "$T/out") == "Fingerprint (v2):" ]] && [[ $(sed -n 3,6p "$T/out" | tr -d " \n") == $(tr -d " \n" <"$RD/a/fp") ]] &&
+       [[ $(sed -n 2p "$T/out") == "Fingerprint (v3):" ]] && [[ $(sed -n 3,6p "$T/out" | tr -d " \n") == $(tr -d " \n" <"$RD/a/fp") ]] &&
        [[ $(sed -n 3p "$T/out" | wc -w) == 8 ]] &&
        [[ $(sed -n 7p "$T/out") == "In words:" ]] && [[ $(sed -n 8,17p "$T/out" | tr -s " \n" " " | sed "s/^ //; s/ $//") == $(cat "$RD/a/words") ]] &&
        [[ $(sed -n 8p "$T/out" | wc -w) == 4 && $(wc -l <"$T/out") == 17 ]]' \
@@ -24,10 +24,10 @@ check '! as a -q --remote-identity Alice 2>/dev/null' "--remote-identity doesn't
 # ---- identities as text
 check 'as a --export-identity Alice.pnp-id.pub >"$RD/a/alice.txt" 2>/dev/null &&
        [[ $(head -1 "$RD/a/alice.txt") == "-----BEGIN PNP PUBLIC IDENTITY-----" ]] && grep -qx "Name: Alice" "$RD/a/alice.txt" &&
-       grep -qx "Identity: PNP Remote v2, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s + Ed25519)" "$RD/a/alice.txt" &&
+       grep -qx "Identity: PNP Remote v3, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s + ML-DSA-87 + ECDSA-P384)" "$RD/a/alice.txt" &&
        grep -qx "Fingerprint: $(cat "$RD/a/fp")" "$RD/a/alice.txt" && grep -qx "Words: $(cat "$RD/a/words")" "$RD/a/alice.txt" &&
-       [[ $(wc -c <"$RD/a/alice.txt") -lt 1200 ]] &&
-       [[ $(as a --fingerprint alice.txt | head -1) == "identity Alice (v2 fingerprint): $(cat "$RD/a/fp")" ]] &&
+       [[ $(wc -c <"$RD/a/alice.txt") -lt 4600 ]] &&
+       [[ $(as a --fingerprint alice.txt | head -1) == "identity Alice (v3 fingerprint): $(cat "$RD/a/fp")" ]] &&
        cmp -s "$RD/a/alice.txt" <(as a --export-identity Alice.pnp-id 2>/dev/null)' \
     "--export-identity: a few lines of text (algorithm, name, fingerprint, words; the same from the private half); --fingerprint reads it"
 cp "$RD/a/alice.txt" "$RD/c/"
@@ -79,7 +79,7 @@ for f in Eve.pnp-id Eve.pnp-id.pub; do
 done
 EVIL='E?[8m?vil'
 noraw() { ! grep -qaF "$(printf '\033[8m')" "$1" && ! grep -qa "$(printf '\r')" "$1"; } # no ESC [ 8 m, no CR
-check 'as e --fingerprint Eve.pnp-id.pub >"$T/out" 2>&1 && grep -qF "identity $EVIL (v2 fingerprint)" "$T/out" && noraw "$T/out" &&
+check 'as e --fingerprint Eve.pnp-id.pub >"$T/out" 2>&1 && grep -qF "identity $EVIL (v3 fingerprint)" "$T/out" && noraw "$T/out" &&
        as e --fingerprint --card Eve.pnp-id.pub >"$T/out" 2>&1 && grep -qF "identity: $EVIL" "$T/out" && noraw "$T/out" &&
        as e --export-identity Eve.pnp-id.pub >"$T/out" 2>&1 && noraw "$T/out"' \
     "--fingerprint (and --card, --export-identity): a name with control characters is shown with them as ?"
@@ -114,5 +114,24 @@ check '! as old -q -d old.pnp 2>"$T/err" && retired "a Remote v1 package" && [[ 
     "a Remote v1 package, drop package or signature is refused"
 check '! as a -q --remote-format 1 --remote-identity Old 2>"$T/err" && grep -q "remote-format was retired with Remote v1" "$T/err" &&
        [[ ! -e "$RD/a/Old.pnp-id" ]] && ! as a -q --upgrade-identity Alice.pnp-id 2>"$T/err" &&
-       grep -q "upgrade-identity was retired with Remote v1" "$T/err" && [[ $(head -c 8 "$RD/a/Alice.pnp-id") == PNPIS002 ]]' \
+       grep -q "upgrade-identity was retired with Remote v1" "$T/err" && [[ $(head -c 8 "$RD/a/Alice.pnp-id") == PNPIS003 ]]' \
     "--remote-format and --upgrade-identity are refused, naming the retirement; nothing is made or changed"
+
+# ---- Remote v2, retired: every v2 file is refused with the reason
+v2_files "$RD/old2"
+echo hi >"$RD/old2/msg"
+check '! as old2 --fingerprint v2.pnp-id.pub 2>"$T/err" && retired2 "a Remote v2 public identity" &&
+       ! as old2 --fingerprint v2.pnp-id 2>"$T/err" && retired2 "a Remote v2 private identity" &&
+       ! echo yes | as old2 --trust v2.pnp-id.pub 2>"$T/err" && retired2 "a Remote v2 public identity" &&
+       [[ -z $(ls "$RD/old2/state/pnp/identities" 2>/dev/null) ]]' \
+    "a Remote v2 identity is refused, saying v2 was retired and which pnp still reads it"
+check '! { cat "$RD/old2/v2.txt"; echo yes; } | as old2 --trust - 2>"$T/err" && grep -q "Remote v2 text, refused: Remote v2 was retired" "$T/err"' \
+    "a Remote v2 identity as text is refused (its first readable line names v2's algorithms)"
+check '! as old2 --bundle-info v2.pnp-bundle 2>"$T/err" && retired2 "a Remote v2 key bundle" &&
+       ! as old2 --bundle-info v2.pnp-bundle.key 2>"$T/err" && retired2 "a Remote v2 private bundle" &&
+       ! as old2 --bundle-info v2.pnp-drop.key 2>"$T/err" && retired2 "a Remote v2 private drop bundle" &&
+       ! as old2 -q --to v2.pnp-drop msg 2>"$T/err" && retired2 "a Remote v2 drop bundle"' \
+    "a Remote v2 bundle, private bundle, drop bundle or private drop bundle is refused"
+check '! as old2 -q -d v2.pnp 2>"$T/err" && retired2 "a Remote v2 package" && [[ ! -e "$RD/old2/v2" ]] &&
+       ! as old2 -q --remote-verify v2.pnp-rsig 2>"$T/err" && retired2 "a Remote v2 signature"' \
+    "a Remote v2 package or signature is refused"

@@ -94,24 +94,32 @@ nothing about the pad, unless they learn every source fully, including `getrando
 machine" case. Making the tests branch-free is possible but would make the audit-critical counting harder to read
 for no gain in that model.
 
-### Curve25519 (c25519.c, Remote v2): constant time on secrets
+### P-384 (p384.c, Remote v3): written for constant time, not yet checked in compiled code
 
-X25519's private keys and Ed25519's seeds, secret scalars and nonces are secret. Field elements are 16 limbs of 16
-bits; addition, subtraction, multiplication and carrying run the same instructions for every value (loops over
-fixed counts, carries as exact floor divisions by 2^16). The X25519 ladder and Ed25519's scalar multiplication
-(256 steps, each an addition and a doubling) swap their operands by mask on the scalar's bit (`fe_cswap`), never by
-branching; reducing to canonical bytes subtracts p twice and keeps each result by mask. Scalars mod L are reduced a
-bit at a time, each step a masked conditional subtraction (`sc_condsub`, written with plain variables so that no
-stack-protector check is compiled into it). `make test` checks that `fe_cswap` and `sc_condsub` compile to no
-conditional jumps at -O1, -O2, -O3 and -Os. Ed25519 verification works on public data only and returns early on a
-bad encoding; that's fine. The bundle reader's low-order check runs X25519 on public keys. Not covered by the
-compiled-code check: the loops' own exit tests (over public counts) and the multiplication instructions, which are
-constant time on the x86-64 and arm64 cores pnp targets.
+ECDH and ECDSA private scalars, ECDSA nonces and the ephemeral scalars are secret. Numbers are six 64-bit limbs; both
+moduli (the field's p and the group order n) use one Montgomery multiplication, whose final subtraction is chosen by
+a mask (`sel`), never by a branch. Points are projective and added with Renes, Costello and Batina's complete
+formulas (docs/research.md), so the identity and doubling need no special case. Scalar multiplication uses 4-bit
+fixed windows: always 96 windows of four doublings and one addition, the table entry picked by reading all 16 and
+keeping one by mask, so neither the operations nor the memory addresses depend on the scalar. Inversions and the
+square root raise to public exponents (Fermat), so their loops branch on public bits only. Making a public key, ECDH
+and signing each run in a function of their own, and the stack below is zeroed after it (`scrub_stack`), as was done
+for Ed25519 in 0.1.1-alpha.16. RFC 6979's candidate loop retries when a candidate is 0 or >= n (chance about
+2^-190): it leaks nothing in practice. Decompressing and checking a point works on public data.
 
-What signing leaves behind (since 0.1.1-alpha.16): every helper wipes its intermediate values, and signing (and
-making a public key) runs in a function of its own, after which the stack below is zeroed, so register spills the
-wipes can't reach go too. `tests/test_pq.c` copies the stack after signatures with two keys and counts the bytes
-that depend on the key: none (1,191 before).
+Not done yet: a compiled-code check like the MAC's (the limb loops compile to back-edge jumps over public counts, so
+"no conditional jumps" isn't the right test; a check needs to look at what each jump depends on), and a measurement
+of what signing leaves on the stack. Both are under TODO.md's constant-time item. Curve25519 (c25519.c, Remote v2),
+which had the jump-free check on its swaps and scalar reduction, was removed with v2.
+
+### sntrup1277 and ML-DSA-87 (sntrup.c, mldsa.c): written for constant time, not yet checked
+
+sntrup1277's reductions are Barrett multiplications, choices are masks, Short_random's sort is a fixed network, the
+inversions at key generation are a constant-time gcd of 2p - 1 fixed steps, and decapsulation chooses between the
+real and the rejection key by mask (the specification marks that choice as secret). Key generation's retry until g
+is invertible leaks only how many discarded g there were. ML-DSA reduces mod q with `%` by a constant (compiled to
+multiplications) and compares secret values with masks; its signing loop's number of tries is public by design. Like
+the other post-quantum code, neither has had the compiled-code review (TODO.md).
 
 ### Things that are public
 
@@ -129,5 +137,6 @@ don't matter.
   here (mac.c, called from gmsg.c), but the signature code (uss.c's hash family and tag checks) and the rest of
   the group code haven't had this review yet.
 - It predates PNP Remote (0.1.1-alpha.0) too: Keccak, SLH-DSA, FrodoKEM, ML-KEM and Classic McEliece (keccak.c,
-  slhdsa.c, frodo.c, mlkem.c, mceliece.c) haven't had this review or the compiler check yet (TODO.md).
+  slhdsa.c, frodo.c, mlkem.c, mceliece.c) haven't had this review or the compiler check yet, nor have Remote v3's
+  ML-DSA, P-384 and sntrup1277 beyond the reading above (TODO.md).
 - An independent review is still planned (TODO.md).

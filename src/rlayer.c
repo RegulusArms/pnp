@@ -5,8 +5,8 @@
  * that joins them isn't. With one combiner, one cipher and one MAC, a single mistake there (a length, an offset,
  * a key passed twice) would expose every package however strong the KEMs, and every package would still decrypt
  * fine, so nothing would show it. Here each layer has its own combiner, cipher and MAC, written on different
- * primitives (SHA-3 and ChaCha20 inside; BLAKE2b outside), so one such mistake exposes one layer, and the other
- * still needs its two KEMs broken. The layers' keystreams are added (XORed) with independent keys, so the sum is
+ * primitives (SHA-3 and ChaCha20 inside; BLAKE2b outside, in rlayer_outer.c), so one such mistake exposes one layer,
+ * and the other still needs its own KEMs broken. The layers' keystreams are added (XORed) with independent keys, so the sum is
  * as unpredictable as the better of the two.
  *
  * Each layer runs in processes of its own (rlayer.h has the three tiers: main, a parent per layer forked before any
@@ -40,17 +40,19 @@
 
 extern volatile sig_atomic_t pnp_stop;
 
-/* the largest message: McEliece's public key (1.36 MB) with X25519's, a container chunk, or private keys || clear
- * header || pkh */
+/* the largest message: McEliece's public key (1.36 MB) with sntrup1277's and P-384's, a container chunk, or private
+ * keys || clear header || pkh */
 #define RL_MAX ((size_t)PNP_MCE_PK + (128 << 10))
 
 static const char *const ROLE[2] = {"inner", "outer"};
 
-/* offsets in the clear header (remote.h): magic, bundle ID, key number, then the four ciphertexts */
-#define H_MCE 28
-#define H_FR (H_MCE + PNP_MCE_CT)
-#define H_ML (H_FR + PNP_FRODO_CT)
-#define H_EPK (H_ML + PNP_MLKEM_CT)
+/* Test builds: the outer worker runs with keccak.c's trap set, lifted only around McEliece's own calls, so any other
+ * Keccak call there ends it (exit 12). The outer layer's steps are meant to avoid Keccak (rlayer_outer.c). */
+#ifdef PNP_TEST
+#define TRAP(on) (pnp_keccak_trap = (on))
+#else
+#define TRAP(on) ((void)0)
+#endif
 
 static void put32(uint8_t *p, uint32_t v)
 {
@@ -65,115 +67,45 @@ static uint32_t get32(const uint8_t *p)
 /* ---------------------------------------------------------------- the combiners and the outer keystream */
 
 int rl_combine_inner(uint8_t k[RL_IKEYS], const uint8_t ss_fr[32], const uint8_t ss_ml[32],
-                     const uint8_t hdr[RM2_PKG_HDR], const uint8_t pkh[96])
+                     const uint8_t hdr[RM_PKG_HDR], const uint8_t bind[RL_BIND_LEN])
 {
-    /* SHAKE256("PNP Remote v2 inner" || FrodoKEM's secret || ML-KEM's || the clear header (every ciphertext) ||
+    /* SHAKE256("PNP Remote v3 inner" || FrodoKEM's secret || ML-KEM's || the clear header (every ciphertext) ||
      * SHA3-256 of FrodoKEM's and ML-KEM's public keys), 128 bytes */
-    static const char dom[] = "PNP Remote v2 inner";
+    static const char dom[] = "PNP Remote v3 inner";
     struct pnp_keccak s;
     pnp_shake256_init(&s);
     pnp_keccak_absorb(&s, dom, sizeof dom - 1);
     pnp_keccak_absorb(&s, ss_fr, 32);
     pnp_keccak_absorb(&s, ss_ml, 32);
-    pnp_keccak_absorb(&s, hdr, RM2_PKG_HDR);
-    pnp_keccak_absorb(&s, pkh + 32, 64);
+    pnp_keccak_absorb(&s, hdr, RM_PKG_HDR);
+    pnp_keccak_absorb(&s, bind + 32, 64);
     pnp_keccak_squeeze(&s, k, RL_IKEYS);
     pnp_keccak_wipe(&s);
     int a = pnp_mac_key_fix(k + 32), b = pnp_mac_key_fix(k + 80);
     return a < 0 || b < 0 ? -1 : 0;
 }
 
-void rl_combine_outer(uint8_t k[RL_OKEYS], const uint8_t ss_mce[32], const uint8_t ss_x[32],
-                      const uint8_t hdr[RM2_PKG_HDR], const uint8_t pkh[96], const uint8_t xpk[32])
-{
-    /* prk = BLAKE2b-512("PNP Remote v2 outer" || McEliece's secret || X25519's || the clear header (every ciphertext,
-     * X25519's ephemeral key among them) || SHA3-256 of McEliece's public key || the recipient's X25519 key); then
-     * each key = keyed BLAKE2b-256(prk, its name). No Keccak: if pnp's SHA-3 were wrong, the three post-quantum
-     * secrets could be too, and X25519's would still reach this layer's key through other code. (The McEliece key's
-     * SHA3-256 is only a label here: it binds the key, it doesn't hide anything.) X25519's public keys go in raw,
-     * as X-Wing does: a DH secret alone isn't bound to the exchange. */
-    static const char dom[] = "PNP Remote v2 outer";
-    static const char *const name[3] = {"stream", "tag", "sealed tag"};
-    uint8_t prk[64];
-    struct pnp_blake2b s;
-    pnp_blake2b_init(&s, 64);
-    pnp_blake2b_update(&s, dom, sizeof dom - 1);
-    pnp_blake2b_update(&s, ss_mce, 32);
-    pnp_blake2b_update(&s, ss_x, 32);
-    pnp_blake2b_update(&s, hdr, RM2_PKG_HDR);
-    pnp_blake2b_update(&s, pkh, 32);
-    pnp_blake2b_update(&s, xpk, 32);
-    pnp_blake2b_final(&s, prk);
-    for (int i = 0; i < 3; i++) {
-        pnp_blake2b_init_key(&s, 32, prk, sizeof prk);
-        pnp_blake2b_update(&s, name[i], strlen(name[i]));
-        pnp_blake2b_final(&s, k + 32 * i);
-    }
-    explicit_bzero(prk, sizeof prk);
-}
-
-void rl_outer_block(uint8_t out[64], const uint8_t key[32], uint8_t nonce, uint64_t ctr)
-{
-    uint8_t m[9];
-    m[0] = nonce;
-    for (int i = 0; i < 8; i++)
-        m[1 + i] = (uint8_t)(ctr >> (8 * i));
-    struct pnp_blake2b s;
-    pnp_blake2b_init_key(&s, 64, key, 32);
-    pnp_blake2b_update(&s, m, sizeof m);
-    pnp_blake2b_final(&s, out);
-}
-
-/* the outer keystream, one keyed BLAKE2b compression per 64 bytes (the key block is compressed once, in keyed) */
-struct ostream {
-    struct pnp_blake2b keyed;
-    uint64_t ctr;
-    uint8_t nonce, blk[64];
-    unsigned used; /* bytes of blk used; 64 = need the next block */
-};
-
-static void os_init(struct ostream *o, const uint8_t key[32], uint8_t nonce)
-{
-    pnp_blake2b_init_key(&o->keyed, 64, key, 32);
-    pnp_blake2b_key_block(&o->keyed);
-    o->ctr = 0, o->nonce = nonce, o->used = 64;
-}
-
-static void os_xor(struct ostream *o, uint8_t *buf, size_t n)
-{
-    for (size_t i = 0; i < n; i++) {
-        if (o->used == 64) {
-            uint8_t m[9];
-            m[0] = o->nonce;
-            for (int j = 0; j < 8; j++)
-                m[1 + j] = (uint8_t)(o->ctr >> (8 * j));
-            struct pnp_blake2b s = o->keyed;
-            pnp_blake2b_update(&s, m, sizeof m);
-            pnp_blake2b_final(&s, o->blk);
-            o->ctr++, o->used = 0;
-        }
-        buf[i] ^= o->blk[o->used++];
-    }
-}
-
 /* ---------------------------------------------------------------- one layer, as its process holds it */
 
 struct layer {
     int role, keyed, have_sealed, have_ss;
-    uint8_t hdr[RM2_PKG_HDR];
+    uint8_t hdr[RM_PKG_HDR];
     uint8_t k[RL_IKEYS];   /* inner: RL_IKEYS; outer: the first RL_OKEYS */
-    uint8_t ss[2][32];     /* the layer's two secrets, between RL_ENCAPS and RL_BIND */
-    uint8_t sealed[RM2_SEALED]; /* this layer's encrypted sealed header, for the container's tag */
+    uint8_t ss[3][48];     /* the layer's secrets (inner FrodoKEM, ML-KEM; outer McEliece, sntrup1277, P-384), from
+                            * RL_ENCAPS to RL_BIND */
+    uint8_t bind[RL_BIND_LEN]; /* decrypting: pkh, then (outer) the recipient's keys, from its private ones */
+    uint8_t sealed[RM_SEALED]; /* this layer's encrypted sealed header, for the container's tag */
     struct pnp_mac mac;           /* inner */
     struct pnp_chacha20 cc;       /* inner */
     struct pnp_blake2b tag;       /* outer */
-    struct ostream os;            /* outer */
+    struct rl_ostream os;         /* outer */
     struct pnp_rng *rng;
 #ifdef PNP_XCHECK
     struct xc_layer xc;
 #endif
 #ifdef PNP_TEST
-    uint8_t tss[2][32]; /* test builds: the two secrets, masked with tmask, for RL_END's check (rl_scan) */
+    uint8_t tss[3][32]; /* test builds: the secrets (their first 32 bytes), masked with tmask, for RL_END's check
+                         * (rl_scan) */
     uint8_t tmask[32];
 #endif
 };
@@ -197,7 +129,7 @@ static void stream_begin(struct layer *L, uint8_t nonce)
         iv[0] = nonce;
         pnp_chacha20_init(&L->cc, L->k, iv);
     } else {
-        os_init(&L->os, L->k, nonce);
+        rl_os_init(&L->os, L->k, nonce);
     }
 }
 
@@ -206,7 +138,7 @@ static void stream_xor(struct layer *L, uint8_t *b, size_t n)
     if (L->role == RL_INNER)
         pnp_chacha20_xor(&L->cc, b, n);
     else
-        os_xor(&L->os, b, n);
+        rl_os_xor(&L->os, b, n);
 }
 
 static void tag_feed(struct layer *L, const uint8_t *b, size_t n)
@@ -223,16 +155,13 @@ static void sealed_tag(struct layer *L, const uint8_t *enc, uint8_t t[RL_TAG])
     if (L->role == RL_INNER) {
         struct pnp_mac m;
         pnp_mac_init(&m, L->k + 80);
-        pnp_mac_feed(&m, enc, RM2_SEALED);
+        pnp_mac_feed(&m, enc, RM_SEALED);
         pnp_mac_final(&m, t);
         for (int i = 0; i < RL_TAG; i++)
             t[i] ^= L->k[112 + i];
         explicit_bzero(&m, sizeof m);
     } else {
-        struct pnp_blake2b b;
-        pnp_blake2b_init_key(&b, RL_TAG, L->k + 64, 32);
-        pnp_blake2b_update(&b, enc, RM2_SEALED);
-        pnp_blake2b_final(&b, t);
+        rl_otag(t, L->k + 64, enc, RM_SEALED);
     }
 }
 
@@ -260,6 +189,15 @@ static void mce_rnd(void *ctx, uint8_t *out, size_t n)
 
 #define FAIL(code, ...) (snprintf(err, errlen, __VA_ARGS__), (code))
 
+#ifdef PNP_TEST
+/* PNP_TEST_KECCAK_MUTATE=pkh|combiner: a Keccak call where the outer worker's trap must catch it */
+static int mutate(const char *where)
+{
+    const char *m = getenv("PNP_TEST_KECCAK_MUTATE");
+    return m && !strcmp(m, where);
+}
+#endif
+
 /* one operation; returns 0 or an RL_* result with err filled in */
 static int layer_op(struct layer *L, int op, const uint8_t *in, size_t n, uint8_t *out, size_t *outlen, char *err,
                     size_t errlen)
@@ -268,7 +206,7 @@ static int layer_op(struct layer *L, int op, const uint8_t *in, size_t n, uint8_
     int inner = L->role == RL_INNER;
     switch (op) {
     case RL_ENCAPS: {
-        if (!L->rng || n != (inner ? PNP_FRODO_PK + PNP_MLKEM_PK : PNP_MCE_PK + PNP_X25519_LEN))
+        if (!L->rng || n != (inner ? PNP_FRODO_PK + PNP_MLKEM_PK : PNP_MCE_PK + PNP_SNTRUP1277_PK + PNP_P384_PK))
             return FAIL(RL_FAIL, "bad request");
         uint8_t rnd[96];
 #ifdef PNP_XCHECK
@@ -292,27 +230,34 @@ static int layer_op(struct layer *L, int op, const uint8_t *in, size_t n, uint8_
                 return FAIL(RL_BADKEY, "the bundle's ML-KEM key is damaged");
             *outlen = PNP_FRODO_CT + PNP_MLKEM_CT;
         } else {
-            /* McEliece, then X25519 with an ephemeral key used once: ct_mce || ephemeral public key */
+            /* McEliece, then sntrup1277 and ECDH P-384 with an ephemeral key used once (rlayer_outer.c):
+             * ct_mce || ct_sntrup1277 || the ephemeral public key */
             struct rngc rc = {L->rng, 0, err, errlen
 #ifdef PNP_XCHECK
                               , &rec
 #endif
             };
+#ifdef PNP_TEST
+            if (mutate("pkh")) { /* test hook: the McEliece key hashed here, where the trap is set */
+                uint8_t h[32];
+                pnp_sha3_256(h, in, PNP_MCE_PK);
+            }
+#endif
+            TRAP(0);
             pnp_mce_encaps(out, L->ss[0], in, mce_rnd, &rc);
+            TRAP(1);
             if (rc.failed)
                 return RL_SOURCE;
-            uint8_t esk[PNP_X25519_LEN];
-            if (pnp_rng_fill(L->rng, esk, sizeof esk, err, errlen) < 0)
-                return RL_SOURCE;
+            uint8_t esk[PNP_P384_SK];
+            int r = rl_outer_encaps(L->rng, out + PNP_MCE_CT, L->ss[1], L->ss[2], esk, in + PNP_MCE_PK,
+                                    in + PNP_MCE_PK + PNP_SNTRUP1277_PK, err, errlen);
 #ifdef PNP_XCHECK
-            xc_rec_add(&rec, esk, sizeof esk);
+            xc_rec_add(&rec, esk, sizeof esk); /* McEliece's bytes, then the scalar (sntrup1277's aren't compared) */
 #endif
-            pnp_x25519_base(out + PNP_MCE_CT, esk);
-            int r = pnp_x25519(L->ss[1], esk, in + PNP_MCE_PK);
             explicit_bzero(esk, sizeof esk);
-            if (r < 0)
-                return FAIL(RL_LOWORDER, "the bundle's X25519 key is of low order (the shared secret would be zero)");
-            *outlen = PNP_MCE_CT + PNP_X25519_LEN;
+            if (r)
+                return r;
+            *outlen = RL_OCT;
         }
         explicit_bzero(rnd, sizeof rnd);
         L->have_ss = 1;
@@ -326,51 +271,61 @@ static int layer_op(struct layer *L, int op, const uint8_t *in, size_t n, uint8_
     }
     case RL_BIND:
     case RL_DECAPS: {
-        const uint8_t *hdr, *pkh, *xpk;
-        uint8_t xpk_own[PNP_X25519_LEN];
-        size_t skl = inner ? PNP_FRODO_SK + PNP_MLKEM_SK : PNP_MCE_SK + PNP_X25519_LEN;
+        const uint8_t *hdr, *bind;
+        size_t skl = inner ? RM_ISK : RM_OSK;
         if (op == RL_BIND) {
-            if (!L->have_ss || n != RM2_PKG_HDR + 96 + PNP_X25519_LEN)
+            if (!L->have_ss || n != RM_PKG_HDR + RL_BIND_LEN)
                 return FAIL(RL_FAIL, "bad request");
-            hdr = in, pkh = in + RM2_PKG_HDR, xpk = pkh + 96;
+            hdr = in, bind = in + RM_PKG_HDR;
         } else {
-            if (n != skl + RM2_PKG_HDR + 96)
+            if (n != skl + RM_PKG_HDR + RM_PKH)
                 return FAIL(RL_FAIL, "bad request");
-            hdr = in + skl, pkh = hdr + RM2_PKG_HDR, xpk = xpk_own;
+            hdr = in + skl, bind = L->bind;
+            memcpy(L->bind, hdr + RM_PKG_HDR, RM_PKH);
             if (inner) {
-                pnp_frodo_decaps(L->ss[0], hdr + H_FR, in);
-                if (pnp_mlkem_decaps(L->ss[1], hdr + H_ML, in + PNP_FRODO_SK) < 0)
+                pnp_frodo_decaps(L->ss[0], hdr + RM_H_FR, in);
+                if (pnp_mlkem_decaps(L->ss[1], hdr + RM_H_ML, in + PNP_FRODO_SK) < 0)
                     return FAIL(RL_BADKEY, "the key is damaged (or the passphrase was wrong)");
             } else {
-                pnp_mce_decaps(L->ss[0], hdr + H_MCE, in);
-                if (pnp_x25519(L->ss[1], in + PNP_MCE_SK, hdr + H_EPK) < 0)
-                    return FAIL(RL_LOWORDER, "its X25519 key is of low order (the shared secret would be zero)");
-                pnp_x25519_base(xpk_own, in + PNP_MCE_SK);
+                TRAP(0);
+                pnp_mce_decaps(L->ss[0], hdr + RM_H_MCE, in);
+                TRAP(1);
+                int r = rl_outer_decaps(L->ss[1], L->ss[2], L->bind + RM_PKH, L->bind + RM_PKH + PNP_SNTRUP1277_PK,
+                                        in + PNP_MCE_SK, in + PNP_MCE_SK + PNP_SNTRUP1277_SK, hdr + RM_H_NT,
+                                        hdr + RM_H_EPK);
+                if (r == RL_BADKEY)
+                    return FAIL(RL_BADKEY, "the key is damaged (or the passphrase was wrong)");
+                if (r)
+                    return FAIL(RL_BADPOINT, "the package's ephemeral P-384 key isn't a point on the curve");
             }
 #ifdef PNP_XCHECK
-            if (xc_decaps(&L->xc, L->role, in, hdr, pkh, &L->ss[0][0], err, errlen) < 0)
+            if (xc_decaps(&L->xc, L->role, in, hdr, L->bind, &L->ss[0][0], err, errlen) < 0)
                 return RL_FAIL;
 #endif
         }
-        memcpy(L->hdr, hdr, RM2_PKG_HDR);
+        memcpy(L->hdr, hdr, RM_PKG_HDR);
 #ifdef PNP_TEST
         if (getrandom(L->tmask, 32, 0) != 32)
             return FAIL(RL_FAIL, "getrandom");
-        for (int j = 0; j < 2; j++)
+        for (int j = 0; j < 3; j++)
             for (int b = 0; b < 32; b++)
                 L->tss[j][b] = L->ss[j][b] ^ L->tmask[b];
+        if (!inner && mutate("combiner")) { /* test hook: one SHAKE256 call beside the outer combiner */
+            uint8_t h[32];
+            pnp_shake256(h, sizeof h, hdr, 32);
+        }
 #endif
         int r = 0;
         if (inner)
-            r = rl_combine_inner(L->k, L->ss[0], L->ss[1], hdr, pkh);
+            r = rl_combine_inner(L->k, L->ss[0], L->ss[1], hdr, bind);
         else
-            rl_combine_outer(L->k, L->ss[0], L->ss[1], hdr, pkh, xpk);
+            rl_combine_outer(L->k, L->ss[0], L->ss[1], L->ss[2], hdr, bind);
         explicit_bzero(L->ss, sizeof L->ss);
         L->have_ss = 0;
         if (r < 0)
             return FAIL(RL_UNUSABLE, "an unusable key came out of the inner combiner (chance 2^-125)");
 #ifdef PNP_XCHECK
-        if (xc_keys(&L->xc, L->role, hdr, pkh, xpk, L->k, err, errlen) < 0)
+        if (xc_keys(&L->xc, L->role, hdr, bind, L->k, err, errlen) < 0)
             return RL_FAIL;
 #endif
         L->keyed = 1;
@@ -385,8 +340,8 @@ static int layer_op(struct layer *L, int op, const uint8_t *in, size_t n, uint8_
         if (inner)
             pnp_mac_init(&L->mac, L->k + 32);
         else
-            pnp_blake2b_init_key(&L->tag, RL_TAG, L->k + 32, 32);
-        tag_feed(L, L->hdr, RM2_PKG_HDR);
+            rl_otag_init(&L->tag, L->k + 32);
+        tag_feed(L, L->hdr, RM_PKG_HDR);
 #ifdef PNP_XCHECK
         xc_begin(&L->xc, L->role);
 #endif
@@ -410,28 +365,28 @@ static int layer_op(struct layer *L, int op, const uint8_t *in, size_t n, uint8_
         return 0;
     case RL_SEAL:
     case RL_UNSEAL: {
-        if (n != RM2_SEALED + (op == RL_UNSEAL ? RL_TAG : 0))
+        if (n != RM_SEALED + (op == RL_UNSEAL ? RL_TAG : 0))
             return FAIL(RL_FAIL, "bad request");
         uint8_t t[RL_TAG];
         struct pnp_chacha20 cc_save; /* the container's stream is kept: the sealed header has its own (nonce 1) */
-        struct ostream os_save;
+        struct rl_ostream os_save;
         if (op == RL_UNSEAL) {
             sealed_tag(L, in, t);
-            if (pnp_mac_tag_cmp(t, in + RM2_SEALED) != 0)
+            if (pnp_mac_tag_cmp(t, in + RM_SEALED) != 0)
                 return FAIL(RL_BADTAG, "the %s layer's tag on the sealed header doesn't match", ROLE[L->role]);
-            memcpy(L->sealed, in, RM2_SEALED);
+            memcpy(L->sealed, in, RM_SEALED);
         }
-        memcpy(out, in, RM2_SEALED);
+        memcpy(out, in, RM_SEALED);
         cc_save = L->cc, os_save = L->os;
         stream_begin(L, 1);
-        stream_xor(L, out, RM2_SEALED);
+        stream_xor(L, out, RM_SEALED);
         L->cc = cc_save, L->os = os_save;
         explicit_bzero(&cc_save, sizeof cc_save);
         explicit_bzero(&os_save, sizeof os_save);
-        *outlen = RM2_SEALED;
+        *outlen = RM_SEALED;
         if (op == RL_SEAL) {
-            memcpy(L->sealed, out, RM2_SEALED);
-            sealed_tag(L, out, out + RM2_SEALED);
+            memcpy(L->sealed, out, RM_SEALED);
+            sealed_tag(L, out, out + RM_SEALED);
             *outlen += RL_TAG;
         }
 #ifdef PNP_XCHECK
@@ -445,7 +400,7 @@ static int layer_op(struct layer *L, int op, const uint8_t *in, size_t n, uint8_
         if (!L->have_sealed || (n != 0 && n != RL_TAG))
             return FAIL(RL_FAIL, "bad request");
         uint8_t t[RL_TAG];
-        tag_feed(L, L->sealed, RM2_SEALED);
+        tag_feed(L, L->sealed, RM_SEALED);
         if (inner) {
             pnp_mac_final(&L->mac, t);
             for (int i = 0; i < RL_TAG; i++)
@@ -569,6 +524,7 @@ static int serve(uint32_t pctr, int inproc)
         mlock(L, sizeof *L);                        /* locks aren't inherited */
         pnp_sandbox_worker();
     }
+    TRAP(L->role == RL_OUTER);
     if (put_frame(lout, 0, pctr, NULL, 0, NULL, 0) < 0)
         _exit(6);
     char err[512];
@@ -602,11 +558,11 @@ static int serve(uint32_t pctr, int inproc)
             /* what this package derived, masked, for the next package's worker and the parent to look for (rl_scan);
              * then this one's own memory is scanned for it once wiped, and the answer says what was found */
             uint8_t *q = obuf;
-            int keys = L->role == RL_INNER ? RL_IKEYS / 32 : RL_OKEYS / 32;
+            int keys = L->role == RL_INNER ? RL_IKEYS / 32 : RL_OKEYS / 32, nss = L->role == RL_INNER ? 2 : 3;
             memcpy(q, L->tmask, 32);
-            q[32] = (uint8_t)(2 + keys);
+            q[32] = (uint8_t)(nss + keys);
             q += 33;
-            for (int j = 0; j < 2; j++, q += 32)
+            for (int j = 0; j < nss; j++, q += 32)
                 memcpy(q, L->tss[j], 32);
             for (int j = 0; j < keys; j++, q += 32)
                 for (int b = 0; b < 32; b++)
@@ -632,8 +588,10 @@ static int serve(uint32_t pctr, int inproc)
             if (put_frame(lout, 0, ctr, obuf, olen, NULL, 0) < 0)
                 _exit(6);
             explicit_bzero(obuf, olen);
-            if (inproc)
+            if (inproc) {
+                TRAP(0);
                 return 0;
+            }
             _exit(0); /* never back to reading: the next frame is the parent's */
         }
         case RL_PACKAGE:
@@ -1087,6 +1045,11 @@ static int stop_pair(struct rl_pair *p, int role, const char *what, char *err, s
     int st = status[role];
     if (what)
         snprintf(err, errlen, "the %s layer's process %s; nothing was written: restart pnp", ROLE[role], what);
+#ifdef PNP_TEST
+    else if (WIFEXITED(st) && WEXITSTATUS(st) == 12)
+        snprintf(err, errlen, "the %s layer's process made a Keccak call where the test build's trap forbids one "
+                 "(keccak.c pnp_keccak_trap); nothing was written: restart pnp", ROLE[role]);
+#endif
     else if (WIFSIGNALED(st))
         snprintf(err, errlen, "the %s layer's process stopped (signal %d%s); nothing was written: restart pnp",
                  ROLE[role], WTERMSIG(st), WTERMSIG(st) == SIGSYS ? ": a system call its sandbox refuses" : "");
@@ -1310,8 +1273,8 @@ int rl_call(struct rl_pair *p, int role, int op, const void *in1, size_t len1, c
 /* ---------------------------------------------------------------- test builds: main's side of the probes */
 
 #ifdef PNP_TEST
-static const char *const MK_NAME[RL_MK_N] = {"FrodoKEM key", "ML-KEM key", "McEliece key", "X25519 key", "bundle key",
-                                             "identity"};
+static const char *const MK_NAME[RL_MK_N] = {"FrodoKEM key", "ML-KEM key", "McEliece key", "sntrup1277 key",
+                                             "P-384 key",    "bundle key", "identity"};
 static uint8_t mk_val[RL_MK_N][32];
 static uint64_t mk_addr[RL_MK_N];
 static int mk_set[RL_MK_N];
@@ -1370,7 +1333,7 @@ void rl_scan(struct rl_pair *p, const char *where)
              * tails, so a key that came that way never brings one), never the other layer's, the bundle key or
              * the identity; a parent, nothing of any package */
             int mine = role == RL_INNER ? id == RL_MK_FRODO || id == RL_MK_MLKEM
-                                        : id == RL_MK_MCE || id == RL_MK_X25519;
+                                        : id == RL_MK_MCE || id == RL_MK_SNTRUP || id == RL_MK_P384;
             if (mk_set[id] && (parent || !mine))
                 m += mk_put(req + m, id, mk_addr[id], mk_val[id], NULL), cnt++;
         }

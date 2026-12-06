@@ -51,9 +51,9 @@ if [[ -n $SCAN ]]; then
            grep -q "^layer outer worker scan (start): FOUND .*\[identity\]" "$T/err" && ! scan_ok "$T/err" 8' \
         "the checks fail with the layers forked late (0.1.1-alpha.15's order): the sender's identity in both"
     check 'PNP_TEST_OLD_ORDER=1 PNP_TEST_LAYER_SCAN=1 as b -q --verify --passphrase-file "$T/pass" s3.pnp 2>"$T/err";
-           grep -q "^layer inner worker scan (start): FOUND \[McEliece key\] \[X25519 key\] \[bundle key\]" "$T/err" &&
+           grep -q "^layer inner worker scan (start): FOUND \[McEliece key\] \[sntrup1277 key\] \[P-384 key\] \[bundle key\]" "$T/err" &&
            grep -q "^layer outer worker scan (start): FOUND \[FrodoKEM key\] \[ML-KEM key\] \[bundle key\]" "$T/err" &&
-           grep -q "^layer inner parent scan (between packages): FOUND \[FrodoKEM key\] \[ML-KEM key\] \[McEliece key\] \[X25519 key\] \[bundle key\]" "$T/err"' \
+           grep -q "^layer inner parent scan (between packages): FOUND \[FrodoKEM key\] \[ML-KEM key\] \[McEliece key\] \[sntrup1277 key\] \[P-384 key\] \[bundle key\]" "$T/err"' \
         "the checks fail with the layers forked late: each layer holds the other's keys and the bundle key"
 fi
 
@@ -221,7 +221,7 @@ check 'grep -q "failed a health test.*restart pnp" "$T/tui.out" && grep -q "the 
 mkdir -p "$RD/tf" && cp "$RD/a/Alice.pnp-id" "$RD/tf/" && cp "$(bundle Bob Alice 2)" "$RD/tf/Bob-for-Alice.pnp-bundle" && echo x >"$RD/tf/z.txt"
 (cd "$RD/tf" && printf 'GR\r\r\r\r\rj\r\nGR\r\r\r\r\rj\r\nq' | TERM=xterm XDG_STATE_HOME="$RD/a/state" PNP_TEST_MEDIA="$RD/media" \
     PNP_TEST_FORK_FAIL=outer:1 timeout "$GUARD" script -qec "$PNP" "$T/tui.out" >/dev/null 2>&1)
-check 'grep -q "can.t start the outer layer.s worker process" "$T/tui.out" && [[ $(head -c 8 "$RD/tf/z.txt.pnp") == PNPRE002 ]] &&
+check 'grep -q "can.t start the outer layer.s worker process" "$T/tui.out" && [[ $(head -c 8 "$RD/tf/z.txt.pnp") == PNPRE003 ]] &&
        ! grep -q "restart pnp" "$T/tui.out"' \
     "interactive: a worker that can't be forked fails that send only; the next send in the session works"
 # a layer that stops: the restart message, and the session goes on for Native files

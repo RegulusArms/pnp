@@ -65,6 +65,17 @@ void pnp_sha512_init(struct pnp_sha512 *s)
     s->total = 0;
 }
 
+/* SHA-384: the same computation from its own initial value (FIPS 180-4 5.3.4), the output cut to 48 bytes (6.5) */
+void pnp_sha384_init(struct pnp_sha512 *s)
+{
+    static const uint64_t iv[8] = {0xcbbb9d5dc1059ed8ULL, 0x629a292a367cd507ULL, 0x9159015a3070dd17ULL,
+                                   0x152fecd8f70e5939ULL, 0x67332667ffc00b31ULL, 0x8eb44a8768581511ULL,
+                                   0xdb0c2e0d64f98fa7ULL, 0x47b5481dbefa4fa4ULL};
+    memcpy(s->h, iv, sizeof iv);
+    s->pos = 0;
+    s->total = 0;
+}
+
 void pnp_sha512_update(struct pnp_sha512 *s, const void *in, size_t n)
 {
     const uint8_t *p = in;
@@ -107,4 +118,51 @@ void pnp_sha512(uint8_t out[64], const void *in, size_t n)
     pnp_sha512_init(&s);
     pnp_sha512_update(&s, in, n);
     pnp_sha512_final(&s, out);
+}
+
+void pnp_sha384_final(struct pnp_sha512 *s, uint8_t out[48])
+{
+    uint8_t full[64];
+    pnp_sha512_final(s, full);
+    memcpy(out, full, 48);
+    explicit_bzero(full, sizeof full);
+}
+
+void pnp_sha384(uint8_t out[48], const void *in, size_t n)
+{
+    struct pnp_sha512 s;
+    pnp_sha384_init(&s);
+    pnp_sha512_update(&s, in, n);
+    pnp_sha384_final(&s, out);
+}
+
+/* HMAC-SHA-384 (FIPS 198-1 / RFC 2104): block 128 bytes; a key longer than that is hashed first */
+void pnp_hmac384_init(struct pnp_hmac384 *h, const uint8_t *key, size_t klen)
+{
+    uint8_t k[128] = {0}, pad[128];
+    if (klen > 128)
+        pnp_sha384(k, key, klen);
+    else
+        memcpy(k, key, klen);
+    for (int i = 0; i < 128; i++)
+        pad[i] = k[i] ^ 0x36;
+    pnp_sha384_init(&h->in);
+    pnp_sha512_update(&h->in, pad, 128);
+    for (int i = 0; i < 128; i++)
+        pad[i] = k[i] ^ 0x5c;
+    pnp_sha384_init(&h->out);
+    pnp_sha512_update(&h->out, pad, 128);
+    explicit_bzero(k, sizeof k);
+    explicit_bzero(pad, sizeof pad);
+}
+
+void pnp_hmac384_update(struct pnp_hmac384 *h, const void *in, size_t n) { pnp_sha512_update(&h->in, in, n); }
+
+void pnp_hmac384_final(struct pnp_hmac384 *h, uint8_t out[48])
+{
+    uint8_t ih[48];
+    pnp_sha384_final(&h->in, ih);
+    pnp_sha512_update(&h->out, ih, 48);
+    pnp_sha384_final(&h->out, out);
+    explicit_bzero(ih, sizeof ih);
 }

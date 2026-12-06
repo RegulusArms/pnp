@@ -38,20 +38,17 @@ packages holding several files since 0.1.1-alpha.2, and Remote v2 (X25519 and Ed
 inside every package, fingerprints in words, `--expect`, drop notices) since 0.1.1-alpha.11, the only version since
 Remote v1 was retired in 0.1.1-alpha.13 ([docs/remote.md](docs/remote.md)), and packages in two layers, each in its
 own process, with an optional cross-check build, since 0.1.1-alpha.15 (the processes started before any secret
-exists, a worker per package, since 0.1.1-alpha.16). Still to come:
+exists, a worker per package, since 0.1.1-alpha.16), and Remote v3 (sntrup1277, ML-DSA-87, P-384; v2 retired) since
+0.1.1-alpha.17. Still to come:
 
-- [ ] **Remote v3: a code-based KEM in the inner layer and a lattice signature beside SLH-DSA.** HQC-256 joins
-  FrodoKEM and ML-KEM in the inner layer, so that layer no longer rests on lattices alone, and against a quantum
-  attacker a package needs lattices, Goppa codes and quasi-cyclic codes all broken. ML-DSA-87 joins every signature,
-  beside SLH-DSA and Ed25519, so against a quantum attacker a forgery needs a hash-function break and a lattice break,
-  not a hash-function break alone (and a flaw in pnp's own SLH-DSA is no longer enough). Costs: about 7 KB more per
-  key, 21 KB more per package, 4.6 KB more per signature. HQC's numbers wait on its final standard (FIPS 207); ML-DSA
-  comes first. As with v1, v2 will be retired when v3 ships: new identities and bundles for everyone, v2's
-  documentation kept in docs/old/.
+- [ ] **HQC-256 in the inner layer,** beside FrodoKEM and ML-KEM, so that layer no longer rests on lattices alone:
+  against a quantum attacker a package would then need lattices, Goppa codes and quasi-cyclic codes all broken. The
+  last part of the Remote v3 design not yet built; it waits on HQC's final standard (FIPS 207), and adds about 7 KB
+  per key and 14 KB per package.
 - [ ] **Keep the private bundle's keys out of the main process too:** today it reads a slot (and unlocks it, for a
   locked bundle) before handing each layer its two private keys and wiping its copy (the layer processes, started
   before that, no longer get a copy: 0.1.1-alpha.16). Each layer process could read its own part of the slot, with a
-  key of its own for locked bundles, so no single process ever holds all four.
+  key of its own for locked bundles, so no single process ever holds all five.
 - [ ] **A random tag for each key instead of the bundle ID in the clear:** every package carries its bundle's ID and
   key number, so packages from one bundle can be linked and counted, and anyone who has seen a paired bundle can tell
   who sent a package and to whom (docs/remote.md says so). A tag per key, known only to the bundle's two sides, would
@@ -66,18 +63,22 @@ exists, a worker per package, since 0.1.1-alpha.16). Still to come:
   published with their hashes.
 - [ ] **One table of every magic pnp writes or reads**, across Native, shares, protected keys, pairs and groups,
   couriers, kill notices and Remote (Remote's is in docs/remote-format.md).
-- [ ] **Edge-case vectors for X25519 and Ed25519** from Project Wycheproof, beside the RFC and cross-checked ones.
+- [ ] **Edge-case vectors for ECDSA and ECDH P-384 and ML-DSA-87** from Project Wycheproof, beside the
+  cross-checked ones; and sntrup1277's own known answers from its designers' reference code (today it is checked at
+  sntrup761 against liboqs, the same code with smaller parameters).
 - [ ] **Endorsements (later):** an organisation's identity vouching for its members' identities, so that one
   widely published fingerprint (a newspaper's, printed in every issue) lets a source check its journalists. pnp
   would always say whose word it is taking.
-- [ ] **Re-reading the standards against the code:** FIPS 202, 203, 205 and 180-4, RFC 7748 and 8032, and the
-  FrodoKEM and Classic McEliece specifications, line by line (today the code agrees byte for byte with OpenSSL,
+- [ ] **Re-reading the standards against the code:** FIPS 202, 203, 204, 205, 180-4 and 186-5, SP 800-186 and
+  800-56A, SEC 1, RFC 6979, and the FrodoKEM, Classic McEliece and NTRU Prime specifications, line by line (today the code agrees byte for byte with OpenSSL,
   liboqs and the `cryptography` package on test vectors).
 - [ ] **Constant-time checks for the new code:** the compiler check that guards the MAC (docs/constant-time.md),
-  extended to FrodoKEM's sampler and rejection mask, ML-KEM's reduction and selection, and Classic McEliece's
-  decoder.
-- [ ] **The independent audit** to cover src/keccak.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c, sha512.c, c25519.c,
-  words.c, remote.c, rcli.c and rsign.c.
+  extended to FrodoKEM's sampler and rejection mask, ML-KEM's reduction and selection, Classic McEliece's
+  decoder, ML-DSA's reductions and hints, sntrup1277's reductions, sort, inversions and decapsulation's choice, and
+  P-384's field arithmetic, table scan and RFC 6979 nonce (docs/constant-time.md says what each is written to do);
+  and a measurement of what P-384 signing leaves on the stack, as was done for Ed25519.
+- [ ] **The independent audit** to cover src/keccak.c, slhdsa.c, mldsa.c, frodo.c, mlkem.c, mceliece.c, sntrup.c,
+  sha512.c, p384.c, words.c, remote.c, rlayer.c, rlayer_outer.c, rcli.c and rsign.c.
 
 ## Interactive mode
 
@@ -128,6 +129,11 @@ Convenient, but each works against part of the design. Only with a good answer t
 
 ### PNP Remote
 
+- [x] **Remote v3, without HQC** (0.1.1-alpha.17): sntrup1277 beside Classic McEliece in the outer layer (the first
+  post-quantum KEM in pnp outside Keccak; tests check the outer layer's code has no Keccak symbol and, in test
+  builds, trap any Keccak call outside McEliece), ML-DSA-87 beside SLH-DSA in every signature, each part signing its
+  own labelled input with the signer's fingerprint, and ECDSA and ECDH on P-384 in place of Ed25519 and X25519. Remote
+  v2 retired: its files refused with the reason, its documentation in docs/old/. HQC is still to come (above).
 - [x] **Known answers for the combiners** (0.1.1-alpha.15): both layers' combiners, the outer keystream and keyed
   BLAKE2b checked against hashlib working from the format's description (tests/remote_vectors.py), and a check that
   one bit of any input changes the keys. A combiner using 32 of its 128 secret bytes passed every test before.

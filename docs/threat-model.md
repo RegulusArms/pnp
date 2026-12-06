@@ -138,27 +138,27 @@ with `--pad`.
 ### 8. PNP Remote (docs/remote.md): computational only
 
 PNP Remote is outside the information-theoretic promise altogether. Its packages can be kept by anyone who sees
-them and decrypted whenever all their key encapsulations (Classic McEliece, FrodoKEM, ML-KEM, and in v2 X25519) or
-both layers' combiners fall: harvest now, decrypt later. A quantum computer removes X25519 and Ed25519 from v2, leaving it as
-strong as v1. On top of that it assumes:
+them and decrypted whenever all their key encapsulations (Classic McEliece, FrodoKEM, ML-KEM, sntrup1277 and ECDH
+P-384) or both layers' combiners fall: harvest now, decrypt later. A quantum computer removes ECDH and ECDSA P-384,
+leaving the four post-quantum KEMs and, for signatures, ML-DSA and SLH-DSA. On top of that it assumes:
 
 - **Fingerprints compared out of band:** trusting a `.pub` file without comparing its fingerprint lets whoever
   swapped it read and forge everything. pnp never trusts on its own.
 - **Each layer's combiner behaves like a good hash:** SHAKE256 for the inner layer, keyed BLAKE2b for the outer
   (since 0.1.1-alpha.15; before, SHAKE256 alone made the one package key). A package falls if both layers' keys
-  fall, each through its KEMs or its combiner. Signatures and
-  fingerprints rest on SHAKE256/SHA3-512 *or* SHA-512: Ed25519 signs a SHA3-512 and a SHA-512 digest side by side,
-  and every fingerprint is a SHAKE256 half and a SHA-512 half (since 0.1.1-alpha.14). A forged signature needs
-  both halves forged: a weakness in SHAKE256 alone reaches the SLH-DSA half, not the Ed25519 half (that also needs
-  Ed25519 or SHA-512 broken, by a classical attacker). Matching a fingerprint needs both hash families broken.
+  fall, each through its KEMs or its combiner. Every
+  signature has three parts, all of which must verify: ECDSA P-384 and ML-DSA-87 sign a SHA3-512 and a SHA-512
+  digest side by side, SLH-DSA the SHA3-512 one; every fingerprint is a SHAKE256 half and a SHA-512 half. A forged
+  signature needs all three parts forged, so a weakness in SHAKE256 alone isn't enough while ECDSA (and SHA-512) holds
+  against a classical attacker; against a quantum attacker it needs SLH-DSA and ML-DSA both broken (both use
+  SHAKE inside). Matching a fingerprint needs both hash families broken.
 - **Fingerprints checked against a source the attacker doesn't control:** for a drop bundle, the page a source
   downloads from can replace the identity and the bundle together. `--expect` makes the comparison exact and the
   same-name warning catches the obvious impersonation, but neither helps if every place the fingerprint appears is
   the attacker's. A drop notice shows which bundle the owner calls current as of its date; it can't prove it is the
   latest notice.
-- **No v1 signature is accepted:** Remote v1 (SLH-DSA alone) was retired in 0.1.1-alpha.13, and with it the
-  upgrade statements that carried v1 trust over to v2; pnp refuses every v1 file, so no signature it accepts lacks
-  its Ed25519 half.
+- **No v1 or v2 signature is accepted:** Remote v1 (SLH-DSA alone) was retired in 0.1.1-alpha.13 and v2 (Ed25519 +
+  SLH-DSA) in 0.1.1-alpha.17; pnp refuses their files, so every signature it accepts has all three of v3's parts.
 - **Single use is kept:** the sender's record (`~/.local/state/pnp/remote/`) and the recipient's slot destruction.
   A private bundle copied (or backed up) before a slot is destroyed keeps that key alive in the copy, and overwriting
   in place isn't guaranteed on flash or copy-on-write filesystems.
@@ -168,13 +168,13 @@ strong as v1. On top of that it assumes:
   whoever takes the private drop bundle before a key is destroyed reads everything sent with it (no forward
   secrecy within a key's lifetime). Destruction happens at a pnp run on the computer that made the drop bundle
   (it keeps a list), so a copy elsewhere keeps its keys. The sender's anonymity covers the package: no name or key
-  in the clear, the signature encrypted (in v2 every package, paired ones too, seals its sender, and paired and drop
+  in the clear, the signature encrypted (in v3 every package, paired ones too, seals its sender, and paired and drop
   packages look alike). How the package travels, and what the files themselves give away, are
   outside pnp. A retired drop bundle stays validly signed: senders learn of the retirement only from the owner.
 
 ### 9. One code base: layers independent in mathematics, and how far in code
 
-pnp's layers of protection are independent **mathematically**: Remote's four KEMs rest on unrelated problems, and
+pnp's layers of protection are independent **mathematically**: Remote's five KEMs rest on unrelated problems, and
 the one-time pad rests on no problem at all. In **code** they are much less independent, because one author wrote it
 all and much of it is shared. A programming mistake doesn't respect mathematical boundaries: one wrong length in
 shared code can defeat every layer that runs through it, and still decrypt correctly, so nothing shows it.
@@ -183,12 +183,12 @@ What is shared, and what has been done about each:
 
 | Shared code | What a mistake there could do | What limits it |
 | --- | --- | --- |
-| Keccak (src/keccak.c): SHA-3/SHAKE inside FrodoKEM, ML-KEM, Classic McEliece and SLH-DSA, and the inner combiner | Weaken three KEMs, the inner layer and one signature half at once | FIPS 202 vectors and byte-for-byte agreement with OpenSSL and liboqs (tests/test_pq.c); the outer layer avoids SHA-3 (BLAKE2b), so X25519's secret still reaches its key; Ed25519 signs a SHA-512 digest beside it |
-| The combiners | Drop or mis-size an input, quietly turning "all four must break" into "one must" | Since 0.1.1-alpha.15: two combiners in two layers on different hashes; known answers from hashlib (tests/remote_vectors.py) and a check that one bit of any input changes the keys. Before, a combiner taking 32 of its 128 secret bytes passed every Remote test |
+| Keccak (src/keccak.c): SHA-3/SHAKE inside FrodoKEM, ML-KEM, Classic McEliece, SLH-DSA and ML-DSA, and the inner combiner | Weaken three KEMs, the inner layer and both post-quantum signature parts at once | FIPS 202 vectors and byte-for-byte agreement with OpenSSL and liboqs (tests/test_pq.c); the outer layer's own steps avoid SHA-3 (BLAKE2b, checked with nm, and a trap in test builds), so sntrup1277's secret (SHA-512 inside) and ECDH's still reach its key; ECDSA P-384 signs a SHA-512 digest beside it |
+| The combiners | Drop or mis-size an input, quietly turning "all five must break" into "one must" | Since 0.1.1-alpha.15: two combiners in two layers on different hashes; known answers from hashlib (tests/remote_vectors.py) and a check that one bit of any input changes the keys. Before, a combiner taking 32 of its 128 secret bytes passed every Remote test |
 | The ciphers and tags | A key, nonce or offset mistake exposes the file whatever the KEMs do | Two layers: ChaCha20 + one-time MAC inside, BLAKE2b keystream + keyed BLAKE2b outside, so one mistake exposes one layer |
 | Process memory | A memory bug (the 0.1.1-alpha.12 base64 overflow is the kind) reads any key in the process | Each layer's keys live only in its own worker process, started for one package from a layer process that was itself started before anything secret existed (in the interactive mode too), so no layer process holds a copy of the main process's secrets or the other layer's keys, and the next package doesn't find the last one's leftovers; each can open no file and holds only its pipes (src/rlayer.c, seccomp). In 0.1.1-alpha.15 the layer processes were copied from the main process after the keys were read, and held them all: fixed in 0.1.1-alpha.16. The main process still holds the slot's private keys briefly, and the identity key when signing |
 | The random sources (src/rng.c) | Predictable output makes every encapsulation predictable at once | Hardware sources health-tested and XORed with `getrandom()`: a mistake in the hardware mixing leaves the kernel's CSPRNG, enough for Remote's computational claim; a mistake in the whole path defeats everything |
-| Timing, the compiler, build flags | Leaks or miscompilation across every layer | Constant-time checks on the MAC and curve code (run.sh), hardening flags, reproducible builds; not covered by tests in general |
+| Timing, the compiler, build flags | Leaks or miscompilation across every layer | Constant-time checks on the MAC code (run.sh; the curve code written for it, not yet checked: docs/constant-time.md), hardening flags, reproducible builds; not covered by tests in general |
 | The author | The same misunderstanding of a standard in two places | Test vectors from independent implementations; the cross-check build (`make xcheck`: liboqs and OpenSSL redo every Remote computation at run time and pnp-xcheck stops on any difference); an independent audit (TODO.md) |
 
 Test vectors only test the inputs they contain. The cross-check build tests the inputs actually used, but catches
@@ -222,9 +222,9 @@ computational only, and for a one-time pad the inner layer is the one that needs
 | Meetings, courier drives | src/meeting.c, courier.c, gmeet.c | tests/group.sh, tests/fuzz/fuzz_courier.c |
 | Kill notices, leaving | src/kill.c | tests/group.sh, tests/fuzz/fuzz_kill.c |
 | Group file parsing | src/group.c | tests/fuzz/fuzz_group.c |
-| PNP Remote primitives (computational) | src/keccak.c, sha512.c, c25519.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c | tests/test_pq.c (OpenSSL, liboqs, hashlib, `cryptography` and RFC vectors; no key-dependent byte left on the stack after an Ed25519 signature), tests/run.sh (c25519.c's swaps and scalar reduction jump-free) |
-| PNP Remote's two layers and their processes | src/rlayer.c, sandbox.c (PNP_SB_LAYER, PNP_SB_WORKER), blake2b.c (keyed), fileio.c (pnp_secret_alloc) | tests/test_pq.c (hashlib vectors: both combiners, outer keystream, keyed BLAKE2b), tests/remote/pkg.sh (PNP_TEST_LAYER_PROBE, PNP_TEST_LAYER_CRASH, both layers' tags), tests/remote/layers.sh (each layer process's memory scanned for markers beside the main process's secrets, failing with 0.1.1-alpha.15's order; runs with different keys compared byte by byte; the pipes kept in step) |
+| PNP Remote primitives (computational) | src/keccak.c, sha512.c, p384.c, mldsa.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c, sntrup.c | tests/test_pq.c (OpenSSL, liboqs, hashlib, `cryptography` and RFC vectors), tests/run.sh (no Keccak symbol in the outer layer's object files) |
+| PNP Remote's two layers and their processes | src/rlayer.c, rlayer_outer.c, sandbox.c (PNP_SB_LAYER, PNP_SB_WORKER), blake2b.c (keyed), fileio.c (pnp_secret_alloc) | tests/test_pq.c (hashlib vectors: both combiners, outer keystream, keyed BLAKE2b), tests/remote/pkg.sh (PNP_TEST_LAYER_PROBE, PNP_TEST_LAYER_CRASH, PNP_TEST_KECCAK_MUTATE, both layers' tags), tests/remote/layers.sh (each layer process's memory scanned for markers beside the main process's secrets, failing with 0.1.1-alpha.15's order; runs with different keys compared byte by byte; the pipes kept in step) |
 | The cross-check build (optional, never packaged) | src/xcheck.c | tests/xcheck/run.sh (PNP_TEST_XCHECK_BREAK: each comparison made to fail) |
 | PNP Remote files, trust, single use | src/remote.c, rcli.c, rsign.c, words.c | tests/remote/ids.sh, pkg.sh, tests/fuzz/fuzz_remote.c |
-| v2: the sealed sender, composite signatures, `--expect`, drop notices; v1 files refused | src/remote.c (rm_env_*, rm_csign, rm_retired), rcli.c | tests/remote/pkg.sh, ids.sh, sign.sh, drop.sh (PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |
+| The sealed sender, composite signatures, `--expect`, drop notices; v1 and v2 files refused | src/remote.c (rm_env_*, rm_csign, rm_retired), rcli.c | tests/remote/pkg.sh, ids.sh, sign.sh, drop.sh (PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |
 | Drop bundles: key windows, expiry, retirement, the sender inside | src/remote.c, rcli.c (pnp_remote_sweep) | tests/remote/drop.sh (PNP_TEST_NOW, PNP_TEST_WRONG_SIGNER), tests/fuzz/fuzz_remote.c |

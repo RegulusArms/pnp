@@ -349,7 +349,7 @@ jobs:
           cp .github/apt/pnp.asc repo/pnp.asc
           # the pages with each release (so they match main's README), and whenever one is missing (the first run, or
           # a page added on DEV) so the site is never without it
-          for page in index.html p-np.html drop-example.html drop-example-v1.html; do
+          for page in index.html p-np.html drop-example.html drop-example-v2.html drop-example-v1.html; do
             if [[ "$CHANNEL" == stable || ! -f "repo/$page" ]]; then cp ".github/apt/$page" "repo/$page"; fi
           done
           echo "$PAGES_DOMAIN" > repo/CNAME   # GitHub Pages' custom domain: must be in every push

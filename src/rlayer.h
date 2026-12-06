@@ -1,11 +1,12 @@
 /* The two layers of a PNP Remote package (docs/remote.md "Two layers", docs/remote-format.md "Packages"), each run in
  * a process of its own. Computationally secure only, never part of the P = NP claim.
  *
- * The four KEMs are split between two layers that encrypt one inside the other, so reading a package still needs
- * all four broken, as before, but now also two separate pieces of code to fail:
+ * The KEMs are split between two layers that encrypt one inside the other, so reading a package needs every KEM
+ * broken, and also two separate pieces of code to fail:
  *   inner: FrodoKEM + ML-KEM -> SHAKE256 combiner -> ChaCha20, the one-time MAC (mac.c)
- *   outer: Classic McEliece + X25519 -> keyed-BLAKE2b combiner (no Keccak in it) -> BLAKE2b keystream, keyed
- *          BLAKE2b tags
+ *   outer: Classic McEliece + sntrup1277 + ECDH P-384 -> keyed-BLAKE2b combiner -> BLAKE2b keystream, keyed BLAKE2b
+ *          tags. Its own steps (rlayer_outer.c) use no Keccak, nor do sntrup1277 and P-384, so a flaw in pnp's
+ *          Keccak (under FrodoKEM, ML-KEM, McEliece and the inner combiner) still leaves sntrup1277 to break.
  *
  * Three tiers of processes:
  *   main          reads and writes the files, signs and checks signatures, passes chunks through the layers.
@@ -38,6 +39,7 @@
 #ifndef PNP_RLAYER_H
 #define PNP_RLAYER_H
 
+#include "blake2b.h"
 #include "remote.h"
 
 #include <signal.h>
@@ -55,21 +57,55 @@ enum { RL_INNER = 0, RL_OUTER = 1 };
 /* outer keys: keystream key (32), the container's tag key (32), the sealed header's tag key (32) */
 #define RL_OKEYS 96
 
-/* The combiners and the outer keystream, exported for the known-answer tests (tests/test_pq.c). pkh: SHA3-256 of
- * each post-quantum public key (McEliece, FrodoKEM, ML-KEM), as a slot stores them. */
+/* What the combiners bind besides the secrets and the clear header (RL_BIND's tail): pkh, SHA3-256 of each of
+ * McEliece's, FrodoKEM's and ML-KEM's public keys, as a slot stores them (RM_PKH), then the recipient's sntrup1277
+ * and P-384 public keys, whole */
+#define RL_BIND_LEN (RM_PKH + PNP_SNTRUP1277_PK + PNP_P384_PK)
+/* the outer layer's RL_ENCAPS answer: McEliece's ciphertext || sntrup1277's || the ephemeral P-384 key */
+#define RL_OCT (PNP_MCE_CT + PNP_SNTRUP1277_CT + PNP_P384_PK)
+
+/* The combiners and the outer keystream, exported for the known-answer tests (tests/test_pq.c). */
 int rl_combine_inner(uint8_t k[RL_IKEYS], const uint8_t ss_fr[32], const uint8_t ss_ml[32],
-                     const uint8_t hdr[RM2_PKG_HDR], const uint8_t pkh[96]); /* -1: unusable MAC key (2^-125) */
-void rl_combine_outer(uint8_t k[RL_OKEYS], const uint8_t ss_mce[32], const uint8_t ss_x[32],
-                      const uint8_t hdr[RM2_PKG_HDR], const uint8_t pkh[96], const uint8_t xpk[32]);
+                     const uint8_t hdr[RM_PKG_HDR], const uint8_t bind[RL_BIND_LEN]); /* -1: unusable MAC key (2^-125) */
+
+/* ---- the outer layer's own steps (rlayer_outer.c): no Keccak in any of them (tests/run.sh checks the object file
+ * with nm, and test builds trap a Keccak call in the outer worker outside McEliece's) */
+void rl_combine_outer(uint8_t k[RL_OKEYS], const uint8_t ss_mce[32], const uint8_t ss_nt[32],
+                      const uint8_t ss_p[PNP_P384_SS], const uint8_t hdr[RM_PKG_HDR], const uint8_t bind[RL_BIND_LEN]);
 /* block number ctr (64 bytes) of the outer keystream: keyed BLAKE2b-512(key, nonce || LE64(ctr)) */
 void rl_outer_block(uint8_t out[64], const uint8_t key[32], uint8_t nonce, uint64_t ctr);
+/* the outer keystream, one keyed BLAKE2b compression per 64 bytes (the key block is compressed once, in keyed) */
+struct rl_ostream {
+    struct pnp_blake2b keyed;
+    uint64_t ctr;
+    uint8_t nonce, blk[64];
+    unsigned used; /* bytes of blk used; 64 = need the next block */
+};
+void rl_os_init(struct rl_ostream *o, const uint8_t key[32], uint8_t nonce);
+void rl_os_xor(struct rl_ostream *o, uint8_t *buf, size_t n);
+/* the outer tags: keyed BLAKE2b-128 (the container's, fed as it goes; the sealed header's, at once) */
+void rl_otag_init(struct pnp_blake2b *t, const uint8_t key[32]);
+void rl_otag(uint8_t t[RL_TAG], const uint8_t key[32], const uint8_t *m, size_t n);
+struct pnp_rng;
+/* sntrup1277 and ECDH P-384 for one package, to the recipient's keys nt_pk and p_pk: out gets sntrup1277's
+ * ciphertext || the ephemeral P-384 key, ss_nt and ss_p the two secrets, esk the ephemeral scalar (the caller wipes
+ * it, once the cross-check build has used it). 0, RL_SOURCE (a random source failed: err), RL_BADKEY (nt_pk doesn't
+ * encode back to itself) or RL_BADPOINT (p_pk isn't a point pnp reads). */
+int rl_outer_encaps(struct pnp_rng *rng, uint8_t *out, uint8_t ss_nt[32], uint8_t ss_p[PNP_P384_SS],
+                    uint8_t esk[PNP_P384_SK], const uint8_t *nt_pk, const uint8_t *p_pk, char *err, size_t errlen);
+/* the other side: nt_sk and p_sk the slot's keys, nt_ct and epk from the clear header; nt_pk and p_pk get the
+ * recipient's public keys back (sntrup1277's is inside its private key; P-384's is recomputed). 0, RL_BADKEY (p_sk
+ * out of range: a damaged key) or RL_BADPOINT (epk isn't a point pnp reads). */
+int rl_outer_decaps(uint8_t ss_nt[32], uint8_t ss_p[PNP_P384_SS], uint8_t *nt_pk, uint8_t *p_pk, const uint8_t *nt_sk,
+                    const uint8_t *p_sk, const uint8_t *nt_ct, const uint8_t *epk);
 
 /* the operations a layer process does (rl_call's op) */
 enum {
     RL_ENCAPS = 1, /* in: the layer's public keys -> out: its ciphertexts (inner FrodoKEM || ML-KEM; outer
-                    * McEliece || X25519 ephemeral key) */
-    RL_BIND,       /* in: clear header || pkh (96) || recipient's X25519 key: the combiner (after RL_ENCAPS) */
-    RL_DECAPS,     /* in: the layer's private keys || clear header || pkh: decapsulate and combine */
+                    * McEliece || sntrup1277 || the ephemeral P-384 key) */
+    RL_BIND,       /* in: clear header || RL_BIND_LEN bytes: the combiner (after RL_ENCAPS) */
+    RL_DECAPS,     /* in: the layer's private keys || clear header || pkh (96): decapsulate and combine (inner:
+                    * FrodoKEM's || ML-KEM's; outer: McEliece's || sntrup1277's || the P-384 scalar) */
     RL_BEGIN,      /* start a pass over the container: the stream from 0, the tag over the clear header */
     RL_ENC,        /* in: bytes -> out: encrypted (the tag covers the output) */
     RL_DEC,        /* in: bytes -> out: decrypted (the tag covers the input) */
@@ -89,7 +125,7 @@ enum {
 
 /* rl_call's results besides 0 (and -1: the pair has stopped, or couldn't be reached; err says so) */
 enum {
-    RL_FAIL = 1, RL_BADTAG, RL_LOWORDER, RL_BADKEY, RL_UNUSABLE,
+    RL_FAIL = 1, RL_BADTAG, RL_BADPOINT, RL_BADKEY, RL_UNUSABLE,
     RL_SOURCE, /* a random source failed while the worker used it: the pair is stopped for the rest of the run */
     RL_NOFORK, /* the parent couldn't fork a worker (RL_PACKAGE): this package fails, the pair goes on */
 };
@@ -133,7 +169,7 @@ int rl_call(struct rl_pair *p, int role, int op, const void *in1, size_t len1, c
 /* Test builds (tests/remote/pkg.sh "memory"): marker id's 32 random bytes are written to tail (32 bytes beside a
  * secret buffer) and remembered with their address; rl_scan then asks each layer process whether any marker it may
  * not hold is in its memory (PNP_TEST_LAYER_SCAN). */
-enum { RL_MK_FRODO, RL_MK_MLKEM, RL_MK_MCE, RL_MK_X25519, RL_MK_BKEY, RL_MK_ID, RL_MK_N };
+enum { RL_MK_FRODO, RL_MK_MLKEM, RL_MK_MCE, RL_MK_SNTRUP, RL_MK_P384, RL_MK_BKEY, RL_MK_ID, RL_MK_N };
 void rl_test_mark(int id, void *tail);
 /* where: a word for the output ("start", "end"); prints one line per worker */
 void rl_scan(struct rl_pair *p, const char *where);

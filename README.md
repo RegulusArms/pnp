@@ -14,7 +14,7 @@
 [![C11, libc only](https://img.shields.io/badge/C11-libc%20only-A8B9CC?logo=c&logoColor=white)](#building-from-source)
 [![License: MIT](https://img.shields.io/github/license/RegulusArms/pnp)](LICENSE)
 
-**Version 0.1.1-alpha.16**: early alpha. See [Installing](#installing).
+**Version 0.1.1-alpha.17**: early alpha. See [Installing](#installing).
 
 **Two experimental cryptography and communications suites in one tool, one for each of two futures:**
 
@@ -22,9 +22,9 @@
   MACs, finite signing material and kill notices. Its security is a probability bound that no amount of computing
   changes.
 - **PNP Remote, for a world where computational security is degrading over time.** For people who can't meet:
-  three post-quantum key encapsulations and X25519 combined (Classic McEliece, FrodoKEM, ML-KEM, X25519), and every
-  signature made twice, hash-based (SLH-DSA) and Ed25519, so that recovering a file or forging a signature costs as
-  much as possible. Computationally secure only, never part of the P = NP claim.
+  four post-quantum key encapsulations and ECDH P-384 in two layers (Classic McEliece, FrodoKEM, ML-KEM,
+  sntrup1277, ECDH P-384), and every signature made three times, hash-based (SLH-DSA), lattice-based (ML-DSA-87) and
+  ECDSA P-384, so that recovering a file or forging a signature costs as much as possible. Computationally secure only, never part of the P = NP claim.
 
 >pnp is still in alpha: neither PNP Native's nor PNP Remote's file formats are final.
 
@@ -336,27 +336,28 @@ pnp --to Bob-drop-DATE-XXXX.pnp-drop tip.pdf    # a stranger: the notice checked
 pnp -d tip.pdf.pnp                              # Bob: decrypted; the signer shown as an unknown identity
 ```
 
-**Remote v2**: an X25519 key beside the three post-quantum ones in every key, an Ed25519 signature
-beside every SLH-DSA one (both must verify), and the sender's identity and signature sealed inside every package,
-so an observer can't tell who sent a package or what kind it is. X25519 and Ed25519 fall to a quantum computer;
-they're there in case the post-quantum schemes, or pnp's code for them, fail to a classical attacker
-([docs/remote.md](docs/remote.md#remote-v2-hard-to-trace-hard-to-fake-hard-to-break)). Remote v1 (SLH-DSA alone,
-three key encapsulations) was retired in 0.1.1-alpha.13: pnp refuses its files, saying so, and its formats stay
-described in [docs/remote-format.md](docs/remote-format.md).
+**Remote v3** (0.1.1-alpha.17): sntrup1277 (NTRU Prime, hashing with SHA-512 only) beside Classic McEliece in the
+outer layer, so a flaw in pnp's one Keccak implementation no longer removes every post-quantum KEM; ML-DSA-87 beside
+SLH-DSA in every signature, so a quantum forger needs a lattice break as well as a hash-function break; and the
+classical leg moved from Curve25519 to P-384 (ECDH and ECDSA), following the NSA's December 2026 advisory and
+OpenSSH's new default. The sender's identity and signature are sealed inside every package, so an observer can't tell
+who sent a package or what kind it is ([docs/remote.md](docs/remote.md#remote-v3-hard-to-trace-hard-to-fake-hard-to-break)).
+Remote v1 and v2 were retired in 0.1.1-alpha.13 and 0.1.1-alpha.17: pnp refuses their files, saying so, and their
+formats stay described in [docs/old/](docs/old/).
 
-- **Four key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024, X25519): codes,
-  lattices and an elliptic curve, unrelated hard problems, so one breakthrough isn't enough. The largest instances on offer (a 1.4 MB key each),
+- **Five key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024, sntrup1277, ECDH
+  P-384): codes, three kinds of lattice and an elliptic curve, so one breakthrough isn't enough. The largest instances on offer (a 1.4 MB key each),
   since in a P = NP world the instance's size is the only thing left that pushes back.
 - **Two layers, two processes** (since 0.1.1-alpha.15): FrodoKEM and ML-KEM key an inner layer (SHAKE256, ChaCha20),
-  Classic McEliece and X25519 an outer one (BLAKE2b), each in a process of its own, so one coding mistake in a
+  Classic McEliece, sntrup1277 and ECDH P-384 an outer one (BLAKE2b), each in processes of its own, so one coding mistake in a
   combiner or cipher, or one memory bug, exposes one layer at most. An optional cross-check build (`make xcheck`,
   never packaged) redoes every Remote computation with liboqs and OpenSSL and stops on any difference
   ([docs/remote.md](docs/remote.md#two-layers-different-code-not-only-different-mathematics)).
 - **Single-use keys** in bundles made for one correspondent: each opens one package and is then destroyed.
-- **Every package signed** with SLH-DSA (hash-based) and Ed25519, both checked against the identity the bundle was
+- **Every package signed** with SLH-DSA (hash-based), ML-DSA-87 (lattices) and ECDSA P-384, all three checked against the identity the bundle was
   made for before anything is decrypted; the signature travels sealed inside the package.
 - **Signed files and messages:** a remote identity signs a file (`--remote-sign`, a `.pnp-rsig` beside it) or a
-  message as text to paste into mail or chat (`--text`; about 41 KB, since hash-based signatures are large).
+  message as text to paste into mail or chat (`--text`; about 51 KB, since hash-based signatures are large).
 - **Fingerprints compared by people**, never trusted automatically: shown in hex and as 40 words, compared exactly
   with `--expect`, with a loud warning when a new identity borrows a trusted one's name. Carrying the `.pub` file on
   a pad from a meeting is the strongest way.
@@ -366,8 +367,8 @@ described in [docs/remote-format.md](docs/remote-format.md).
   notice that `--to` checks (the current bundle, keys retired early). A drop key gives up
   forward secrecy for its lifetime, so it is destroyed a grace period after its days end
   ([docs/remote.md](docs/remote.md#drop-bundles-anyone-may-send-without-saying-who-they-are);
-  an example drop page for [v2](https://pnp.regulusarms.com/drop-example.html), and the one for the retired
-  [v1](https://pnp.regulusarms.com/drop-example-v1.html)).
+  an example drop page for [v3](https://pnp.regulusarms.com/drop-example.html), and the ones for the retired
+  [v2](https://pnp.regulusarms.com/drop-example-v2.html) and [v1](https://pnp.regulusarms.com/drop-example-v1.html)).
 
 ## Options
 
@@ -563,7 +564,8 @@ building from source is the safest way to get pnp:
    (only hardware random sources) and that nothing is sent over the network. Two parts rely on problems being
    hard, and neither touches a Native one-time pad: the optional passphrase lock (`--protect`: src/protect.c,
    kdf.c, blake2b.c, chacha20.c), which only ever adds to the pad's protection, and PNP Remote (src/remote.c,
-   rlayer.c, rcli.c, rsign.c, words.c, keccak.c, sha512.c, c25519.c, slhdsa.c, frodo.c, mlkem.c, mceliece.c), a separate
+   rlayer.c, rlayer_outer.c, rcli.c, rsign.c, words.c, keccak.c, sha512.c, p384.c, mldsa.c, slhdsa.c, frodo.c,
+   mlkem.c, mceliece.c, sntrup.c), a separate
    suite with its own file types. The
    interactive mode (src/tui.c) is the largest file but never touches key bytes: it only reads file headers to
    match files with keys and bundles, then calls the same functions as the command line.
@@ -591,7 +593,7 @@ MIT. See [LICENSE](LICENSE).
 | [docs/hidden.md](docs/hidden.md) | Hidden files and decoy keys: several files in one container, keys made later that open part of it to an innocent file, and the rules for using them under coercion |
 | [docs/format.md](docs/format.md) | The file formats (containers, ranges and keys, format 002, key shares, keys locked with a passphrase), and how to decrypt without pnp |
 | [docs/remote-format.md](docs/remote-format.md) | PNP Remote's file formats: v2's identities, bundles, packages, signatures and drop notices |
-| [docs/old/](docs/old/) | Retired documentation, kept as a record of how pnp developed: each file says when it was retired and what replaced it (Remote v1's file formats) |
+| [docs/old/](docs/old/) | Retired documentation, kept as a record of how pnp developed: each file says when it was retired and what replaced it (Remote v1's and v2's file formats, and v2's design) |
 | [docs/threat-model.md](docs/threat-model.md) | Who pnp defends against, who it can't, and every assumption the guarantee rests on |
 | [docs/recovery.md](docs/recovery.md) | What an interrupted run can leave behind, and how to recover |
 | [docs/reproducible.md](docs/reproducible.md) | Rebuilding a published package bit for bit, and checking the signed checksums |

@@ -9,8 +9,8 @@ DS="$RD/dstate"
 
 # ---- identities and trust
 rtui "$RD/d" "$DS" 'Rj\rDana\r\r\nqq' # R, Make my identity, name, no passphrase, Enter after, back, quit
-check '[[ $(head -c 8 "$RD/d/Dana.pnp-id") == PNPIS002 && -f "$RD/d/Dana.pnp-id.pub" ]] && grep -q "PNP Remote" "$T/tui.out" &&
-       grep -q "Remote v2" "$T/tui.out"' \
+check '[[ $(head -c 8 "$RD/d/Dana.pnp-id") == PNPIS003 && -f "$RD/d/Dana.pnp-id.pub" ]] && grep -q "PNP Remote" "$T/tui.out" &&
+       grep -q "Remote v3" "$T/tui.out"' \
     "interactive: R, Make my identity makes the private and public identity"
 cp "$RD/b/Bob.pnp-id.pub" "$RD/d/"
 rtui "$RD/d" "$DS" 'Rjj\r\r\r\ryes\n\nqq' # Trust..., from a file, compare by eye, the first .pnp-id.pub (Bob's), type yes
@@ -34,7 +34,7 @@ check 'grep -q "WARNING: COMPUTATIONAL SECURITY MODE" "$T/tui.out" && grep -q "m
        grep -q "No, go back" "$T/tui.out" && [[ ! -e "$RD/d/note.txt.pnp" ]]' \
     "interactive: sending shows the flashing warning screen, and Enter on its default (No, go back) sends nothing"
 rtui "$RD/d" "$DS" 'GR\r\r\r\r\rj\r\nqq' # the same, then down to "I understand, continue"
-check '[[ $(head -c 8 "$RD/d/note.txt.pnp") == PNPRE002 ]]' \
+check '[[ $(head -c 8 "$RD/d/note.txt.pnp") == PNPRE003 ]]' \
     "interactive: choosing I understand, continue sends the file as a remote package"
 cp "$RD/d/note.txt.pnp" "$RD/bt/" && cp "$BD.key" "$RD/bt/"
 rtui "$RD/bt" "$RD/b/state" 'G\r\r\nq' # note.txt.pnp, Enter, Enter on the warning's default: nothing
@@ -51,7 +51,7 @@ BM=$(bundle Bob Dana 1)
 mkdir -p "$RD/m" && cp "$BM" "$RD/d/Dana.pnp-id" "$RD/m/"
 echo first >"$RD/m/f1" && echo second >"$RD/m/f2"
 rtui "$RD/m" "$DS" 'G k R\r\r\r\r\rj\r\nq' # f2 selected, up, f1 selected, R, Send, bundle, no reply, identity, size, continue
-check '[[ $(head -c 8 "$RD/m/f1+1.pnp") == PNPRE002 ]] && cp "$RD/m/f1+1.pnp" "$RD/b/" && as b -q -d f1+1.pnp 2>/dev/null &&
+check '[[ $(head -c 8 "$RD/m/f1+1.pnp") == PNPRE003 ]] && cp "$RD/m/f1+1.pnp" "$RD/b/" && as b -q -d f1+1.pnp 2>/dev/null &&
        cmp -s "$RD/b/f1+1/f1" "$RD/m/f1" && cmp -s "$RD/b/f1+1/f2" "$RD/m/f2"' \
     "interactive: files selected with Space, then R, Send: one package holding them all"
 
@@ -116,13 +116,13 @@ mkdir -p "$RD/dd" "$RD/src" && cp "$RD/d/Dana.pnp-id" "$RD/dd/"
 # (Backspace as Ctrl-H: keys typed ahead pass the kernel's line editing first, where DEL is the erase character)
 rtui "$RD/dd" "$DS" 'Rjjjjjjjj\r\r\010\0101\r\r\r\r\r\nqq' # R, Make a drop bundle, identity, 1 key, defaults, no lock
 DD=$(ls "$RD/dd"/Dana-drop-*.pnp-drop 2>/dev/null)
-check '[[ -n "$DD" && $(head -c 8 "$DD") == PNPRD002 && $(head -c 8 "$DD.key") == PNPRK002 ]] && grep -q "Make a drop bundle" "$T/tui.out" &&
+check '[[ -n "$DD" && $(head -c 8 "$DD") == PNPRD003 && $(head -c 8 "$DD.key") == PNPRK003 ]] && grep -q "Make a drop bundle" "$T/tui.out" &&
        as d --bundle-info "$DD" | grep -q "keys: 1, 7 days each"' \
     "interactive: R, Make a drop bundle makes the public and private drop bundle"
 cp "$RD/d/Dana.pnp-id.pub" "$DD" "$RD/src/" && echo yes | XDG_STATE_HOME="$RD/srcstate" "$PNP" -q --trust "$RD/src/Dana.pnp-id.pub" 2>/dev/null
 echo "an interactive tip" >"$RD/src/tip.txt"
 rtui "$RD/src" "$RD/srcstate" 'GR\r\r\r\r\rj\r\nqq' # tip.txt, R, Send, the drop bundle, new identity kept, no reply, size, continue
-check '[[ $(head -c 8 "$RD/src/tip.txt.pnp") == PNPRE002 && -f "$RD/src/tip.txt.pnp.sender.pnp-id" ]]' \
+check '[[ $(head -c 8 "$RD/src/tip.txt.pnp") == PNPRE003 && -f "$RD/src/tip.txt.pnp.sender.pnp-id" ]]' \
     "interactive: Send with a drop bundle, as a new identity kept beside the package"
 cp "$RD/src/tip.txt.pnp" "$RD/dd/"
 rtui "$RD/dd" "$DS" 'G\rj\r\nq' # tip.txt.pnp, Enter, continue on the warning
@@ -136,7 +136,7 @@ rtui "$RD/t" "$RD/t/state" 'Rjjjjjjjjjj\r\r\r\nqq' # R, Make a drop notice, the 
 check 'ls "$RD/t"/*.pnp-drop.notice >/dev/null 2>&1 && grep -qx "PNP drop notice" "$RD/t"/*.pnp-drop.notice' \
     "interactive: Make a drop notice signs a notice for the drop bundle"
 
-# ---- names with control characters shown as ?; a retired Remote v1 file shown as such
+# ---- names with control characters shown as ?; retired Remote v1 and v2 files shown as such
 mkdir -p "$RD/eve" "$RD/te"
 as eve -q --remote-identity Eve >/dev/null 2>&1
 for f in Eve.pnp-id Eve.pnp-id.pub; do
@@ -148,13 +148,18 @@ cp "$RD/b/Bob.pnp-id.pub" "$RD/eve/" && trust eve Bob &&
 EVIL='E?[8m?vil'
 rawname() { grep -qaF "E$(printf '\033[8m')" "$1"; } # the name's raw bytes on the screen
 rtui "$RD/te" "$DS" 'G\r\r\nq' # Eve.pnp-id.pub (the last entry), Enter, Show its fingerprint
-check 'grep -qF "identity $EVIL (v2 fingerprint)" "$T/tui.out" && ! rawname "$T/tui.out"' \
+check 'grep -qF "identity $EVIL (v3 fingerprint)" "$T/tui.out" && ! rawname "$T/tui.out"' \
     "interactive: an identity's fingerprint shows a name with control characters as ?"
 rtui "$RD/te" "$DS" 'Gk\r\nq' # the bundle above it, Enter: its details
 check 'grep -qF "owner: $EVIL" "$T/tui.out" && ! rawname "$T/tui.out"' \
     "interactive: a bundle's details show its owner's name with control characters as ?"
 v1_files "$RD/v1" && mkdir -p "$RD/old" && cp "$RD/v1/old.pnp" "$RD/old/"
 rtui "$RD/old" "$DS" 'G\rq' # old.pnp, Enter
-check 'grep -q "Remote v1 (retired)" "$T/tui.out" && grep -q "v1 was retired, and pnp no longer reads it" "$T/tui.out" &&
+check 'grep -q "Remote (retired)" "$T/tui.out" && grep -q "Remote v1 was retired; pnp 0.1.1-alpha.12 and earlier read it" "$T/tui.out" &&
        ! grep -q "WARNING: COMPUTATIONAL SECURITY MODE" "$T/tui.out"' \
     "interactive: a Remote v1 file is listed as retired, and Enter on it says so (nothing is opened)"
+v2_files "$RD/v2" && mkdir -p "$RD/old2" && cp "$RD/v2/v2.pnp" "$RD/old2/"
+rtui "$RD/old2" "$DS" 'G\rq' # v2.pnp, Enter
+check 'grep -q "Remote (retired)" "$T/tui.out" && grep -q "Remote v2 was retired; pnp 0.1.1-alpha.16 and earlier read it" "$T/tui.out" &&
+       ! grep -q "WARNING: COMPUTATIONAL SECURITY MODE" "$T/tui.out"' \
+    "interactive: a Remote v2 file is listed as retired, and Enter on it names the last pnp that reads it"

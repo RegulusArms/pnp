@@ -148,14 +148,15 @@ part_build() {
             "constant time: the signature hash's parities have no conditional jumps ($opt)"
     done
 
-    # Remote v2's curve code (src/c25519.c): the swaps of the X25519 ladder and of Ed25519's scalar multiplication, and the
-    # conditional subtraction that reduces scalars mod L, run on secret bits: no conditional jumps either
-    for opt in -O1 -O2 -O3 -Os; do
-        ${CC:-cc} -std=c11 $opt -Isrc -c src/c25519.c -o "$T/c25519.o" && objdump -d --no-show-raw-insn "$T/c25519.o" >"$T/c25519.s"
-        check 'awk "/^[0-9a-f]+ <(fe_cswap|sc_condsub)>:/{f=1;n++;next} /^[0-9a-f]+ </{f=0} f && /\tj[a-z]+ /{j++}
-                   END{exit !(n >= 2 && j == 0)}" "$T/c25519.s"' \
-            "constant time: the curve code's swaps and scalar reduction have no conditional jumps ($opt)"
+    # --- the outer layer's Keccak-free path (src/rlayer_outer.c, docs/remote.md): neither its own steps nor what they
+    # call (sntrup1277, P-384, SHA-2, BLAKE2b, the random sources) refer to Keccak. Classic McEliece (SHAKE inside) and
+    # rlayer.c (the inner combiner) are left out; test builds trap the rest at run time (keccak.c, tests/remote/pkg.sh)
+    : >"$T/outer.nm"
+    for f in rlayer_outer sntrup p384 sha512 blake2b rng; do
+        ${CC:-cc} -std=c11 -O2 -Isrc -Ibuild -c "src/$f.c" -o "$T/$f.o" && nm -u "$T/$f.o" >>"$T/outer.nm"
     done
+    check 'grep -q pnp_blake2b_init "$T/outer.nm" && ! grep -E "pnp_keccak_|pnp_shake|pnp_sha3_" "$T/outer.nm"' \
+        "the outer layer's own steps, sntrup1277, P-384, SHA-2, BLAKE2b and the random sources refer to no Keccak"
 
     # --- hardening (Makefile): what the compiler offers is in the binary
     objdump -T "$B/pnp" >"$T/syms"; readelf -d "$B/pnp" >"$T/dyn"; readelf -lW "$B/pnp" >"$T/segs"; readelf -n "$B/pnp" >"$T/notes"

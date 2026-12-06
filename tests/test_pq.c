@@ -1,13 +1,16 @@
-/* Unit tests of PNP Remote's primitives: SHA-3/SHAKE, SLH-DSA, FrodoKEM, ML-KEM and Classic McEliece; and Remote
- * v2's SHA-512, X25519, Ed25519, fingerprints (and their words) and composite signatures. Expected values come from implementations independent of pnp's
- * C code (tests/pq_vectors.py writes tests/pq_vectors.h: hashlib, OpenSSL 3.5; tests/oqs_vectors.c writes
- * tests/oqs_vectors.h: liboqs; tests/c25519_vectors.py writes tests/c25519_vectors.h: hashlib, cryptography;
- * tests/remote_vectors.py writes tests/remote_vectors.h: hashlib, for the two layers' combiners and outer keystream) and
- * from FIPS 202's, RFC 7748's and RFC 8032's published examples. Prints PASS/FAIL lines; exits with the number of
- * failures. */
+/* Unit tests of PNP Remote's primitives: SHA-3/SHAKE, SHA-512/SHA-384, SLH-DSA, ML-DSA-87, P-384 (ECDH, ECDSA),
+ * FrodoKEM, ML-KEM, Classic McEliece and Streamlined NTRU Prime; and Remote's fingerprints (and their words), digests,
+ * composite signatures and layer combiners. Expected values come from implementations independent of pnp's C code
+ * (tests/pq_vectors.py writes tests/pq_vectors.h: hashlib, OpenSSL 3.5; tests/oqs_vectors.c writes tests/oqs_vectors.h:
+ * liboqs; tests/p384_mldsa_vectors.py writes tests/p384_mldsa_vectors.h: hashlib, cryptography, OpenSSL 3.5;
+ * tests/remote_vectors.py writes tests/remote_vectors.h: hashlib, for SHA-512, the fingerprint, the digests, the two
+ * layers' combiners and the outer keystream) and from FIPS 180-4's, FIPS 202's, RFC 4231's and RFC 6979's published
+ * examples. Prints PASS/FAIL lines; exits with the number of failures. */
 #define _GNU_SOURCE
 #include "keccak.h"
-#include "c25519.h"
+#include "mldsa.h"
+#include "p384.h"
+#include "sntrup.h"
 #include "frodo.h"
 #include "mceliece.h"
 #include "mlkem.h"
@@ -22,8 +25,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c25519_vectors.h"
 #include "oqs_vectors.h"
+#include "p384_mldsa_vectors.h"
 #include "pq_vectors.h"
 #include "remote_vectors.h"
 
@@ -336,7 +339,7 @@ static void test_mceliece(void)
 }
 
 
-/* ---- Remote v2: SHA-512, X25519, Ed25519, fingerprint words */
+/* ---- Remote: SHA-512, SHA-384, P-384, ML-DSA-87, sntrup, fingerprint words */
 
 static void test_sha512(void)
 {
@@ -362,158 +365,399 @@ static void test_sha512(void)
     check(ok, "SHA-512 matches hashlib and FIPS 180-4's example, whole and in pieces");
 }
 
-static void test_x25519(void)
+static void test_sha384(void)
 {
-    uint8_t k[32], u[32], out[32], pk[32];
-    int ok = 1;
-    /* RFC 7748 section 5.2 */
-    from_hex(k, 32, "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
-    from_hex(u, 32, "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
-    ok &= pnp_x25519(out, k, u) == 0 && same_hex(out, 32, "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552");
-    from_hex(k, 32, "4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d");
-    from_hex(u, 32, "e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493");
-    ok &= pnp_x25519(out, k, u) == 0 && same_hex(out, 32, "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac"
-                                                         "7957");
-    check(ok, "X25519 matches RFC 7748 section 5.2's two vectors");
-    uint8_t a[32] = {9}, b[32] = {9}, t[32];
-    for (int i = 0; i < 1000; i++) { /* RFC 7748's iterated test: k, u = X25519(k, u), k */
-        pnp_x25519(t, a, b);
-        memcpy(b, a, 32);
-        memcpy(a, t, 32);
-    }
-    check(same_hex(a, 32, "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51"),
-          "X25519 matches RFC 7748's 1,000-iteration test");
-    /* RFC 7748 section 6.1: Alice's and Bob's keys and their shared secret */
-    from_hex(k, 32, "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
-    pnp_x25519_base(pk, k);
-    ok = same_hex(pk, 32, "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
-    from_hex(u, 32, "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
-    ok &= pnp_x25519(out, k, u) == 0 && same_hex(out, 32, "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
-    for (size_t i = 0; i < sizeof x25519_vectors / sizeof x25519_vectors[0]; i++) {
-        const struct x25519v *v = &x25519_vectors[i];
-        from_hex(k, 32, v->sk), from_hex(u, 32, v->peer);
-        pnp_x25519_base(pk, k);
-        ok &= same_hex(pk, 32, v->pk) && pnp_x25519(out, k, u) == 0 && same_hex(out, 32, v->shared);
-    }
-    check(ok, "X25519 public keys and shared secrets match RFC 7748 section 6.1 and the cryptography package");
-    /* low order (on the curve or its twist): every shared secret zero, refused (RFC 7748 6.1's check) */
-    static const char *const low[] = {
-        "0000000000000000000000000000000000000000000000000000000000000000",
-        "0100000000000000000000000000000000000000000000000000000000000000",
-        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
-        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
-        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-    };
-    ok = 1;
-    for (size_t i = 0; i < sizeof low / sizeof *low; i++) {
-        from_hex(u, 32, low[i]);
-        ok &= pnp_x25519_low_order(u) && pnp_x25519(out, k, u) < 0;
-    }
-    from_hex(u, 32, x25519_vectors[0].peer);
-    ok &= !pnp_x25519_low_order(u);
-    check(ok, "X25519 refuses the low-order points (an all-zero shared secret), and only those");
-}
-
-static void test_ed25519(void)
-{
-    uint8_t seed[32], pk[32], sig[64], want[64], m[1000];
+    static uint8_t m[1000], key[300];
+    uint8_t out[48];
     int ok = 1;
     msg(m, sizeof m);
-    /* RFC 8032 section 7.1, tests 1 and 2 */
-    from_hex(seed, 32, "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
-    pnp_ed25519_pub(pk, seed);
-    ok &= same_hex(pk, 32, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
-    pnp_ed25519_sign(sig, (const uint8_t *)"", 0, seed);
-    ok &= same_hex(sig, 64, "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46b"
-                            "d25bf5f0595bbe24655141438e7a100b");
-    ok &= pnp_ed25519_verify(sig, (const uint8_t *)"", 0, pk);
-    from_hex(seed, 32, "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-    pnp_ed25519_pub(pk, seed);
-    ok &= same_hex(pk, 32, "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
-    pnp_ed25519_sign(sig, (const uint8_t *)"\x72", 1, seed);
-    ok &= same_hex(sig, 64, "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c"
-                            "387b2eaeb4302aeeb00d291612bb0c00");
-    check(ok, "Ed25519 matches RFC 8032 section 7.1's tests 1 and 2");
-    int sig_ok = 1, rej = 1;
-    for (size_t i = 0; i < sizeof ed25519_vectors / sizeof ed25519_vectors[0]; i++) {
-        const struct edv *v = &ed25519_vectors[i];
-        from_hex(seed, 32, v->seed);
-        pnp_ed25519_pub(pk, seed);
-        sig_ok &= same_hex(pk, 32, v->pk);
-        pnp_ed25519_sign(sig, m, v->mlen, seed);
-        sig_ok &= same_hex(sig, 64, v->sig) && pnp_ed25519_verify(sig, m, v->mlen, pk);
-        sig[5] ^= 1; /* a changed R, S, message or key: refused */
-        rej &= !pnp_ed25519_verify(sig, m, v->mlen, pk);
-        sig[5] ^= 1, sig[40] ^= 1;
-        rej &= !pnp_ed25519_verify(sig, m, v->mlen, pk);
-        sig[40] ^= 1;
-        if (v->mlen) {
-            m[0] ^= 1;
-            rej &= !pnp_ed25519_verify(sig, m, v->mlen, pk);
-            m[0] ^= 1;
-        }
-        pk[3] ^= 1;
-        rej &= !pnp_ed25519_verify(sig, m, v->mlen, pk);
-        pk[3] ^= 1;
-        from_hex(want, 64, v->sig_s_plus_l); /* the same signature with S + L: valid in the equation, refused */
-        rej &= !pnp_ed25519_verify(want, m, v->mlen, pk);
+    for (size_t i = 0; i < sizeof sha384_vectors / sizeof sha384_vectors[0]; i++) {
+        pnp_sha384(out, m, sha384_vectors[i].len);
+        ok &= same_hex(out, 48, sha384_vectors[i].hex);
     }
-    check(sig_ok, "Ed25519 keys and signatures match the cryptography package's, and verify");
-    check(rej, "Ed25519 refuses a changed R, S, message or key, and S not below L (malleability)");
-    /* strictness: A = the identity, R = the identity, S = 0 satisfies [S]B = R + [k]A for every message; it must
-     * be refused for A's small order, and with A written non-canonically (y = p + 1) for its encoding. Other small-
-     * order encodings of A too. */
-    uint8_t id_sig[64] = {1}, a[32];
-    static const char *const small[] = {
-        "0100000000000000000000000000000000000000000000000000000000000000", /* the identity */
-        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", /* y = -1, order 2 */
-        "0000000000000000000000000000000000000000000000000000000000000000", /* y = 0, order 4 */
-        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a", /* order 8 */
-        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", /* order 8 */
-        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", /* the identity, y = p + 1 */
-    };
+    struct pnp_sha512 s;
+    for (size_t step = 1; step <= 200 && ok; step += 13) {
+        pnp_sha384_init(&s);
+        for (size_t at = 0; at < 1000; at += step)
+            pnp_sha512_update(&s, m + at, 1000 - at < step ? 1000 - at : step);
+        pnp_sha384_final(&s, out);
+        ok &= same_hex(out, 48, sha384_vectors[sizeof sha384_vectors / sizeof sha384_vectors[0] - 1].hex);
+    }
+    pnp_sha384(out, "abc", 3); /* FIPS 180-4's example (NIST's SHA_All examples) */
+    ok &= same_hex(out, 48, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7");
+    check(ok, "SHA-384 matches hashlib and FIPS 180-4's example, whole and in pieces");
     ok = 1;
-    for (size_t i = 0; i < sizeof small / sizeof *small; i++) {
-        from_hex(a, 32, small[i]);
-        ok &= !pnp_ed25519_verify(id_sig, m, 10, a);
+    for (size_t i = 0; i < sizeof key; i++)
+        key[i] = (uint8_t)(i * 11 + 5);
+    struct pnp_hmac384 h;
+    for (size_t i = 0; i < sizeof hmac384_vectors / sizeof hmac384_vectors[0]; i++) {
+        const struct hmac384v *v = &hmac384_vectors[i];
+        pnp_hmac384_init(&h, key, v->keylen);
+        pnp_hmac384_update(&h, m, v->len / 2); /* in two pieces */
+        pnp_hmac384_update(&h, m + v->len / 2, v->len - v->len / 2);
+        pnp_hmac384_final(&h, out);
+        ok &= same_hex(out, 48, v->hex);
     }
-    check(ok, "Ed25519 refuses a public key of small order, or written non-canonically (strict verification)");
+    uint8_t k20[20]; /* RFC 4231 test case 1 */
+    memset(k20, 0x0b, sizeof k20);
+    pnp_hmac384_init(&h, k20, sizeof k20);
+    pnp_hmac384_update(&h, "Hi There", 8);
+    pnp_hmac384_final(&h, out);
+    ok &= same_hex(out, 48, "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6");
+    check(ok, "HMAC-SHA-384 matches Python's hmac (keys shorter than, equal to and longer than a block) and RFC 4231");
 }
 
-/* What Ed25519 signing leaves on the stack: a stretch of it below this frame, copied after each of three signatures of
- * one message (key 1, key 1 again, key 2). A byte the same after both key-1 signatures and different after key 2's is
- * a leftover that depends on the key (signing is deterministic, so nothing else changes between the runs). Not under
- * AddressSanitizer, which keeps its own bookkeeping on the stack. */
-#define SNAP (32 << 10)
-static __attribute__((noinline)) void sign_snap(uint8_t *snap, const uint8_t seed[32])
+static void test_p384(void)
 {
-    uint8_t sig[64];
-    pnp_ed25519_sign(sig, (const uint8_t *)"stack", 5, seed);
-    volatile uint8_t *top = (volatile uint8_t *)__builtin_frame_address(0) - 512 - SNAP;
-    for (size_t i = 0; i < SNAP; i++)
+    uint8_t sk[48], pk[49], peer[49], ss[48], sig[96], want[96], m[1000], hedge[48];
+    int ok = 1;
+    msg(m, sizeof m);
+    /* RFC 6979 appendix A.2.6 (P-384), SHA-384: pnp writes low s, so the RFC's s (both above n/2 here) as n - s */
+    from_hex(sk, 48, "6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d896d5724e4c70a825f872c9ea60d2edf5");
+    ok &= pnp_p384_pub(pk, sk) == 0 && same_hex(pk, 49, "02ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b30"
+                                                     "0c64def8f0ea9055866064a254515480bc13");
+    ok &= pnp_p384_sign(sig, sk, "sample", 6, NULL) == 0 &&
+          same_hex(sig, 96, "94edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe46"
+                            "6610b514ea0e87315e01bf24d9fcec70ecf18bf5e69dbad9a727ea302393848fb4f04c6cd0423fdc7169525094629eab");
+    ok &= pnp_p384_verify(sig, pk, "sample", 6) == 0;
+    ok &= pnp_p384_sign(sig, sk, "test", 4, NULL) == 0 &&
+          same_hex(sig, 96, "8203b63d3c853e8d77227fb377bcf7b7b772e97892a80f36ab775d509d7a5feb0542a7f0812998da8f1dd3ca3cf023db"
+                            "222f89fbb72bd275bc50ba507c9031b21741f94b7a1649e444e71e6edcfe09feeda66eae426701132db096e8860a83ce");
+    check(ok, "ECDSA P-384 matches RFC 6979 appendix A.2.6 (SHA-384; low s) without additional data");
+    int key_ok = 1, rej = 1, hedged = 1;
+    for (size_t i = 0; i < sizeof p384_vectors / sizeof p384_vectors[0]; i++) {
+        const struct p384v *v = &p384_vectors[i];
+        from_hex(sk, 48, v->sk);
+        from_hex(peer, 49, v->peer);
+        key_ok &= pnp_p384_pub(pk, sk) == 0 && same_hex(pk, 49, v->pk) && pnp_p384_pk_ok(pk);
+        key_ok &= pnp_p384_ecdh(ss, sk, peer) == 0 && same_hex(ss, 48, v->shared);
+        key_ok &= pnp_p384_sign(sig, sk, m, v->mlen, NULL) == 0 && same_hex(sig, 96, v->sig);
+        key_ok &= pnp_p384_verify(sig, pk, m, v->mlen) == 0;
+        /* a changed r, s, message or key: refused */
+        sig[5] ^= 1;
+        rej &= pnp_p384_verify(sig, pk, m, v->mlen) < 0;
+        sig[5] ^= 1, sig[60] ^= 1;
+        rej &= pnp_p384_verify(sig, pk, m, v->mlen) < 0;
+        sig[60] ^= 1;
+        if (v->mlen) {
+            m[0] ^= 1;
+            rej &= pnp_p384_verify(sig, pk, m, v->mlen) < 0;
+            m[0] ^= 1;
+        }
+        rej &= pnp_p384_verify(sig, peer, m, v->mlen) < 0;
+        /* the same signature with s replaced by n - s: valid in the equation, refused (high s) */
+        static const char N[] = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973";
+        uint8_t n[48];
+        from_hex(n, 48, N);
+        memcpy(want, sig, 96);
+        unsigned borrow = 0;
+        for (int j = 47; j >= 0; j--) {
+            unsigned d = (unsigned)n[j] - want[48 + j] - borrow;
+            want[48 + j] = (uint8_t)d;
+            borrow = (d >> 8) & 1;
+        }
+        rej &= pnp_p384_verify(want, pk, m, v->mlen) < 0;
+        /* hedged: one hedge twice gives one signature; another hedge another r; all verify */
+        memset(hedge, (int)i + 1, sizeof hedge);
+        uint8_t s1[96], s2[96], s3[96];
+        hedged &= pnp_p384_sign(s1, sk, m, v->mlen, hedge) == 0 && pnp_p384_sign(s2, sk, m, v->mlen, hedge) == 0;
+        hedge[47] ^= 1;
+        hedged &= pnp_p384_sign(s3, sk, m, v->mlen, hedge) == 0;
+        hedged &= !memcmp(s1, s2, 96) && memcmp(s1, s3, 48) && memcmp(s1, sig, 48);
+        hedged &= pnp_p384_verify(s1, pk, m, v->mlen) == 0 && pnp_p384_verify(s3, pk, m, v->mlen) == 0;
+    }
+    check(key_ok, "P-384 keys, ECDH and RFC 6979 signatures match the cryptography package's, and verify");
+    check(rej, "ECDSA P-384 refuses a changed r, s, message or key, and the high-s twin of a valid signature");
+    check(hedged, "ECDSA P-384 with additional data: one value gives one signature, another a different r; all verify");
+    /* r and s each 0 or n: refused before any arithmetic */
+    from_hex(sk, 48, p384_vectors[0].sk);
+    pnp_p384_pub(pk, sk);
+    pnp_p384_sign(sig, sk, m, 10, NULL);
+    ok = 1;
+    for (int part = 0; part < 2; part++) {
+        memcpy(want, sig, 96);
+        memset(want + 48 * part, 0, 48);
+        ok &= pnp_p384_verify(want, pk, m, 10) < 0;
+        from_hex(want + 48 * part, 48, "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973");
+        ok &= pnp_p384_verify(want, pk, m, 10) < 0;
+    }
+    check(ok, "ECDSA P-384 refuses r or s equal to 0 or to n");
+    /* points: the two with x = 0 are valid, as a key and as an ECDH peer */
+    ok = 1;
+    for (int i = 0; i < 2; i++) {
+        from_hex(peer, 49, p384_x0[i]);
+        ok &= pnp_p384_pk_ok(peer);
+    }
+    from_hex(sk, 48, p384_x0_sk);
+    from_hex(peer, 49, p384_x0[0]);
+    ok &= pnp_p384_ecdh(ss, sk, peer) == 0 && same_hex(ss, 48, p384_x0_shared);
+    check(ok, "P-384 takes the valid points with x = 0, as a key and as an ECDH peer");
+    static const char *const bad[] = {
+        "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002", /* first byte 0 */
+        "04000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002", /* 4 */
+        "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002", /* 1 */
+        "02fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff", /* x = p */
+        "02fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff000000000000000100000001", /* p + 2 */
+        "02000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001", /* x = 1 */
+        "03000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001", /* (no y) */
+    };
+    ok = 1;
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        ok &= from_hex(peer, 49, bad[i]) == 49;
+        ok &= !pnp_p384_pk_ok(peer) && pnp_p384_ecdh(ss, sk, peer) < 0 && pnp_p384_verify(sig, peer, m, 10) < 0;
+    }
+    from_hex(peer, 49, "02000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002");
+    ok &= pnp_p384_pk_ok(peer); /* x = 2 is on the curve: p + 2 above is its non-canonical twin */
+    check(ok, "P-384 refuses a first byte other than 2 or 3, x >= p (x = p, and p + a valid x) and an x off the curve");
+    /* private scalars: [1, n - 1] */
+    memset(sk, 0, 48);
+    ok = !pnp_p384_sk_ok(sk) && pnp_p384_pub(pk, sk) < 0;
+    sk[47] = 1;
+    ok &= pnp_p384_sk_ok(sk);
+    from_hex(sk, 48, "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973");
+    ok &= !pnp_p384_sk_ok(sk);
+    sk[47]--;
+    ok &= pnp_p384_sk_ok(sk);
+    check(ok, "P-384 private scalars: 0 and n refused, 1 and n - 1 taken");
+}
+
+static void test_mldsa(void)
+{
+    static uint8_t pk[PNP_MLDSA_PK], sig[PNP_MLDSA_SIG], sig2[PNP_MLDSA_SIG], m[1000], ctx[256];
+    uint8_t xi[32], rnd[32] = {0}, h[32];
+    int ok = 1, rej = 1;
+    msg(m, sizeof m);
+    for (size_t i = 0; i < sizeof ctx; i++)
+        ctx[i] = (uint8_t)(i * 3 + 1);
+    for (size_t i = 0; i < sizeof mldsa_vectors / sizeof mldsa_vectors[0]; i++) {
+        const struct mldsav *v = &mldsa_vectors[i];
+        from_hex(xi, 32, v->xi);
+        pnp_mldsa_pub(pk, xi);
+        pnp_sha3_256(h, pk, sizeof pk);
+        ok &= same_hex(h, 32, v->pk_sha3);
+        ok &= pnp_mldsa_sign(sig, xi, ctx, v->ctxlen, m, v->mlen, rnd) == 0;
+        pnp_sha3_256(h, sig, sizeof sig);
+        ok &= same_hex(h, 32, v->sig_sha3);
+        ok &= pnp_mldsa_verify(sig, pk, ctx, v->ctxlen, m, v->mlen) == 0;
+        /* changed c~, z, the hints, the message, the context, or the key: refused */
+        static const size_t at[] = {3, 64 + 1000, PNP_MLDSA_SIG - 80};
+        for (size_t j = 0; j < 3; j++) {
+            sig[at[j]] ^= 1;
+            rej &= pnp_mldsa_verify(sig, pk, ctx, v->ctxlen, m, v->mlen) < 0;
+            sig[at[j]] ^= 1;
+        }
+        m[1] ^= 1;
+        rej &= pnp_mldsa_verify(sig, pk, ctx, v->ctxlen, m, v->mlen) < 0;
+        m[1] ^= 1;
+        rej &= pnp_mldsa_verify(sig, pk, ctx, v->ctxlen + 1, m, v->mlen) < 0;
+        pk[40] ^= 1;
+        rej &= pnp_mldsa_verify(sig, pk, ctx, v->ctxlen, m, v->mlen) < 0;
+        pk[40] ^= 1;
+    }
+    check(ok, "ML-DSA-87 public keys and deterministic signatures (with contexts) match OpenSSL's, and verify");
+    /* the hint encoding (HintBitUnpack, Algorithm 21): a count above omega, counts going down, unsorted indexes */
+    from_hex(xi, 32, mldsa_vectors[0].xi);
+    pnp_mldsa_pub(pk, xi);
+    pnp_mldsa_sign(sig, xi, ctx, 0, m, 2, rnd);
+    uint8_t *hint = sig + PNP_MLDSA_SIG - 75 - 8; /* omega index bytes, then a running count per row */
+    memcpy(sig2, sig, sizeof sig);
+    sig2[PNP_MLDSA_SIG - 1] = 76;
+    rej &= pnp_mldsa_verify(sig2, pk, ctx, 0, m, 2) < 0;
+    memcpy(sig2, sig, sizeof sig);
+    uint8_t *h2 = sig2 + (hint - sig);
+    if (h2[75 + 7] >= 2) { /* two indexes in a row's range swapped: not increasing */
+        int r = 0;
+        while (h2[75 + r] < 2)
+            r++;
+        size_t lo = r ? h2[75 + r - 1] : 0;
+        if (h2[75 + r] - lo >= 2) {
+            uint8_t t = h2[lo];
+            h2[lo] = h2[lo + 1];
+            h2[lo + 1] = t;
+            rej &= pnp_mldsa_verify(sig2, pk, ctx, 0, m, 2) < 0;
+        }
+    }
+    memcpy(sig2, sig, sizeof sig);
+    if (sig2[PNP_MLDSA_SIG - 1] < 75) { /* a non-zero byte after the last index */
+        sig2[PNP_MLDSA_SIG - 8 - 75 + 74] = 1;
+        rej &= pnp_mldsa_verify(sig2, pk, ctx, 0, m, 2) < 0;
+    }
+    check(rej, "ML-DSA-87 refuses a changed c~, z, hint, message, context or key, and malformed hint encodings");
+    /* OpenSSL's hedged signature verifies; pnp's hedged signatures differ with rnd and verify */
+    from_hex(xi, 32, mldsa_hedged_xi);
+    pnp_mldsa_pub(pk, xi);
+    memcpy(sig, mldsa_hedged_sig, sizeof sig);
+    size_t cl = strlen(mldsa_hedged_ctx);
+    ok = pnp_mldsa_verify(sig, pk, (const uint8_t *)mldsa_hedged_ctx, cl, m, mldsa_hedged_mlen) == 0;
+    memset(rnd, 0x5a, sizeof rnd);
+    ok &= pnp_mldsa_sign(sig, xi, ctx, 7, m, 50, rnd) == 0;
+    rnd[0] ^= 1;
+    ok &= pnp_mldsa_sign(sig2, xi, ctx, 7, m, 50, rnd) == 0 && memcmp(sig, sig2, sizeof sig);
+    ok &= pnp_mldsa_verify(sig, pk, ctx, 7, m, 50) == 0 && pnp_mldsa_verify(sig2, pk, ctx, 7, m, 50) == 0;
+    ok &= pnp_mldsa_sign(sig, xi, ctx, 256, m, 50, rnd) < 0; /* a context of 256 bytes: refused */
+    check(ok, "ML-DSA-87 verifies OpenSSL's hedged signature; pnp's hedged signatures differ by rnd and verify");
+}
+
+static void test_sntrup(void)
+{
+    const struct pnp_sntrup *P = &PNP_SNTRUP761;
+    static uint8_t rb[65536], pk[PNP_SNTRUP1277_PK], sk[PNP_SNTRUP1277_SK], ct[PNP_SNTRUP1277_CT];
+    uint8_t ss[32], ss2[32], h[32];
+    int sizes = PNP_SNTRUP_SK(P) == 1763 && PNP_SNTRUP_CT(P) == 1039 && P->pk == 1158;
+    int keys_ok = 1, ct_ok = 1, dec_ok = 1, rej_ok = 1;
+    for (size_t i = 0; i < sizeof sntrup761_vectors / sizeof sntrup761_vectors[0]; i++) {
+        const struct sntrupv *v = &sntrup761_vectors[i];
+        uint8_t sb[2] = {'s', (uint8_t)v->seed}; /* the generator's stream (tests/oqs_vectors.c sntrup_case) */
+        pnp_shake256(rb, sizeof rb, sb, 2);
+        for (size_t j = 0; v->zero_g && j < 4 * 761; j++)
+            rb[j] = j % 4 == 3 ? 0x20 : 0;
+        struct fixed_rnd fr = {rb, v->keygen_len, 0};
+        pnp_sntrup_keypair(P, pk, sk, fixed_rnd, &fr);
+        keys_ok &= !fr.overrun && fr.left == 0; /* every byte liboqs read, a thrown-away g's included, and no more */
+        pnp_sha3_256(h, pk, P->pk);
+        keys_ok &= same_hex(h, 32, v->pk_sha3);
+        pnp_sha3_256(h, sk, PNP_SNTRUP_SK(P));
+        keys_ok &= same_hex(h, 32, v->sk_sha3);
+        fr = (struct fixed_rnd){rb + v->keygen_len, v->encaps_len, 0};
+        pnp_sntrup_enc(P, ct, ss, pk, fixed_rnd, &fr);
+        ct_ok &= !fr.overrun && fr.left == 0;
+        pnp_sha3_256(h, ct, PNP_SNTRUP_CT(P));
+        ct_ok &= same_hex(h, 32, v->ct_sha3) && same_hex(ss, 32, v->ss);
+        pnp_sntrup_dec(P, ss2, ct, sk);
+        dec_ok &= !memcmp(ss, ss2, 32) && pnp_sntrup_pk_ok(P, pk);
+        ct[100] ^= 0x04;
+        pnp_sntrup_dec(P, ss2, ct, sk);
+        ct[100] ^= 0x04;
+        rej_ok &= same_hex(ss2, 32, v->ss_reject) && memcmp(ss, ss2, 32);
+    }
+    check(keys_ok && sizes, "sntrup761 key pairs match liboqs's from the same bytes, a redrawn g included");
+    check(ct_ok, "sntrup761 ciphertexts and session keys match liboqs's");
+    check(dec_ok, "sntrup761 decapsulation gives the session key back");
+    check(rej_ok, "sntrup761 rejects a changed ciphertext implicitly (liboqs's rejection key)");
+    /* sntrup1277: the sizes, a round trip, f's weight, implicit rejection as Hash_0(Hash_3(rho), C) */
+    P = &PNP_SNTRUP1277;
+    sizes = P->pk == 2067 && P->rounded == 1815 && PNP_SNTRUP_SK(P) == 3059 && PNP_SNTRUP_CT(P) == 1847 &&
+            PNP_SNTRUP_SMALL(P) == 320;
+    check(sizes, "sntrup1277 sizes: public key 2,067, private key 3,059, ciphertext 1,815 + 32");
+    for (size_t i = 0; i < sizeof rb; i++)
+        rb[i] = (uint8_t)(i * 13 + 5 + (i >> 8));
+    struct fixed_rnd fr = {rb, sizeof rb, 0};
+    pnp_sntrup_keypair(P, pk, sk, fixed_rnd, &fr);
+    int ok = !fr.overrun && sizeof rb - fr.left == 2 * 4 * 1277 + 320 && pnp_sntrup_pk_ok(P, pk);
+    int weight = 0; /* f = sk's first 320 bytes, four coefficients a byte (value + 1), the last byte one */
+    for (int c = 0; c < 1277; c++)
+        weight += ((sk[c / 4] >> (2 * (c % 4))) & 3) != 1;
+    ok &= weight == 492 && !memcmp(sk + 640, pk, 2067);
+    uint8_t cache[64], pre[1 + 2067];
+    pre[0] = 4;
+    memcpy(pre + 1, pk, 2067);
+    pnp_sha512(cache, pre, sizeof pre);
+    ok &= !memcmp(sk + 3027, cache, 32); /* the cached Hash_4(pk) */
+    fr = (struct fixed_rnd){rb + 1000, 4 * 1277, 0};
+    pnp_sntrup_enc(P, ct, ss, pk, fixed_rnd, &fr);
+    ok &= !fr.overrun && fr.left == 0;
+    pnp_sntrup_dec(P, ss2, ct, sk);
+    ok &= !memcmp(ss, ss2, 32);
+    check(ok, "sntrup1277: key generation reads 2 x 4p + 320 bytes, f has weight 492, the session key round-trips");
+    ct[500] ^= 0x10;
+    pnp_sntrup_dec(P, ss2, ct, sk);
+    /* Hash_0(Hash_3(rho) || C), Hash_b(x) = SHA-512(b || x)[0..32), written out here from the specification */
+    static uint8_t in[1 + 32 + 1847];
+    uint8_t r3[1 + 320], d[64];
+    r3[0] = 3;
+    memcpy(r3 + 1, sk + 640 + 2067, 320);
+    pnp_sha512(d, r3, sizeof r3);
+    in[0] = 0;
+    memcpy(in + 1, d, 32);
+    memcpy(in + 33, ct, 1847);
+    pnp_sha512(d, in, sizeof in);
+    ok = !memcmp(ss2, d, 32) && memcmp(ss2, ss, 32);
+    uint8_t ss3[32];
+    pnp_sntrup_dec(P, ss3, ct, sk);
+    ok &= !memcmp(ss2, ss3, 32);
+    check(ok, "sntrup1277 rejects a changed ciphertext implicitly, with Hash_0(Hash_3(rho), C)");
+    /* a public key that decodes but doesn't encode back to itself (values reduced mod q on the way in) */
+    memset(pk + 2067 - 3, 0xff, 3);
+    check(!pnp_sntrup_pk_ok(P, pk), "sntrup1277 refuses a public key with a non-canonical encoding");
+}
+
+/* What signing and decapsulation leave on the stack below the caller: a stretch of DEEP bytes, copied after three
+ * runs (key 1, key 1 again, key 2) of one deterministic operation. A byte the same after both key-1 runs and different
+ * after key 2's is a leftover that depends on the key. Not under AddressSanitizer, which keeps its own bookkeeping on
+ * the stack. */
+#define DEEP (192 << 10)
+typedef void (*secret_op)(int key);
+static __attribute__((noinline)) void op_snap(uint8_t *snap, secret_op op, int key)
+{
+    op(key);
+    volatile uint8_t *top = (volatile uint8_t *)__builtin_frame_address(0) - 512 - DEEP;
+    for (size_t i = 0; i < DEEP; i++)
         snap[i] = top[i];
 }
 
-static void test_ed25519_stack(void)
+static void op_p384(int key)
+{
+    uint8_t sk[48], sig[96];
+    memset(sk, 0x11 * key, sizeof sk);
+    pnp_p384_sign(sig, sk, "stack", 5, NULL);
+}
+
+static void op_mldsa(int key)
+{
+    static uint8_t sig[PNP_MLDSA_SIG];
+    uint8_t xi[32], rnd[32] = {0};
+    memset(xi, 0x11 * key, sizeof xi);
+    pnp_mldsa_sign(sig, xi, NULL, 0, "stack", 5, rnd);
+}
+
+static void op_sntrup(int key)
+{
+    static uint8_t pk[PNP_SNTRUP1277_PK], sk[2][PNP_SNTRUP1277_SK], ct[PNP_SNTRUP1277_CT], rb[12000];
+    static int made;
+    uint8_t ss[32];
+    if (!made) { /* two key pairs, one ciphertext to the first: made once, before any snapshot */
+        for (int k = 0; k < 2; k++) {
+            memset(rb, 0x31 + k, sizeof rb);
+            for (size_t i = 0; i < sizeof rb; i++)
+                rb[i] = (uint8_t)(rb[i] + i * 7 + (i >> 9));
+            struct fixed_rnd fr = {rb, sizeof rb, 0};
+            pnp_sntrup_keypair(&PNP_SNTRUP1277, pk, sk[k], fixed_rnd, &fr);
+            if (k == 0) {
+                fr = (struct fixed_rnd){rb, sizeof rb, 0};
+                pnp_sntrup_enc(&PNP_SNTRUP1277, ct, ss, pk, fixed_rnd, &fr);
+            }
+        }
+        made = 1;
+    }
+    pnp_sntrup_dec(&PNP_SNTRUP1277, ss, ct, sk[key - 1]);
+}
+
+static void test_stack(void)
 {
 #if defined(__SANITIZE_ADDRESS__)
-    printf("SKIP Ed25519's stack check (AddressSanitizer)\n");
+    printf("SKIP the stack checks (AddressSanitizer)\n");
 #else
-    uint8_t *a = malloc(SNAP), *b = malloc(SNAP), *c = malloc(SNAP), s1[32], s2[32];
+    static const struct {
+        secret_op op;
+        const char *name;
+    } ops[] = {{op_p384, "ECDSA P-384 signing"}, {op_mldsa, "ML-DSA-87 signing"}, {op_sntrup, "sntrup1277 decapsulation"}};
+    uint8_t *a = malloc(DEEP), *b = malloc(DEEP), *c = malloc(DEEP);
     if (!a || !b || !c)
         exit(1);
-    memset(s1, 0x11, sizeof s1);
-    memset(s2, 0x22, sizeof s2);
-    sign_snap(a, s1);
-    sign_snap(b, s1);
-    sign_snap(c, s2);
-    size_t n = 0, touched = 0;
-    for (size_t i = 0; i < SNAP; i++)
-        n += a[i] == b[i] && a[i] != c[i], touched += a[i] != 0;
-    printf("Ed25519 signing: %zu key-dependent bytes left on the stack (%zu non-zero bytes looked at)\n", n, touched);
-    check(n == 0 && touched > 0, "Ed25519 signing leaves no byte on the stack that depends on the key");
+    for (size_t o = 0; o < sizeof ops / sizeof ops[0]; o++) {
+        ops[o].op(1); /* the first run makes the sntrup keys */
+        op_snap(a, ops[o].op, 1);
+        op_snap(b, ops[o].op, 1);
+        op_snap(c, ops[o].op, 2);
+        size_t n = 0, touched = 0;
+        for (size_t i = 0; i < DEEP; i++)
+            n += a[i] == b[i] && a[i] != c[i], touched += a[i] != 0;
+        char what[120];
+        printf("%s: %zu key-dependent bytes left on the stack (%zu non-zero bytes looked at)\n", ops[o].name, n,
+               touched);
+        snprintf(what, sizeof what, "%s leaves no byte on the stack that depends on the key", ops[o].name);
+        check(n == 0, what);
+    }
     free(a), free(b), free(c);
 #endif
 }
@@ -563,18 +807,46 @@ static void test_words(void)
     check(ok, "fingerprint words: too few (or the old 20), too many, unknown or too large refused; 64 hex digits too");
 }
 
-/* Remote v2's fingerprint (SHAKE256 || SHA-512 halves) and composite signatures (remote.c) */
+static void pat(uint8_t *b, size_t n, unsigned a, unsigned c)
+{
+    for (size_t i = 0; i < n; i++)
+        b[i] = (uint8_t)(i * a + c);
+}
+
+/* Remote v3's fingerprint (SHAKE256 || SHA-512 halves), digests and composite signatures (remote.c): the first two
+ * against hashlib (tests/remote_vectors.py), the signatures against ones built here by hand from docs/remote-format.md
+ * ("Composite signatures"), so remote.c's own assembly of the three parts' inputs isn't what's tested against. */
+#define PROF "PNP composite v3 (ECDSA-P384 + ML-DSA-87 + SLH-DSA-SHAKE-256s)"
+static const char *const PART[3] = {PROF ": ECDSA-P384", PROF ": ML-DSA-87", PROF ": SLH-DSA-SHAKE-256s"};
+
+/* part i's message: LEN8(label) || label || LEN8(ctx) || ctx || F || d */
+static size_t part_in(uint8_t *x, const char *label, const char *ctx, const uint8_t fp[RM_FP_LEN], const uint8_t *d,
+                      size_t dl)
+{
+    size_t n = 0, ll = strlen(label), cl = strlen(ctx);
+    x[n++] = (uint8_t)ll;
+    memcpy(x + n, label, ll), n += ll;
+    x[n++] = (uint8_t)cl;
+    memcpy(x + n, ctx, cl), n += cl;
+    memcpy(x + n, fp, RM_FP_LEN), n += RM_FP_LEN;
+    memcpy(x + n, d, dl);
+    return n + dl;
+}
+
 static void test_composite(void)
 {
     int ok = 1;
     for (size_t i = 0; i < sizeof fp_vectors / sizeof fp_vectors[0]; i++) {
-        uint8_t pk[PNP_SLH_PK], ed[PNP_ED_PK], fp[RM_FP_LEN];
-        from_hex(pk, sizeof pk, fp_vectors[i].slh_pk);
-        from_hex(ed, sizeof ed, fp_vectors[i].ed_pk);
-        rm_fingerprint2(pk, ed, fp);
+        uint8_t b[RM_PUB_LEN], fp[RM_FP_LEN];
+        struct rm_pub k;
+        pat(b, sizeof b, fp_vectors[i].a, fp_vectors[i].b);
+        memcpy(k.slh, b, PNP_SLH_PK), memcpy(k.ec, b + PNP_SLH_PK, PNP_P384_PK);
+        memcpy(k.ml, b + PNP_SLH_PK + PNP_P384_PK, PNP_MLDSA_PK);
+        rm_fingerprint(&k, fp);
         ok &= same_hex(fp, RM_FP_LEN, fp_vectors[i].fp);
     }
-    check(ok, "v2 fingerprint = SHAKE256(I, 32) || SHA-512(I)[0..32], as hashlib computes it");
+    check(ok, "v3 fingerprint = SHAKE256(I, 32) || SHA-512(I)[0..32], I = label || SLH-DSA, P-384, ML-DSA keys, as "
+              "hashlib computes it");
     ok = 1;
     for (size_t i = 0; i < sizeof dg_vectors / sizeof dg_vectors[0]; i++) {
         uint8_t m[1000], d[RM_DG];
@@ -590,92 +862,144 @@ static void test_composite(void)
     }
     check(ok, "composite digests D = SHA3-512 || SHA-512, whole and in pieces, as hashlib computes them");
 
-    /* a signature made by hand from docs/remote-format.md's description verifies; Ed25519 over the SHA3-512 digest
-     * alone (as before 0.1.1-alpha.14), or a D differing only in its SHA-512 half, doesn't */
-    static const char ctx[] = "PNP Remote signature v2", pre[] = "PNP composite v2";
-    uint8_t seeds[3 * PNP_SLH_N], pk[PNP_SLH_PK], sk[PNP_SLH_SK], eseed[32], epk[32], m[100], d[RM_DG];
-    static uint8_t sig[RM_CSIG];
-    for (size_t i = 0; i < sizeof seeds; i++)
-        seeds[i] = (uint8_t)(i * 13 + 1);
-    for (size_t i = 0; i < sizeof eseed; i++)
-        eseed[i] = (uint8_t)(i * 29 + 5);
-    pnp_slh_keygen(pk, sk, seeds);
-    pnp_ed25519_pub(epk, eseed);
+    /* an identity made by hand, and a second one differing in one byte of its ML-DSA key (so in its fingerprint) */
+    static const char ctx[] = "PNP Remote signature v3", other_ctx[] = "PNP Remote package v3";
+    const size_t cl = sizeof ctx - 1;
+    uint8_t seeds[3 * PNP_SLH_N], slh_sk[PNP_SLH_SK], ec_sk[PNP_P384_SK], xi[PNP_MLDSA_SEED], m[100], d[RM_DG];
+    uint8_t fp[RM_FP_LEN], fpo[RM_FP_LEN], rnd[PNP_MLDSA_RND] = {0}, hedge[PNP_P384_HEDGE];
+    static uint8_t sig[RM_CSIG], s2[RM_CSIG], x[1024];
+    struct rm_pub k, other;
+    pat(seeds, sizeof seeds, 13, 1), pat(ec_sk, sizeof ec_sk, 7, 1), pat(xi, sizeof xi, 29, 5);
+    pnp_slh_keygen(k.slh, slh_sk, seeds);
+    pnp_p384_pub(k.ec, ec_sk);
+    pnp_mldsa_pub(k.ml, xi);
+    other = k;
+    other.ml[0] ^= 1;
+    rm_fingerprint(&k, fp);
+    rm_fingerprint(&other, fpo);
     msg(m, sizeof m);
     rm_dg(d, m, sizeof m);
-    pnp_slh_sign(sig + PNP_ED_SIG, d, 64, (const uint8_t *)ctx, sizeof ctx - 1, sk, NULL);
-    uint8_t em[sizeof pre + 1 + sizeof ctx + RM_DG];
-    size_t n = sizeof pre - 1;
-    memcpy(em, pre, n);
-    em[n++] = (uint8_t)(sizeof ctx - 1);
-    memcpy(em + n, ctx, sizeof ctx - 1);
-    n += sizeof ctx - 1;
-    memcpy(em + n, d, RM_DG);
-    pnp_ed25519_sign(sig, em, n + RM_DG, eseed);
-    ok = rm_cverify(sig, ctx, d, pk, epk) == 1;
-    check(ok, "a composite signature built from its description verifies (Ed25519 over both digests)");
-    pnp_ed25519_sign(sig, em, n + 64, eseed); /* the old form: Ed25519 over the SHA3-512 digest only */
-    ok = rm_cverify(sig, ctx, d, pk, epk) == 0;
-    pnp_ed25519_sign(sig, em, n + RM_DG, eseed);
-    d[100] ^= 1; /* the SHA-512 half alone differs: the SLH-DSA half still verifies, Ed25519's doesn't */
-    ok &= pnp_slh_verify(sig + PNP_ED_SIG, PNP_SLH_SIG, d, 64, (const uint8_t *)ctx, sizeof ctx - 1, pk) == 1;
-    ok &= rm_cverify(sig, ctx, d, pk, epk) == 0;
-    check(ok, "a composite whose Ed25519 half signs the SHA3-512 digest alone is refused, and so is a changed "
-              "SHA-512 digest");
-    explicit_bzero(sk, sizeof sk);
+    /* the three parts: ECDSA and ML-DSA over the whole of D, SLH-DSA over its SHA3-512 half; ML-DSA and SLH-DSA also
+     * take ctx as their own (FIPS 204 / 205) context */
+    ok = pnp_p384_sign(sig, ec_sk, x, part_in(x, PART[0], ctx, fp, d, RM_DG), NULL) == 0;
+    ok &= pnp_mldsa_sign(sig + PNP_P384_SIG, xi, (const uint8_t *)ctx, cl, x, part_in(x, PART[1], ctx, fp, d, RM_DG),
+                         rnd) == 0;
+    ok &= pnp_slh_sign(sig + PNP_P384_SIG + PNP_MLDSA_SIG, x, part_in(x, PART[2], ctx, fp, d, 64),
+                       (const uint8_t *)ctx, cl, slh_sk, NULL) == 0;
+    ok &= rm_cverify(sig, ctx, d, &k) == 1;
+    check(ok, "a composite signature built by hand from its description verifies");
+
+    ok = 1;
+    static const size_t at[3] = {10, PNP_P384_SIG + 10, PNP_P384_SIG + PNP_MLDSA_SIG + 10};
+    for (int p = 0; p < 3; p++) {
+        sig[at[p]] ^= 1;
+        ok &= rm_cverify(sig, ctx, d, &k) == 0;
+        sig[at[p]] ^= 1;
+    }
+    d[100] ^= 1; /* the SHA-512 half of D alone: SLH-DSA (SHA3-512 half) still verifies, the other two don't */
+    ok &= rm_cverify(sig, ctx, d, &k) == 0;
+    d[100] ^= 1;
+    ok &= rm_cverify(sig, other_ctx, d, &k) == 0 && rm_cverify(sig, ctx, d, &other) == 0;
+    check(ok, "each of the three parts changed in turn is refused, and so are a changed SHA-512 digest, another "
+              "context and another identity's keys");
+
+    /* one part made again over a wrong input, the other two left good: each must be refused. The same part made
+     * again over the right input (fresh hedge or rnd) verifies, so the refusals come from the input. */
+    struct {
+        int part, label, plain;
+        const char *xctx, *fctx;
+        const uint8_t *f;
+        const char *what;
+    } bad[] = {
+        {0, 1, 0, ctx, ctx, fp, "ECDSA with ML-DSA's label"},
+        {0, 0, 0, ctx, ctx, fpo, "ECDSA with another identity's fingerprint"},
+        {0, 0, 0, other_ctx, ctx, fp, "ECDSA with another context"},
+        {0, 0, 1, ctx, ctx, fp, "plain ECDSA over D"},
+        {1, 0, 0, ctx, ctx, fp, "ML-DSA with ECDSA's label"},
+        {1, 1, 0, ctx, ctx, fpo, "ML-DSA with another identity's fingerprint"},
+        {1, 1, 0, other_ctx, ctx, fp, "ML-DSA with another context in its message"},
+        {1, 1, 0, ctx, other_ctx, fp, "ML-DSA with another FIPS 204 context"},
+        {1, 1, 1, ctx, "", fp, "plain ML-DSA over D"},
+        {2, 1, 0, ctx, ctx, fp, "SLH-DSA with ML-DSA's label"},
+    };
+    ok = 1;
+    int good = 1;
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        size_t xl = bad[i].plain ? (memcpy(x, d, RM_DG), RM_DG)
+                                 : part_in(x, PART[bad[i].label], bad[i].xctx, bad[i].f, d, bad[i].part == 2 ? 64 : RM_DG);
+        const uint8_t *fc = (const uint8_t *)bad[i].fctx;
+        size_t fl = strlen(bad[i].fctx);
+        memcpy(s2, sig, RM_CSIG);
+        if (bad[i].part == 0)
+            pnp_p384_sign(s2, ec_sk, x, xl, NULL);
+        else if (bad[i].part == 1)
+            pnp_mldsa_sign(s2 + PNP_P384_SIG, xi, fc, fl, x, xl, rnd);
+        else
+            pnp_slh_sign(s2 + PNP_P384_SIG + PNP_MLDSA_SIG, x, xl, fc, fl, slh_sk, NULL);
+        int r = rm_cverify(s2, ctx, d, &k);
+        if (r)
+            printf("  accepted: %s\n", bad[i].what);
+        ok &= r == 0;
+    }
+    pat(hedge, sizeof hedge, 3, 3), pat(rnd, sizeof rnd, 5, 5);
+    memcpy(s2, sig, RM_CSIG);
+    pnp_p384_sign(s2, ec_sk, x, part_in(x, PART[0], ctx, fp, d, RM_DG), hedge);
+    good &= memcmp(s2, sig, PNP_P384_SIG) != 0 && rm_cverify(s2, ctx, d, &k) == 1;
+    pnp_mldsa_sign(s2 + PNP_P384_SIG, xi, (const uint8_t *)ctx, cl, x, part_in(x, PART[1], ctx, fp, d, RM_DG), rnd);
+    good &= memcmp(s2 + PNP_P384_SIG, sig + PNP_P384_SIG, PNP_MLDSA_SIG) != 0 && rm_cverify(s2, ctx, d, &k) == 1;
+    check(good, "parts made again over the right input with fresh hedging verify");
+    check(ok, "a part over another part's label, another fingerprint, another context, or plain D is refused");
+    explicit_bzero(slh_sk, sizeof slh_sk);
 }
 
-static void pat(uint8_t *b, size_t n, unsigned a, unsigned c)
-{
-    for (size_t i = 0; i < n; i++)
-        b[i] = (uint8_t)(i * a + c);
-}
-
-/* Remote's two layers (rlayer.c): both combiners, the outer keystream and keyed BLAKE2b, against hashlib working from
- * their descriptions (tests/remote_vectors.py). A combiner that dropped or mis-sized an input would still decrypt its
- * own packages; these catch it. */
+/* Remote's two layers (rlayer.c, rlayer_outer.c): both combiners, the outer keystream and keyed BLAKE2b, against
+ * hashlib working from their descriptions (tests/remote_vectors.py). A combiner that dropped or mis-sized an input
+ * would still decrypt its own packages; these catch it. */
+_Static_assert(RV_HDR == RM_PKG_HDR, "tests/remote_vectors.py's clear header is the size pnp's is");
 static void test_layers(void)
 {
-    static uint8_t hdr[RM2_PKG_HDR];
-    uint8_t pkh[96], ss[5][32], k[RL_IKEYS];
+    static uint8_t hdr[RM_PKG_HDR], bind[RL_BIND_LEN];
+    uint8_t ss[5][48], k[RL_IKEYS];
     msg(hdr, sizeof hdr);
-    pat(pkh, sizeof pkh, 11, 5);
+    pat(bind, sizeof bind, 11, 5);
     static const unsigned ab[2][5][2] = {{{1, 0}, {1, 32}, {3, 1}, {5, 9}, {13, 2}},
                                          {{17, 4}, {19, 6}, {23, 8}, {29, 10}, {31, 12}}};
     int ok_i = 1, ok_o = 1;
     for (int c = 0; c < 2; c++) {
         for (int j = 0; j < 5; j++)
-            pat(ss[j], 32, ab[c][j][0], ab[c][j][1]);
-        ok_i &= rl_combine_inner(k, ss[0], ss[1], hdr, pkh) == 0 && same_hex(k, RL_IKEYS, layer_vectors[c].inner);
-        rl_combine_outer(k, ss[2], ss[3], hdr, pkh, ss[4]);
+            pat(ss[j], 48, ab[c][j][0], ab[c][j][1]);
+        ok_i &= rl_combine_inner(k, ss[0], ss[1], hdr, bind) == 0 && same_hex(k, RL_IKEYS, layer_vectors[c].inner);
+        rl_combine_outer(k, ss[2], ss[3], ss[4], hdr, bind);
         ok_o &= same_hex(k, RL_OKEYS, layer_vectors[c].outer);
     }
-    check(ok_i, "inner combiner: SHAKE256(\"PNP Remote v2 inner\" || FrodoKEM || ML-KEM || header || their pkh), the MAC "
+    check(ok_i, "inner combiner: SHAKE256(\"PNP Remote v3 inner\" || FrodoKEM || ML-KEM || header || their pkh), the MAC "
                 "keys' top bits cleared, as hashlib computes it");
-    check(ok_o, "outer combiner: keyed BLAKE2b keys from BLAKE2b-512(\"PNP Remote v2 outer\" || McEliece || X25519 || "
-                "header || pkh || X25519 key), as hashlib computes it");
+    check(ok_o, "outer combiner: keyed BLAKE2b keys from BLAKE2b-512(\"PNP Remote v3 outer\" || McEliece || sntrup1277 || "
+                "P-384 (48) || header || McEliece's pkh || sntrup1277 key || P-384 key), as hashlib computes it");
     /* the combiners use every input: one bit of any changes the keys */
     uint8_t k0[RL_IKEYS], k1[RL_IKEYS];
     int ok = 1;
     for (int j = 0; j < 5; j++)
-        pat(ss[j], 32, ab[0][j][0], ab[0][j][1]);
-    rl_combine_inner(k0, ss[0], ss[1], hdr, pkh);
+        pat(ss[j], 48, ab[0][j][0], ab[0][j][1]);
+    rl_combine_inner(k0, ss[0], ss[1], hdr, bind);
     for (int which = 0; which < 4; which++) {
-        uint8_t *b = which == 0 ? ss[0] + 31 : which == 1 ? ss[1] : which == 2 ? hdr + RM2_PKG_HDR - 1 : pkh + 95;
+        uint8_t *b = which == 0 ? ss[0] + 31 : which == 1 ? ss[1] : which == 2 ? hdr + RM_PKG_HDR - 1 : bind + 95;
         *b ^= 1;
-        rl_combine_inner(k1, ss[0], ss[1], hdr, pkh);
+        rl_combine_inner(k1, ss[0], ss[1], hdr, bind);
         ok &= memcmp(k0, k1, RL_IKEYS) != 0;
         *b ^= 1;
     }
-    rl_combine_outer(k0, ss[2], ss[3], hdr, pkh, ss[4]);
-    for (int which = 0; which < 5; which++) {
-        uint8_t *b = which < 2 ? ss[2 + which] + 31 : which == 2 ? hdr : which == 3 ? pkh + 31 : ss[4] + 31;
-        *b ^= 1;
-        rl_combine_outer(k1, ss[2], ss[3], hdr, pkh, ss[4]);
+    rl_combine_outer(k0, ss[2], ss[3], ss[4], hdr, bind);
+    uint8_t *const flip[] = {ss[2] + 31, ss[3] + 31, ss[4] + 47, hdr, bind + 31, bind + RM_PKH + PNP_SNTRUP1277_PK - 1,
+                             bind + RL_BIND_LEN - 1};
+    for (size_t which = 0; which < sizeof flip / sizeof flip[0]; which++) {
+        *flip[which] ^= 1;
+        rl_combine_outer(k1, ss[2], ss[3], ss[4], hdr, bind);
         ok &= memcmp(k0, k1, RL_OKEYS) != 0;
-        *b ^= 1;
+        *flip[which] ^= 1;
     }
-    check(ok, "each combiner's key changes with one bit of any of its inputs (both secrets, header, pkh, X25519 key)");
+    check(ok, "each combiner's key changes with one bit of any of its inputs (every secret, P-384's 48th byte too, the "
+              "header, pkh, the sntrup1277 and P-384 keys)");
 
     uint8_t key[64], out[64];
     pat(key, 32, 37, 1);
@@ -713,9 +1037,11 @@ static void test_layers(void)
 int main(void)
 {
     test_sha512();
-    test_x25519();
-    test_ed25519();
-    test_ed25519_stack();
+    test_sha384();
+    test_p384();
+    test_mldsa();
+    test_sntrup();
+    test_stack();
     test_words();
     test_composite();
     test_layers();

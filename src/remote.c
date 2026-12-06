@@ -1,8 +1,8 @@
 /* PNP Remote: identities, bundles and packages (remote.h). Computationally secure only.
  *
  * The combiner, the sealed header and the composite signatures are described at their code and in
- * docs/remote-format.md. Remote v1 was retired in 0.1.1-alpha.13: rm_retired recognises its files, to refuse them
- * with a reason; its layouts are kept in docs/remote-format.md. */
+ * docs/remote-format.md. Remote v1 (retired in 0.1.1-alpha.13) and v2 (retired in 0.1.1-alpha.17): rm_retired
+ * recognises their files, to refuse them with a reason; their layouts are kept in docs/old/. */
 #define _GNU_SOURCE
 #include "remote.h"
 #include "rlayer.h"
@@ -28,9 +28,9 @@
 extern volatile sig_atomic_t pnp_stop;
 
 #define CHUNK ((size_t)1 << 20)
-static const char CTX_BUNDLE2[] = "PNP Remote bundle v2";
-static const char CTX_DROP_BUNDLE2[] = "PNP Remote drop bundle v2";
-static const char CTX_PKG2[] = "PNP Remote package v2";
+static const char CTX_BUNDLE[] = "PNP Remote bundle v3";
+static const char CTX_DROP_BUNDLE[] = "PNP Remote drop bundle v3";
+static const char CTX_PKG[] = "PNP Remote package v3";
 
 static void put32(uint8_t *p, uint32_t v)
 {
@@ -86,27 +86,37 @@ static int pread_full(int fd, void *buf, size_t n, uint64_t off)
 /* SHA3-512, incrementally (FIPS 202: rate 72, domain 0x06) */
 static void sha3_512_init(struct pnp_keccak *s) { pnp_keccak_init(s, PNP_SHA3_512_RATE, 0x06); }
 
-/* every Remote v1 magic (docs/remote-format.md "Remote v1, retired"), and the v2 upgrade statement, which carried
- * a v1 identity */
+/* every retired magic: Remote v1's (docs/old/remote-v1-format.md) and the v2 upgrade statement, which carried a v1
+ * identity; Remote v2's (docs/old/remote-v2-format.md) */
 static const struct {
     char magic[RM_MAGIC_LEN + 1];
     const char *what;
+    int v;
 } RETIRED[] = {
-    {"PNPIK001", "a Remote v1 public identity"},  {"PNPIS001", "a Remote v1 private identity"},
-    {"PNPIP001", "a Remote v1 private identity"}, {"PNPRB001", "a Remote v1 key bundle"},
-    {"PNPRS001", "a Remote v1 private bundle"},   {"PNPRP001", "a Remote v1 private bundle"},
-    {"PNPRD001", "a Remote v1 drop bundle"},      {"PNPRK001", "a Remote v1 private drop bundle"},
-    {"PNPRL001", "a Remote v1 private drop bundle"}, {"PNPRC001", "a Remote v1 package"},
-    {"PNPRC002", "a Remote v1 package"},          {"PNPRA001", "a Remote v1 drop package"},
-    {"PNPRA002", "a Remote v1 drop package"},     {"PNPRG001", "a Remote v1 signature"},
-    {"PNPIU002", "an identity upgrade statement (from a Remote v1 identity)"},
+    {"PNPIK001", "a Remote v1 public identity", 1},  {"PNPIS001", "a Remote v1 private identity", 1},
+    {"PNPIP001", "a Remote v1 private identity", 1}, {"PNPRB001", "a Remote v1 key bundle", 1},
+    {"PNPRS001", "a Remote v1 private bundle", 1},   {"PNPRP001", "a Remote v1 private bundle", 1},
+    {"PNPRD001", "a Remote v1 drop bundle", 1},      {"PNPRK001", "a Remote v1 private drop bundle", 1},
+    {"PNPRL001", "a Remote v1 private drop bundle", 1}, {"PNPRC001", "a Remote v1 package", 1},
+    {"PNPRC002", "a Remote v1 package", 1},          {"PNPRA001", "a Remote v1 drop package", 1},
+    {"PNPRA002", "a Remote v1 drop package", 1},     {"PNPRG001", "a Remote v1 signature", 1},
+    {"PNPIU002", "an identity upgrade statement (from a Remote v1 identity)", 1},
+    {"PNPIK002", "a Remote v2 public identity", 2},  {"PNPIS002", "a Remote v2 private identity", 2},
+    {"PNPIP002", "a Remote v2 private identity", 2}, {"PNPRB002", "a Remote v2 key bundle", 2},
+    {"PNPRS002", "a Remote v2 private bundle", 2},   {"PNPRP002", "a Remote v2 private bundle", 2},
+    {"PNPRD002", "a Remote v2 drop bundle", 2},      {"PNPRK002", "a Remote v2 private drop bundle", 2},
+    {"PNPRL002", "a Remote v2 private drop bundle", 2}, {"PNPRE002", "a Remote v2 package", 2},
+    {"PNPRG002", "a Remote v2 signature", 2},
 };
 
-const char *rm_retired(const void *b, size_t n)
+const char *rm_retired(const void *b, size_t n, const char **note)
 {
     for (size_t i = 0; n >= RM_MAGIC_LEN && i < sizeof RETIRED / sizeof RETIRED[0]; i++)
-        if (!memcmp(b, RETIRED[i].magic, RM_MAGIC_LEN))
+        if (!memcmp(b, RETIRED[i].magic, RM_MAGIC_LEN)) {
+            *note = RETIRED[i].v == 1 ? RM_RETIRED_V1 : RM_RETIRED_V2;
             return RETIRED[i].what;
+        }
+    *note = NULL;
     return NULL;
 }
 
@@ -117,27 +127,41 @@ void rm_fp_str(const uint8_t fp[RM_FP_LEN], char out[RM_FP_STR])
         p += sprintf(p, "%s%02x%02x", i ? " " : "", fp[i], fp[i + 1]);
 }
 
-void rm_fingerprint2(const uint8_t pk[PNP_SLH_PK], const uint8_t ed_pk[PNP_ED_PK], uint8_t fp[RM_FP_LEN])
+void rm_fingerprint(const struct rm_pub *k, uint8_t fp[RM_FP_LEN])
 {
-    static const char dom[] = "PNP identity v2";
+    static const char dom[] = "PNP identity v3";
+    uint8_t keys[RM_PUB_LEN], h512[64];
+    rm_pub_put(keys, k);
     struct pnp_keccak s;
     struct pnp_sha512 h;
-    uint8_t h512[64];
     pnp_shake256_init(&s);
     pnp_keccak_absorb(&s, dom, sizeof dom - 1);
-    pnp_keccak_absorb(&s, pk, PNP_SLH_PK);
-    pnp_keccak_absorb(&s, ed_pk, PNP_ED_PK);
+    pnp_keccak_absorb(&s, keys, sizeof keys);
     pnp_keccak_squeeze(&s, fp, RM_FP_LEN / 2);
     pnp_keccak_wipe(&s);
     pnp_sha512_init(&h);
     pnp_sha512_update(&h, dom, sizeof dom - 1);
-    pnp_sha512_update(&h, pk, PNP_SLH_PK);
-    pnp_sha512_update(&h, ed_pk, PNP_ED_PK);
+    pnp_sha512_update(&h, keys, sizeof keys);
     pnp_sha512_final(&h, h512);
     memcpy(fp + RM_FP_LEN / 2, h512, RM_FP_LEN / 2);
 }
 
-void rm_id_fp(const struct rm_id *id, uint8_t fp[RM_FP_LEN]) { rm_fingerprint2(id->pk, id->ed_pk, fp); }
+void rm_id_fp(const struct rm_id *id, uint8_t fp[RM_FP_LEN]) { rm_fingerprint(&id->pub, fp); }
+
+void rm_pub_put(uint8_t b[RM_PUB_LEN], const struct rm_pub *k)
+{
+    memcpy(b, k->slh, PNP_SLH_PK);
+    memcpy(b + PNP_SLH_PK, k->ec, PNP_P384_PK);
+    memcpy(b + PNP_SLH_PK + PNP_P384_PK, k->ml, PNP_MLDSA_PK);
+}
+
+int rm_pub_get(struct rm_pub *k, const uint8_t b[RM_PUB_LEN])
+{
+    memcpy(k->slh, b, PNP_SLH_PK);
+    memcpy(k->ec, b + PNP_SLH_PK, PNP_P384_PK);
+    memcpy(k->ml, b + PNP_SLH_PK + PNP_P384_PK, PNP_MLDSA_PK);
+    return pnp_p384_pk_ok(k->ec) ? 0 : -1;
+}
 
 /* ---- identities ---- */
 
@@ -195,22 +219,28 @@ int rm_id_new(struct rm_id *id, const char *label, struct pnp_rng *rng, char *er
     memset(id, 0, sizeof *id);
     memcpy(id->label, label, ll);
     id->created = grp_today(0);
+    /* three key pairs, each from its own bytes of the random sources, never derived from one another */
     uint8_t seeds[3 * PNP_SLH_N];
     if (pnp_rng_fill(rng, seeds, sizeof seeds, err, errlen) < 0)
         return -1;
-    pnp_slh_keygen(id->pk, id->sk, seeds);
-    if (pnp_rng_fill(rng, id->ed_sk, PNP_ED_SEED, err, errlen) < 0) { /* its own bytes, never derived from SLH-DSA's */
-        explicit_bzero(seeds, sizeof seeds);
-        explicit_bzero(id, sizeof *id);
-        return -1;
-    }
-    pnp_ed25519_pub(id->ed_pk, id->ed_sk);
+    pnp_slh_keygen(id->pub.slh, id->slh_sk, seeds);
+    do { /* P-384: a scalar in [1, n - 1], drawn again otherwise (no reduction bias) */
+        if (pnp_rng_fill(rng, id->ec_sk, PNP_P384_SK, err, errlen) < 0)
+            goto fail;
+    } while (!pnp_p384_sk_ok(id->ec_sk));
+    if (pnp_p384_pub(id->pub.ec, id->ec_sk) < 0 || pnp_rng_fill(rng, id->ml_seed, PNP_MLDSA_SEED, err, errlen) < 0)
+        goto fail;
+    pnp_mldsa_pub(id->pub.ml, id->ml_seed);
 #ifdef PNP_XCHECK
-    xc_identity(seeds, id->pk, id->ed_sk, id->ed_pk);
+    xc_identity(seeds, id->pub.slh, id->ec_sk, id->pub.ec, id->ml_seed, id->pub.ml);
 #endif
     explicit_bzero(seeds, sizeof seeds);
     id->has_sk = 1;
     return 0;
+fail:
+    explicit_bzero(seeds, sizeof seeds);
+    explicit_bzero(id, sizeof *id);
+    return -1;
 }
 
 /* the part of an identity file after its magic: created, label length, label, then key (klen bytes) */
@@ -242,17 +272,16 @@ static int write_file(const char *path, const uint8_t *buf, size_t n, mode_t mod
     return 0;
 }
 
-void rm_id_pub_bytes(const struct rm_id *id, uint8_t buf[RM_ID_PUB2_LEN])
+void rm_id_pub_bytes(const struct rm_id *id, uint8_t buf[RM_ID_PUB_LEN])
 {
-    memcpy(buf, RM_MAGIC_ID_PUB2, RM_MAGIC_LEN);
+    memcpy(buf, RM_MAGIC_ID_PUB, RM_MAGIC_LEN);
     id_meta(buf + RM_MAGIC_LEN, id);
-    memcpy(buf + RM_ID_META, id->pk, PNP_SLH_PK);
-    memcpy(buf + RM_ID_META + PNP_SLH_PK, id->ed_pk, PNP_ED_PK);
+    rm_pub_put(buf + RM_ID_META, &id->pub);
 }
 
 int rm_id_write_pub(const struct rm_id *id, const char *path, int force, char *err, size_t errlen)
 {
-    uint8_t buf[RM_ID_PUB2_LEN];
+    uint8_t buf[RM_ID_PUB_LEN];
     rm_id_pub_bytes(id, buf);
     return write_file(path, buf, sizeof buf, 0644, force, err, errlen);
 }
@@ -260,17 +289,19 @@ int rm_id_write_pub(const struct rm_id *id, const char *path, int force, char *e
 int rm_id_write_priv(const struct rm_id *id, const char *path, const struct pnp_protect *pp, const uint8_t *key,
                      int force, char *err, size_t errlen)
 {
-    uint8_t buf[RM_ID_PRIV2_P_LEN];
+    uint8_t buf[RM_ID_PRIV_P_LEN];
     size_t off = RM_MAGIC_LEN, n;
-    memcpy(buf, pp ? RM_MAGIC_ID_PRIV_P2 : RM_MAGIC_ID_PRIV2, RM_MAGIC_LEN);
+    memcpy(buf, pp ? RM_MAGIC_ID_PRIV_P : RM_MAGIC_ID_PRIV, RM_MAGIC_LEN);
     if (pp) {
         pnp_protect_encode(pp, buf + off);
         off += PNP_PROTECT_LEN;
     }
     id_meta(buf + off, id);
-    memcpy(buf + off + RM_ID_META - RM_MAGIC_LEN, id->sk, PNP_SLH_SK);
-    memcpy(buf + off + RM_ID_META - RM_MAGIC_LEN + PNP_SLH_SK, id->ed_sk, PNP_ED_SEED);
-    n = off + RM_ID_PRIV2_LEN - RM_MAGIC_LEN;
+    uint8_t *k = buf + off + RM_ID_META - RM_MAGIC_LEN;
+    memcpy(k, id->slh_sk, PNP_SLH_SK);
+    memcpy(k + PNP_SLH_SK, id->ec_sk, PNP_P384_SK);
+    memcpy(k + PNP_SLH_SK + PNP_P384_SK, id->ml_seed, PNP_MLDSA_SEED);
+    n = off + RM_ID_PRIV_LEN - RM_MAGIC_LEN;
     if (pp) {
         struct pnp_chacha20 c;
         pnp_protect_stream(&c, key, 0);
@@ -294,22 +325,29 @@ static int id_fill(struct rm_id *id, const uint8_t *m, int priv, const char *pat
     }
     memcpy(id->label, m + 5, m[4]);
     const uint8_t *k = m + 5 + RM_LABEL_MAX;
-    if (priv) {
-        memcpy(id->sk, k, PNP_SLH_SK);
-        memcpy(id->pk, k + 2 * PNP_SLH_N, PNP_SLH_PK); /* SK.seed || SK.prf || PK.seed || PK.root */
-        memcpy(id->ed_sk, k + PNP_SLH_SK, PNP_ED_SEED);
-        pnp_ed25519_pub(id->ed_pk, id->ed_sk);
+    if (priv) { /* the public keys recomputed: SLH-DSA's is part of its private key, P-384's is sk x G, ML-DSA's
+                 * comes from the seed */
+        memcpy(id->slh_sk, k, PNP_SLH_SK);
+        memcpy(id->pub.slh, k + 2 * PNP_SLH_N, PNP_SLH_PK); /* SK.seed || SK.prf || PK.seed || PK.root */
+        memcpy(id->ec_sk, k + PNP_SLH_SK, PNP_P384_SK);
+        memcpy(id->ml_seed, k + PNP_SLH_SK + PNP_P384_SK, PNP_MLDSA_SEED);
+        if (pnp_p384_pub(id->pub.ec, id->ec_sk) < 0) {
+            snprintf(err, errlen, "%s: damaged identity (its P-384 key)", path);
+            explicit_bzero(id, sizeof *id);
+            return -1;
+        }
+        pnp_mldsa_pub(id->pub.ml, id->ml_seed);
         id->has_sk = 1;
-    } else {
-        memcpy(id->pk, k, PNP_SLH_PK);
-        memcpy(id->ed_pk, k + PNP_SLH_PK, PNP_ED_PK);
+    } else if (rm_pub_get(&id->pub, k) < 0) {
+        snprintf(err, errlen, "%s: damaged identity (its P-384 key isn't a point on the curve)", path);
+        return -1;
     }
     return 0;
 }
 
 int rm_id_read(struct rm_id *id, const char *path, rm_unlock_fn unlock, char *err, size_t errlen)
 {
-    uint8_t buf[RM_ID_PRIV2_P_LEN + 1];
+    uint8_t buf[RM_ID_PUB_LEN + 1]; /* the longest identity file, and one byte to see a longer one */
     memset(id, 0, sizeof *id);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
@@ -322,16 +360,16 @@ int rm_id_read(struct rm_id *id, const char *path, rm_unlock_fn unlock, char *er
     }
     size_t off = RM_MAGIC_LEN;
     int priv, locked = 0;
-    const char *old = rm_retired(buf, (size_t)n);
-    if (!memcmp(buf, RM_MAGIC_ID_PUB2, RM_MAGIC_LEN) && n == RM_ID_PUB2_LEN)
+    const char *note, *old = rm_retired(buf, (size_t)n, &note);
+    if (!memcmp(buf, RM_MAGIC_ID_PUB, RM_MAGIC_LEN) && n == RM_ID_PUB_LEN)
         priv = 0;
-    else if (!memcmp(buf, RM_MAGIC_ID_PRIV2, RM_MAGIC_LEN) && n == RM_ID_PRIV2_LEN)
+    else if (!memcmp(buf, RM_MAGIC_ID_PRIV, RM_MAGIC_LEN) && n == RM_ID_PRIV_LEN)
         priv = 1;
-    else if (!memcmp(buf, RM_MAGIC_ID_PRIV_P2, RM_MAGIC_LEN) && n == RM_ID_PRIV2_P_LEN)
+    else if (!memcmp(buf, RM_MAGIC_ID_PRIV_P, RM_MAGIC_LEN) && n == RM_ID_PRIV_P_LEN)
         priv = 1, locked = 1;
     else {
         if (old)
-            snprintf(err, errlen, "%s is %s, refused: %s", path, old, RM_RETIRED_NOTE);
+            snprintf(err, errlen, "%s is %s, refused: %s", path, old, note);
         else
             snprintf(err, errlen, "%s isn't a pnp identity (or is from a newer pnp)", path);
         explicit_bzero(buf, sizeof buf);
@@ -365,10 +403,10 @@ int rm_id_read(struct rm_id *id, const char *path, rm_unlock_fn unlock, char *er
 int rm_id_parse_pub(const uint8_t *buf, size_t n, struct rm_id *id, const char *what, char *err, size_t errlen)
 {
     memset(id, 0, sizeof *id);
-    if (n != RM_ID_PUB2_LEN || memcmp(buf, RM_MAGIC_ID_PUB2, RM_MAGIC_LEN)) {
-        const char *old = rm_retired(buf, n);
+    if (n != RM_ID_PUB_LEN || memcmp(buf, RM_MAGIC_ID_PUB, RM_MAGIC_LEN)) {
+        const char *note, *old = rm_retired(buf, n, &note);
         if (old)
-            snprintf(err, errlen, "%s is %s, refused: %s", what, old, RM_RETIRED_NOTE);
+            snprintf(err, errlen, "%s is %s, refused: %s", what, old, note);
         else
             snprintf(err, errlen, "%s isn't a pnp public identity (or is from a newer pnp)", what);
         return -1;
@@ -411,52 +449,85 @@ void rm_dg(uint8_t d[RM_DG], const void *in, size_t n)
     rm_dg_final(&g, d);
 }
 
-static const char CTX_COMPOSITE[] = "PNP composite v2";
+/* The profile and each part's label (docs/remote-format.md, "Composite signatures"): every part signs
+ * X_i = LEN8(L_i) || L_i || LEN8(ctx) || ctx || F || d, so no part's input can be read as another's (or as any other
+ * pnp input), and every part binds all three public keys through F. */
+#define PROFILE "PNP composite v3 (ECDSA-P384 + ML-DSA-87 + SLH-DSA-SHAKE-256s)"
+static const char *const LABEL[3] = {PROFILE ": ECDSA-P384", PROFILE ": ML-DSA-87", PROFILE ": SLH-DSA-SHAKE-256s"};
+#define X_MAX (1 + sizeof PROFILE + 32 + 1 + 255 + RM_FP_LEN + RM_DG)
 
-/* what Ed25519 signs: "PNP composite v2" || LEN8(ctx) || ctx || SHA3-512(m) || SHA-512(m) */
-static size_t ed_message(uint8_t *m, const char *ctx, const uint8_t d[RM_DG])
+static size_t x_input(uint8_t *x, int part, const char *ctx, const uint8_t fp[RM_FP_LEN], const uint8_t *d, size_t dl)
 {
-    size_t cl = strlen(ctx), n = sizeof CTX_COMPOSITE - 1;
-    memcpy(m, CTX_COMPOSITE, n);
-    m[n++] = (uint8_t)cl;
-    memcpy(m + n, ctx, cl);
+    size_t ll = strlen(LABEL[part]), cl = strlen(ctx), n = 0;
+    x[n++] = (uint8_t)ll;
+    memcpy(x + n, LABEL[part], ll);
+    n += ll;
+    x[n++] = (uint8_t)cl;
+    memcpy(x + n, ctx, cl);
     n += cl;
-    memcpy(m + n, d, RM_DG);
-    return n + RM_DG;
+    memcpy(x + n, fp, RM_FP_LEN);
+    n += RM_FP_LEN;
+    memcpy(x + n, d, dl);
+    return n + dl;
 }
 
 int rm_csign(uint8_t sig[RM_CSIG], const char *ctx, const uint8_t d[RM_DG], const struct rm_id *id,
              struct pnp_rng *rng, char *err, size_t errlen)
 {
-    uint8_t m[sizeof CTX_COMPOSITE + 256 + RM_DG], rnd[PNP_SLH_N];
-    if (!id->has_sk || strlen(ctx) > 255) {
+    uint8_t x[X_MAX], fp[RM_FP_LEN], hedge[PNP_P384_HEDGE], mrnd[PNP_MLDSA_RND], srnd[PNP_SLH_N];
+    size_t cl = strlen(ctx);
+    if (!id->has_sk || cl > 255) {
         snprintf(err, errlen, "signing needs a private identity");
         return -1;
     }
-    if (pnp_rng_fill(rng, rnd, sizeof rnd, err, errlen) < 0)
+    if (pnp_rng_fill(rng, hedge, sizeof hedge, err, errlen) < 0 || pnp_rng_fill(rng, mrnd, sizeof mrnd, err, errlen) < 0 ||
+        pnp_rng_fill(rng, srnd, sizeof srnd, err, errlen) < 0)
         return -1;
-    size_t ml = ed_message(m, ctx, d);
-    pnp_ed25519_sign(sig, m, ml, id->ed_sk);
-    pnp_slh_sign(sig + PNP_ED_SIG, d, 64, (const uint8_t *)ctx, strlen(ctx), id->sk, rnd);
-    explicit_bzero(rnd, sizeof rnd);
+    rm_id_fp(id, fp);
+    size_t xl = x_input(x, 0, ctx, fp, d, RM_DG);
+    int r = pnp_p384_sign(sig, id->ec_sk, x, xl, hedge);
+    if (r == 0) {
+        xl = x_input(x, 1, ctx, fp, d, RM_DG);
+        r = pnp_mldsa_sign(sig + PNP_P384_SIG, id->ml_seed, (const uint8_t *)ctx, cl, x, xl, mrnd);
+    }
+    if (r == 0) {
+        xl = x_input(x, 2, ctx, fp, d, 64);
+        r = pnp_slh_sign(sig + PNP_P384_SIG + PNP_MLDSA_SIG, x, xl, (const uint8_t *)ctx, cl, id->slh_sk, srnd);
+    }
+    explicit_bzero(hedge, sizeof hedge);
+    explicit_bzero(mrnd, sizeof mrnd);
+    explicit_bzero(srnd, sizeof srnd);
+    if (r < 0) {
+        snprintf(err, errlen, "signing failed (a damaged private identity?)");
+        return -1;
+    }
 #ifdef PNP_XCHECK
-    xc_csign(sig, m, ml, ctx, d, id->pk, id->ed_pk);
+    xc_csign(sig, ctx, d, id->pub.slh, id->pub.ec, id->pub.ml);
 #endif
     return 0;
 }
 
-int rm_cverify(const uint8_t sig[RM_CSIG], const char *ctx, const uint8_t d[RM_DG], const uint8_t pk[PNP_SLH_PK],
-               const uint8_t ed_pk[PNP_ED_PK])
+int rm_cverify(const uint8_t sig[RM_CSIG], const char *ctx, const uint8_t d[RM_DG], const struct rm_pub *k)
 {
-    uint8_t m[sizeof CTX_COMPOSITE + 256 + RM_DG];
-    if (strlen(ctx) > 255)
+    uint8_t x[X_MAX], fp[RM_FP_LEN];
+    size_t cl = strlen(ctx);
+    if (cl > 255)
         return 0;
-    /* both, always: Ed25519 first because it's quick, but a failure of either refuses */
-    size_t ml = ed_message(m, ctx, d);
-    int ok = pnp_ed25519_verify(sig, m, ml, ed_pk);
-    ok = ok && pnp_slh_verify(sig + PNP_ED_SIG, PNP_SLH_SIG, d, 64, (const uint8_t *)ctx, strlen(ctx), pk);
+    rm_fingerprint(k, fp);
+    /* all three, always, in this order (the quick ones first): any failure refuses, and the caller says one thing
+     * for all three */
+    size_t xl = x_input(x, 0, ctx, fp, d, RM_DG);
+    int ok = pnp_p384_verify(sig, k->ec, x, xl) == 0;
+    if (ok) {
+        xl = x_input(x, 1, ctx, fp, d, RM_DG);
+        ok = pnp_mldsa_verify(sig + PNP_P384_SIG, k->ml, (const uint8_t *)ctx, cl, x, xl) == 0;
+    }
+    if (ok) {
+        xl = x_input(x, 2, ctx, fp, d, 64);
+        ok = pnp_slh_verify(sig + PNP_P384_SIG + PNP_MLDSA_SIG, PNP_SLH_SIG, x, xl, (const uint8_t *)ctx, cl, k->slh);
+    }
 #ifdef PNP_XCHECK
-    if (xc_cverify(sig, m, ml, ctx, d, pk, ed_pk) != ok)
+    if (xc_cverify(sig, ctx, d, k->slh, k->ec, k->ml) != ok)
         xc_die("a composite signature check (pnp says %s)", ok ? "good" : "bad");
 #endif
     return ok;
@@ -486,7 +557,23 @@ static int hash_prefix(int fd, uint64_t len, uint8_t out[RM_DG])
     return 0;
 }
 
-static uint64_t bundle_size(uint32_t count) { return RM_BUNDLE_HDR2 + (uint64_t)count * RM_SET_PUB2 + RM_CSIG; }
+static uint64_t bundle_size(uint32_t count) { return RM_BUNDLE_HDR + (uint64_t)count * RM_SET_PUB + RM_CSIG; }
+
+/* random bytes for a callback (sntrup.c): a failure is kept, and the bytes are then never used */
+struct rngc {
+    struct pnp_rng *rng;
+    int failed;
+    char *err;
+    size_t errlen;
+};
+static void rng_cb(void *ctx, uint8_t *out, size_t n)
+{
+    struct rngc *c = ctx;
+    if (c->failed || pnp_rng_fill(c->rng, out, n, c->err, c->errlen) < 0) {
+        c->failed = 1;
+        memset(out, 0, n);
+    }
+}
 static uint64_t bkey_slots_at(uint32_t count, int prot)
 {
     return RM_BKEY_HDR + (prot ? PNP_PROTECT_LEN : 0) + (uint64_t)count;
@@ -501,7 +588,7 @@ static int make_bundle(const char *pub_path, const char *priv_path, uint8_t *hdr
 {
     struct pnp_out pub, priv;
     int pub_open = 0, priv_open = 0, ret = -1;
-    const size_t setl = RM_SET_PUB2, slotl = RM_SLOT2, hl = RM_BUNDLE_HDR2, sigl = RM_CSIG;
+    const size_t setl = RM_SET_PUB, slotl = RM_SLOT, hl = RM_BUNDLE_HDR, sigl = RM_CSIG;
     uint8_t *pk = malloc(setl), *slot = malloc(slotl), *sig = malloc(sigl);
     uint8_t digest[RM_DG], seed[112];
     struct rm_dg hs;
@@ -535,9 +622,10 @@ static int make_bundle(const char *pub_path, const char *priv_path, uint8_t *hdr
         done += n;
     }
     for (uint32_t i = 0; i < count; i++) {
-        uint8_t *mce_pk = pk, *fr_pk = pk + PNP_MCE_PK, *ml_pk = fr_pk + PNP_FRODO_PK, *x_pk = ml_pk + PNP_MLKEM_PK;
-        uint8_t *mce_sk = slot + 96, *fr_sk = mce_sk + PNP_MCE_SK, *ml_sk = fr_sk + PNP_FRODO_SK;
-        uint8_t *x_sk = ml_sk + PNP_MLKEM_SK;
+        uint8_t *mce_pk = pk + RM_SET_MCE, *fr_pk = pk + RM_SET_FR, *ml_pk = pk + RM_SET_ML;
+        uint8_t *nt_pk = pk + RM_SET_NT, *p_pk = pk + RM_SET_P;
+        uint8_t *mce_sk = slot + RM_SLOT_MCE, *fr_sk = slot + RM_SLOT_FR, *ml_sk = slot + RM_SLOT_ML;
+        uint8_t *nt_sk = slot + RM_SLOT_NT, *p_sk = slot + RM_SLOT_P;
         if (pnp_rng_fill(rng, seed, PNP_MCE_SEED, err, errlen) < 0)
             goto out;
         if (pnp_mce_keygen(mce_pk, mce_sk, seed) < 0) {
@@ -559,14 +647,23 @@ static int make_bundle(const char *pub_path, const char *priv_path, uint8_t *hdr
 #ifdef PNP_XCHECK
         xc_keyset(XC_MLKEM, seed, PNP_MLKEM_KEYGEN_RND, ml_pk, ml_sk);
 #endif
-        if (pnp_rng_fill(rng, x_sk, PNP_X25519_LEN, err, errlen) < 0) /* X25519: k from pnp_rng, X25519(k, 9) */
+        struct rngc rc = {rng, 0, err, errlen}; /* sntrup1277 reads its bytes as the reference code does (sntrup.h) */
+        pnp_sntrup_keypair(&PNP_SNTRUP1277, nt_pk, nt_sk, rng_cb, &rc);
+        if (rc.failed)
             goto out;
-        pnp_x25519_base(x_pk, x_sk);
+        do { /* ECDH P-384: a scalar in [1, n - 1], drawn again otherwise */
+            if (pnp_rng_fill(rng, p_sk, PNP_P384_SK, err, errlen) < 0)
+                goto out;
+        } while (!pnp_p384_sk_ok(p_sk));
+        if (pnp_p384_pub(p_pk, p_sk) < 0) {
+            snprintf(err, errlen, "P-384 key generation failed (a bug in pnp)");
+            goto out;
+        }
         pnp_sha3_256(slot, mce_pk, PNP_MCE_PK);
         pnp_sha3_256(slot + 32, fr_pk, PNP_FRODO_PK);
         pnp_sha3_256(slot + 64, ml_pk, PNP_MLKEM_PK);
 #ifdef PNP_XCHECK
-        xc_keyset(XC_X25519, x_sk, PNP_X25519_LEN, x_pk, NULL);
+        xc_keyset(XC_P384, p_sk, PNP_P384_SK, p_pk, NULL);
         xc_sha3_256(slot, mce_pk, PNP_MCE_PK);
         xc_sha3_256(slot + 32, fr_pk, PNP_FRODO_PK);
         xc_sha3_256(slot + 64, ml_pk, PNP_MLKEM_PK);
@@ -612,8 +709,12 @@ out:
     return ret;
 }
 
-/* public bundle header offsets (docs/remote-format.md) */
-enum { PB_CREATED = 24, PB_EXPIRES = 28, PB_COUNT = 32, PB_PK = 36, PB2_ED = 100, PB2_LABEL = 132, PB2_FOR = 197 };
+/* public bundle header offsets (docs/remote-format.md): paired, then drop; the private drop bundle's */
+enum { PB_CREATED = 24, PB_EXPIRES = 28, PB_COUNT = 32, PB_PUB = 36, PB_LABEL = 2741, PB_FOR = 2806 };
+enum { DB_CREATED = 24, DB_START = 28, DB_DAYS = 32, DB_COUNT = 36, DB_PUB = 40, DB_LABEL = 2745, DB_GRACE = 2810 };
+enum { DK_COUNT = 24, DK_START = 28, DK_DAYS = 32, DK_GRACE = 36 };
+_Static_assert(PB_LABEL == PB_PUB + RM_PUB_LEN && PB_FOR + RM_FP_LEN <= RM_BUNDLE_HDR, "paired bundle header");
+_Static_assert(DB_LABEL == DB_PUB + RM_PUB_LEN && DB_GRACE + 4 <= RM_BUNDLE_HDR, "drop bundle header");
 
 int rm_bundle_make(const char *pub_path, const char *priv_path, const struct rm_id *owner,
                    const uint8_t for_fp[RM_FP_LEN], uint32_t count, int32_t expires, const struct pnp_protect *pp,
@@ -624,30 +725,24 @@ int rm_bundle_make(const char *pub_path, const char *priv_path, const struct rm_
         snprintf(err, errlen, "a bundle holds 1 to %d keys and needs the owner's private identity", RM_MAX_KEYS);
         return -1;
     }
-    uint8_t hdr[RM_BUNDLE_HDR2], khdr[RM_BKEY_HDR + PNP_PROTECT_LEN];
+    uint8_t hdr[RM_BUNDLE_HDR], khdr[RM_BKEY_HDR + PNP_PROTECT_LEN];
     memset(hdr, 0, sizeof hdr);
-    memcpy(hdr, RM_MAGIC_BUNDLE2, RM_MAGIC_LEN);
+    memcpy(hdr, RM_MAGIC_BUNDLE, RM_MAGIC_LEN);
     put32(hdr + PB_CREATED, (uint32_t)grp_today(0));
     put32(hdr + PB_EXPIRES, (uint32_t)expires);
     put32(hdr + PB_COUNT, count);
-    memcpy(hdr + PB_PK, owner->pk, PNP_SLH_PK);
-    memcpy(hdr + PB2_ED, owner->ed_pk, PNP_ED_PK);
-    hdr[PB2_LABEL] = (uint8_t)strlen(owner->label);
-    memcpy(hdr + PB2_LABEL + 1, owner->label, strlen(owner->label));
-    memcpy(hdr + PB2_FOR, for_fp, RM_FP_LEN);
+    rm_pub_put(hdr + PB_PUB, &owner->pub);
+    hdr[PB_LABEL] = (uint8_t)strlen(owner->label);
+    memcpy(hdr + PB_LABEL + 1, owner->label, strlen(owner->label));
+    memcpy(hdr + PB_FOR, for_fp, RM_FP_LEN);
     memset(khdr, 0, sizeof khdr);
-    memcpy(khdr, pp ? RM_MAGIC_BKEY_P2 : RM_MAGIC_BKEY2, RM_MAGIC_LEN);
+    memcpy(khdr, pp ? RM_MAGIC_BKEY_P : RM_MAGIC_BKEY, RM_MAGIC_LEN);
     put32(khdr + 24, count);
     put32(khdr + 28, (uint32_t)expires);
     memcpy(khdr + 32, for_fp, RM_FP_LEN);
-    return make_bundle(pub_path, priv_path, hdr, khdr, CTX_BUNDLE2, owner, count, pp, key, force, rng, progress, err,
+    return make_bundle(pub_path, priv_path, hdr, khdr, CTX_BUNDLE, owner, count, pp, key, force, rng, progress, err,
                        errlen);
 }
-
-/* drop bundle header offsets: public (docs/remote-format.md), private */
-enum { DB_CREATED = 24, DB_START = 28, DB_DAYS = 32, DB_COUNT = 36, DB_PK = 40, DB2_ED = 104, DB2_LABEL = 136 };
-enum { DB2_GRACE = 201 };
-enum { DK_COUNT = 24, DK_START = 28, DK_DAYS = 32, DK_GRACE = 36 };
 
 /* Callers pass bounded values (start <= 2932896, days <= 366, idx < 1000), but the sum is done in 64 bits and
  * clamped anyway, so a value that slipped past a check can't wrap a date round into the past. */
@@ -669,47 +764,46 @@ int rm_drop_make(const char *pub_path, const char *priv_path, const struct rm_id
                  "and needs the owner's private identity", RM_MAX_KEYS, RM_DROP_DAYS_MAX, RM_GRACE_MAX);
         return -1;
     }
-    uint8_t hdr[RM_BUNDLE_HDR2], khdr[RM_BKEY_HDR + PNP_PROTECT_LEN];
+    uint8_t hdr[RM_BUNDLE_HDR], khdr[RM_BKEY_HDR + PNP_PROTECT_LEN];
     memset(hdr, 0, sizeof hdr);
-    memcpy(hdr, RM_MAGIC_DROP2, RM_MAGIC_LEN);
+    memcpy(hdr, RM_MAGIC_DROP, RM_MAGIC_LEN);
     put32(hdr + DB_CREATED, (uint32_t)grp_today(0));
     put32(hdr + DB_START, (uint32_t)start);
     put32(hdr + DB_DAYS, days);
     put32(hdr + DB_COUNT, count);
-    memcpy(hdr + DB_PK, owner->pk, PNP_SLH_PK);
-    memcpy(hdr + DB2_ED, owner->ed_pk, PNP_ED_PK);
-    hdr[DB2_LABEL] = (uint8_t)strlen(owner->label);
-    memcpy(hdr + DB2_LABEL + 1, owner->label, strlen(owner->label));
-    put32(hdr + DB2_GRACE, grace);
+    rm_pub_put(hdr + DB_PUB, &owner->pub);
+    hdr[DB_LABEL] = (uint8_t)strlen(owner->label);
+    memcpy(hdr + DB_LABEL + 1, owner->label, strlen(owner->label));
+    put32(hdr + DB_GRACE, grace);
     memset(khdr, 0, sizeof khdr);
-    memcpy(khdr, pp ? RM_MAGIC_DKEY_P2 : RM_MAGIC_DKEY2, RM_MAGIC_LEN);
+    memcpy(khdr, pp ? RM_MAGIC_DKEY_P : RM_MAGIC_DKEY, RM_MAGIC_LEN);
     put32(khdr + DK_COUNT, count);
     put32(khdr + DK_START, (uint32_t)start);
     put32(khdr + DK_DAYS, days);
     put32(khdr + DK_GRACE, grace);
-    return make_bundle(pub_path, priv_path, hdr, khdr, CTX_DROP_BUNDLE2, owner, count, pp, key, force, rng, progress,
+    return make_bundle(pub_path, priv_path, hdr, khdr, CTX_DROP_BUNDLE, owner, count, pp, key, force, rng, progress,
                        err, errlen);
 }
 
 int rm_bundle_read(const char *path, struct rm_bundle *b, char *err, size_t errlen)
 {
-    uint8_t hdr[RM_BUNDLE_HDR2], digest[RM_DG];
-    uint8_t *sig = NULL;
+    uint8_t hdr[RM_BUNDLE_HDR], digest[RM_DG];
+    uint8_t *sig = NULL, *keys = NULL;
     int ret = -1;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return fail(err, errlen, "can't open", path);
     struct stat st;
     int ok = 0, drop = 0;
-    const char *old = NULL;
+    const char *old = NULL, *note = NULL;
     if (fstat(fd, &st) == 0 && pread_full(fd, hdr, RM_MAGIC_LEN, 0) == 0) {
-        drop = !memcmp(hdr, RM_MAGIC_DROP2, RM_MAGIC_LEN);
-        ok = (drop || !memcmp(hdr, RM_MAGIC_BUNDLE2, RM_MAGIC_LEN)) && pread_full(fd, hdr, RM_BUNDLE_HDR2, 0) == 0;
-        old = rm_retired(hdr, RM_MAGIC_LEN);
+        drop = !memcmp(hdr, RM_MAGIC_DROP, RM_MAGIC_LEN);
+        old = rm_retired(hdr, RM_MAGIC_LEN, &note);
+        ok = (drop || !memcmp(hdr, RM_MAGIC_BUNDLE, RM_MAGIC_LEN)) && pread_full(fd, hdr, RM_BUNDLE_HDR, 0) == 0;
     }
     if (!ok) {
         if (old)
-            snprintf(err, errlen, "%s is %s, refused: %s", path, old, RM_RETIRED_NOTE);
+            snprintf(err, errlen, "%s is %s, refused: %s", path, old, note);
         else
             snprintf(err, errlen, "%s isn't a pnp key bundle (or is from a newer pnp)", path);
         goto out;
@@ -717,22 +811,21 @@ int rm_bundle_read(const char *path, struct rm_bundle *b, char *err, size_t errl
     memset(b, 0, sizeof *b);
     memcpy(b->id, hdr + 8, RM_ID_LEN);
     b->drop = drop;
-    const uint8_t *label = hdr + (drop ? DB2_LABEL : PB2_LABEL);
+    const uint8_t *label = hdr + (drop ? DB_LABEL : PB_LABEL);
+    int bad_owner;
     if (drop) {
         b->created = (int32_t)get32(hdr + DB_CREATED);
         b->start = (int32_t)get32(hdr + DB_START);
         b->days = get32(hdr + DB_DAYS);
         b->count = get32(hdr + DB_COUNT);
-        b->grace = get32(hdr + DB2_GRACE);
-        memcpy(b->owner_pk, hdr + DB_PK, PNP_SLH_PK);
-        memcpy(b->owner_ed, hdr + DB2_ED, PNP_ED_PK);
+        b->grace = get32(hdr + DB_GRACE);
+        bad_owner = rm_pub_get(&b->owner, hdr + DB_PUB) < 0;
     } else {
         b->created = (int32_t)get32(hdr + PB_CREATED);
         b->expires = (int32_t)get32(hdr + PB_EXPIRES);
         b->count = get32(hdr + PB_COUNT);
-        memcpy(b->owner_pk, hdr + PB_PK, PNP_SLH_PK);
-        memcpy(b->for_fp, hdr + PB2_FOR, RM_FP_LEN);
-        memcpy(b->owner_ed, hdr + PB2_ED, PNP_ED_PK);
+        bad_owner = rm_pub_get(&b->owner, hdr + PB_PUB) < 0;
+        memcpy(b->for_fp, hdr + PB_FOR, RM_FP_LEN);
     }
     if (b->count < 1 || b->count > RM_MAX_KEYS || label[0] == 0 || label[0] > RM_LABEL_MAX ||
         memchr(label + 1, 0, label[0]) || (uint64_t)st.st_size != bundle_size(b->count) ||
@@ -741,36 +834,45 @@ int rm_bundle_read(const char *path, struct rm_bundle *b, char *err, size_t errl
         snprintf(err, errlen, "%s: a damaged or incomplete bundle", path);
         goto out;
     }
+    if (bad_owner) {
+        snprintf(err, errlen, "%s: its owner's P-384 key isn't a point on the curve: the bundle is refused", path);
+        goto out;
+    }
     memcpy(b->owner_label, label + 1, label[0]);
     if (drop) {
         int32_t first;
         rm_drop_window(b->start, b->days, b->count - 1, &first, &b->expires);
     }
     sig = malloc(RM_CSIG);
+    keys = malloc(PNP_SNTRUP1277_PK + PNP_P384_PK);
     uint64_t signed_len = (uint64_t)st.st_size - RM_CSIG;
-    if (!sig || hash_prefix(fd, signed_len, digest) < 0 || pread_full(fd, sig, RM_CSIG, signed_len) < 0) {
+    if (!sig || !keys || hash_prefix(fd, signed_len, digest) < 0 || pread_full(fd, sig, RM_CSIG, signed_len) < 0) {
         fail(err, errlen, "can't read", path);
         goto out;
     }
-    if (!rm_cverify(sig, drop ? CTX_DROP_BUNDLE2 : CTX_BUNDLE2, digest, b->owner_pk, b->owner_ed)) {
+    if (!rm_cverify(sig, drop ? CTX_DROP_BUNDLE : CTX_BUNDLE, digest, &b->owner)) {
         snprintf(err, errlen, "%s: its owner's signature doesn't match (damaged or altered)", path);
         goto out;
     }
-    for (uint32_t i = 0; i < b->count; i++) { /* every X25519 key of full order (RFC 7748 6.1) */
-        uint8_t x[PNP_X25519_LEN];
-        if (pread_full(fd, x, sizeof x, RM_BUNDLE_HDR2 + (uint64_t)(i + 1) * RM_SET_PUB2 - PNP_X25519_LEN) < 0) {
+    /* every key set's sntrup1277 key in its one encoding and P-384 key a point on the curve (docs/remote-format.md,
+     * "Reading a bundle"): the owner signed them, but an owner's mistake must not reach a sender */
+    for (uint32_t i = 0; i < b->count; i++) {
+        uint64_t at = RM_BUNDLE_HDR + (uint64_t)i * RM_SET_PUB + RM_SET_NT;
+        if (pread_full(fd, keys, PNP_SNTRUP1277_PK + PNP_P384_PK, at) < 0) {
             fail(err, errlen, "can't read", path);
             goto out;
         }
-        if (pnp_x25519_low_order(x)) {
-            snprintf(err, errlen, "%s: key %u's X25519 key is of low order (every shared secret would be zero): "
-                     "the bundle is refused", path, i + 1);
+        if (!pnp_sntrup_pk_ok(&PNP_SNTRUP1277, keys) || !pnp_p384_pk_ok(keys + PNP_SNTRUP1277_PK)) {
+            snprintf(err, errlen, "%s: key %u's %s: the bundle is refused", path, i + 1,
+                     pnp_p384_pk_ok(keys + PNP_SNTRUP1277_PK) ? "sntrup1277 key isn't in its one encoding"
+                                                              : "P-384 key isn't a point on the curve");
             goto out;
         }
     }
     ret = 0;
 out:
     free(sig);
+    free(keys);
     close(fd);
     return ret;
 }
@@ -785,16 +887,16 @@ int rm_bkey_read(const char *path, struct rm_bkey *k, uint8_t *states, size_t st
     int ret = -1;
     memset(k, 0, sizeof *k);
     /* the magic first, so a retired v1 file is named as such however short it is */
-    const char *old = pread_full(fd, hdr, RM_MAGIC_LEN, 0) == 0 ? rm_retired(hdr, RM_MAGIC_LEN) : NULL;
+    const char *note, *old = pread_full(fd, hdr, RM_MAGIC_LEN, 0) == 0 ? rm_retired(hdr, RM_MAGIC_LEN, &note) : NULL;
     if (old) {
-        snprintf(err, errlen, "%s is %s, refused: %s", path, old, RM_RETIRED_NOTE);
+        snprintf(err, errlen, "%s is %s, refused: %s", path, old, note);
         goto out;
     }
     if (fstat(fd, &st) < 0 || pread_full(fd, hdr, RM_BKEY_HDR, 0) < 0) {
         snprintf(err, errlen, "%s isn't a pnp private bundle", path);
         goto out;
     }
-    static const char *const magics[4] = {RM_MAGIC_BKEY2, RM_MAGIC_BKEY_P2, RM_MAGIC_DKEY2, RM_MAGIC_DKEY_P2};
+    static const char *const magics[4] = {RM_MAGIC_BKEY, RM_MAGIC_BKEY_P, RM_MAGIC_DKEY, RM_MAGIC_DKEY_P};
     int m = 0;
     while (m < 4 && memcmp(hdr, magics[m], RM_MAGIC_LEN))
         m++;
@@ -817,7 +919,7 @@ int rm_bkey_read(const char *path, struct rm_bkey *k, uint8_t *states, size_t st
     if (k->count < 1 || k->count > RM_MAX_KEYS ||
         (k->drop && (k->days < 1 || k->days > RM_DROP_DAYS_MAX || k->grace > RM_GRACE_MAX || k->start < 0 ||
                      k->start > 2932896)) ||
-        (uint64_t)st.st_size != bkey_slots_at(k->count, k->prot) + (uint64_t)k->count * RM_SLOT2) {
+        (uint64_t)st.st_size != bkey_slots_at(k->count, k->prot) + (uint64_t)k->count * RM_SLOT) {
         snprintf(err, errlen, "%s: a damaged or incomplete private bundle", path);
         goto out;
     }
@@ -846,7 +948,7 @@ out:
 static uint64_t auto_size(uint64_t len)
 {
     uint64_t n = RM_PKG_MIN_N;
-    while (n < len + RM2_ROOM && n < RM_PKG_MAX_N)
+    while (n < len + RM_ROOM && n < RM_PKG_MAX_N)
         n <<= 1;
     return n;
 }
@@ -1055,14 +1157,14 @@ int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen)
         return fail(err, errlen, "can't open", path);
     struct stat st;
     memset(p, 0, sizeof *p);
-    int got = pread_full(fd, h, RM_MAGIC_LEN, 0) == 0; /* the magic alone first: a short v1 file is named too */
+    int got = pread_full(fd, h, RM_MAGIC_LEN, 0) == 0; /* the magic alone first: a short retired file is named too */
     int ok = got && fstat(fd, &st) == 0 && pread_full(fd, h, sizeof h, 0) == 0 &&
-             !memcmp(h, RM_MAGIC_ENV, RM_MAGIC_LEN) && pread_full(fd, nb, 8, RM2_PKG_HDR - 8) == 0;
+             !memcmp(h, RM_MAGIC_ENV, RM_MAGIC_LEN) && pread_full(fd, nb, 8, RM_PKG_HDR - 8) == 0;
     close(fd);
     if (!ok) {
-        const char *old = got ? rm_retired(h, RM_MAGIC_LEN) : NULL;
+        const char *note = NULL, *old = got ? rm_retired(h, RM_MAGIC_LEN, &note) : NULL;
         if (old)
-            snprintf(err, errlen, "%s is %s, refused: %s", path, old, RM_RETIRED_NOTE);
+            snprintf(err, errlen, "%s is %s, refused: %s", path, old, note);
         else
             snprintf(err, errlen, "%s isn't a pnp remote package", path);
         return -1;
@@ -1070,13 +1172,7 @@ int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen)
     memcpy(p->bundle_id, h + 8, RM_ID_LEN);
     p->idx = get32(h + 24);
     p->n = get64(nb);
-    if (p->n >= RM_PKG_MIN_N && p->n <= RM_PKG_MAX_N && (uint64_t)st.st_size == RM2_BODY_ONE_LAYER + p->n) {
-        snprintf(err, errlen, "%s was made by pnp 0.1.1-alpha.14 or earlier, with one layer: from 0.1.1-alpha.15 a "
-                 "package has two (docs/remote.md, \"Two layers\"), and older ones can't be read. Ask the sender "
-                 "to send it again with a new pnp.", path);
-        return -1;
-    }
-    if (p->n < RM_PKG_MIN_N || p->n > RM_PKG_MAX_N || (uint64_t)st.st_size != RM2_BODY + p->n) {
+    if (p->n < RM_PKG_MIN_N || p->n > RM_PKG_MAX_N || (uint64_t)st.st_size != RM_BODY + p->n) {
         snprintf(err, errlen, "%s: a damaged or incomplete remote package", path);
         return -1;
     }
@@ -1088,7 +1184,7 @@ int rm_bkey_destroy(const char *path, const struct rm_bkey *k, uint32_t idx, cha
     int fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0)
         return fail(err, errlen, "the key couldn't be destroyed: can't open", path);
-    const size_t sl = RM_SLOT2;
+    const size_t sl = RM_SLOT;
     uint8_t *z = calloc(1, sl), one = 1;
     uint64_t base = bkey_slots_at(k->count, k->prot);
     int ok = z && pwrite(fd, z, sl, (off_t)(base + (uint64_t)idx * sl)) == (ssize_t)sl &&
@@ -1309,16 +1405,15 @@ static int drop_live(const char *pkg_path, const char *bkey_path, const struct r
     return -1;
 }
 
-/* ---- packages (PNPRE002): one layout for paired and drop packages, the sender sealed inside ---- */
-
-/* ---- packages (PNPRE002): one layout for paired and drop packages, the sender sealed inside, two layers ----
+/* ---- packages (PNPRE003): one layout for paired and drop packages, the sender sealed inside, two layers ----
  *
- * The four KEMs' secrets are split between two layers, one encrypting inside the other (rlayer.c, docs/remote.md
- * "Two layers"): inner FrodoKEM + ML-KEM (SHAKE256 combiner, ChaCha20, the one-time MAC), outer Classic McEliece +
- * X25519 (keyed-BLAKE2b combiner, BLAKE2b keystream, keyed BLAKE2b tags). Each layer runs in processes of its own,
- * started before anything secret existed here (rlayer.h), and its keys never come back: this side reads and writes
- * the files, signs and checks signatures, and passes chunks through the two layers, one package at a time
- * (rl_package ... rl_end). Ctrl-C is checked between calls, never inside one, so the pipes stay in step. */
+ * The KEMs' secrets are split between two layers, one encrypting inside the other (rlayer.c, docs/remote.md "Two
+ * layers"): inner FrodoKEM + ML-KEM (SHAKE256 combiner, ChaCha20, the one-time MAC), outer Classic McEliece +
+ * sntrup1277 + ECDH P-384 (keyed-BLAKE2b combiner, BLAKE2b keystream, keyed BLAKE2b tags). Each layer runs in
+ * processes of its own, started before anything secret existed here (rlayer.h), and its keys never come back: this
+ * side reads and writes the files, signs and checks signatures, and passes chunks through the two layers, one
+ * package at a time (rl_package ... rl_end). Ctrl-C is checked between calls, never inside one, so the pipes stay in
+ * step. */
 
 /* an RL_* result from a layer, or -1: err already says why; this adds what was or wasn't done */
 static int layer_failed(int r, const char *pkg_path, const char *what, char *err, size_t errlen)
@@ -1333,23 +1428,22 @@ static int layer_failed(int r, const char *pkg_path, const char *what, char *err
     return -1;
 }
 
-/* the sealed header's first RM2_SENDER bytes: kind, the sender's public keys and label */
-static void sender2(uint8_t *b, int kind, const struct rm_id *id)
+/* the sealed header's first RM_SENDER bytes: kind, the sender's public keys and label */
+static void sender_put(uint8_t *b, int kind, const struct rm_id *id)
 {
-    memset(b, 0, RM2_SENDER);
+    memset(b, 0, RM_SENDER);
     b[0] = (uint8_t)kind;
-    memcpy(b + 1, id->pk, PNP_SLH_PK);
-    memcpy(b + 1 + PNP_SLH_PK, id->ed_pk, PNP_ED_PK);
+    rm_pub_put(b + 1, &id->pub);
     size_t ll = strlen(id->label);
-    b[1 + PNP_SLH_PK + PNP_ED_PK] = (uint8_t)ll;
-    memcpy(b + 2 + PNP_SLH_PK + PNP_ED_PK, id->label, ll);
+    b[1 + RM_PUB_LEN] = (uint8_t)ll;
+    memcpy(b + 2 + RM_PUB_LEN, id->label, ll);
 }
 
-static int sender2_parse(const uint8_t *b, int *kind, struct rm_id *id, char *err, size_t errlen)
+static int sender_parse(const uint8_t *b, int *kind, struct rm_id *id, char *err, size_t errlen)
 {
-    const uint8_t *l = b + 1 + PNP_SLH_PK + PNP_ED_PK;
+    const uint8_t *l = b + 1 + RM_PUB_LEN;
     memset(id, 0, sizeof *id);
-    if ((b[0] != RM2_KIND_FILE && b[0] != RM2_KIND_FILES) || l[0] == 0 || l[0] > RM_LABEL_MAX ||
+    if ((b[0] != RM_KIND_FILE && b[0] != RM_KIND_FILES) || l[0] == 0 || l[0] > RM_LABEL_MAX ||
         memchr(l + 1, 0, l[0])) {
         snprintf(err, errlen, "damaged package (its sealed header's kind or sender's name)");
         return -1;
@@ -1359,9 +1453,11 @@ static int sender2_parse(const uint8_t *b, int *kind, struct rm_id *id, char *er
             snprintf(err, errlen, "damaged package (its sealed header's sender's name)");
             return -1;
         }
+    if (rm_pub_get(&id->pub, b + 1) < 0) {
+        snprintf(err, errlen, "damaged package (its sealed header's sender's P-384 key isn't a point on the curve)");
+        return -1;
+    }
     *kind = b[0];
-    memcpy(id->pk, b + 1, PNP_SLH_PK);
-    memcpy(id->ed_pk, b + 1 + PNP_SLH_PK, PNP_ED_PK);
     memcpy(id->label, l + 1, l[0]);
     return 0;
 }
@@ -1381,12 +1477,11 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
         fds[i] = -1;
     struct pnp_out o;
     struct rl_pair *lp = rl_get();
-    uint8_t *pk = malloc(RM_SET_PUB2), *buf = malloc(CHUNK), *buf2 = malloc(CHUNK), *sealed = malloc(RM2_SEALED);
-    uint8_t *s1 = malloc(RM2_SEALED + RL_TAG), *s2 = malloc(RM2_SEALED + RL_TAG);
-    uint8_t hdr[RM2_PKG_HDR], tail[96 + PNP_X25519_LEN], d[RM_DG], tags[RM2_CTAGS], stags[RM2_STAG];
-    uint8_t octs[PNP_MCE_CT + PNP_X25519_LEN];
+    uint8_t *pk = malloc(RM_SET_PUB), *buf = malloc(CHUNK), *buf2 = malloc(CHUNK), *sealed = malloc(RM_SEALED);
+    uint8_t *s1 = malloc(RM_SEALED + RL_TAG), *s2 = malloc(RM_SEALED + RL_TAG), *hdr = malloc(RM_PKG_HDR);
+    uint8_t tail[RL_BIND_LEN], d[RM_DG], tags[RM_CTAGS], stags[RM_STAG], octs[RL_OCT];
     struct rm_dg hs;
-    if (!pk || !buf || !buf2 || !sealed || !s1 || !s2) {
+    if (!pk || !buf || !buf2 || !sealed || !s1 || !s2 || !hdr) {
         snprintf(err, errlen, "out of memory");
         goto out;
     }
@@ -1408,29 +1503,28 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
     put64(pre, rlen);
     len += 8 + rlen;
     uint64_t n = size ? size : auto_size(len);
-    if (n < len + RM2_ROOM || n > RM_PKG_MAX_N) {
+    if (n < len + RM_ROOM || n > RM_PKG_MAX_N) {
         snprintf(err, errlen, "%s doesn't fit: a remote package holds at most n - %d bytes, n at most 256 GiB",
-                 nin > 1 ? "the files" : in_paths[0], RM2_ROOM);
+                 nin > 1 ? "the files" : in_paths[0], RM_ROOM);
         goto out;
     }
     struct src src = {nin, 0, fds, sizes, in_paths, sizes[0], list, llen, 0, pre, sizeof pre, 0, rfd, rlen};
     /* the key set */
     bfd = open(bundle_path, O_RDONLY | O_CLOEXEC);
-    if (bfd < 0 || pread_full(bfd, pk, RM_SET_PUB2, RM_BUNDLE_HDR2 + (uint64_t)idx * RM_SET_PUB2) < 0) {
+    if (bfd < 0 || pread_full(bfd, pk, RM_SET_PUB, RM_BUNDLE_HDR + (uint64_t)idx * RM_SET_PUB) < 0) {
         fail(err, errlen, "can't read the bundle", bundle_path);
         goto out;
     }
-    const uint8_t *mce_pk = pk, *fr_pk = pk + PNP_MCE_PK, *ml_pk = fr_pk + PNP_FRODO_PK, *x_pk = ml_pk + PNP_MLKEM_PK;
-    pnp_sha3_256(tail, mce_pk, PNP_MCE_PK); /* pkh, then the recipient's X25519 key: what both combiners bind */
-    pnp_sha3_256(tail + 32, fr_pk, PNP_FRODO_PK);
-    pnp_sha3_256(tail + 64, ml_pk, PNP_MLKEM_PK);
-    memcpy(tail + 96, x_pk, PNP_X25519_LEN);
-    /* the clear header, with the four encapsulations: each layer's two, made in its own process */
+    /* pkh, then the recipient's sntrup1277 and P-384 keys: what the combiners bind (rlayer.h RL_BIND) */
+    pnp_sha3_256(tail, pk + RM_SET_MCE, PNP_MCE_PK);
+    pnp_sha3_256(tail + 32, pk + RM_SET_FR, PNP_FRODO_PK);
+    pnp_sha3_256(tail + 64, pk + RM_SET_ML, PNP_MLKEM_PK);
+    memcpy(tail + RM_PKH, pk + RM_SET_NT, PNP_SNTRUP1277_PK + PNP_P384_PK);
+    /* the clear header, with the encapsulations: each layer's, made in its own process */
+    memset(hdr, 0, RM_PKG_HDR);
     memcpy(hdr, RM_MAGIC_ENV, RM_MAGIC_LEN);
     memcpy(hdr + 8, b->id, RM_ID_LEN);
     put32(hdr + 24, idx);
-    uint8_t *ct_mce = hdr + 28, *ct_fr = ct_mce + PNP_MCE_CT, *ct_ml = ct_fr + PNP_FRODO_CT;
-    uint8_t *epk = ct_ml + PNP_MLKEM_CT;
     (void)rng; /* the layers have the sources: opened before they were started, and inherited */
     if (!rl_has_rng(lp)) {
         snprintf(err, errlen, lp ? "the layer processes were started without random sources (a bug in pnp)"
@@ -1444,21 +1538,28 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
     if (getenv("PNP_TEST_LAYER_SCAN"))
         rl_scan(lp, "start");
 #endif
-    if (rl_call(lp, RL_INNER, RL_ENCAPS, fr_pk, PNP_FRODO_PK, ml_pk, PNP_MLKEM_PK, ct_fr, PNP_FRODO_CT + PNP_MLKEM_CT,
-                NULL, err, errlen) != 0 ||
-        rl_call(lp, RL_OUTER, RL_ENCAPS, mce_pk, PNP_MCE_PK, x_pk, PNP_X25519_LEN, octs, sizeof octs, NULL, err,
-                errlen) != 0)
+    /* inner: FrodoKEM's and ML-KEM's keys in, their ciphertexts out (the clear header holds them in that order);
+     * outer: McEliece's key, then sntrup1277's and P-384's, in; McEliece's ciphertext || sntrup1277's || the
+     * ephemeral P-384 key out (the clear header has the inner ones between McEliece's and the rest) */
+    int r = rl_call(lp, RL_INNER, RL_ENCAPS, pk + RM_SET_FR, PNP_FRODO_PK + PNP_MLKEM_PK, NULL, 0, hdr + RM_H_FR,
+                    PNP_FRODO_CT + PNP_MLKEM_CT, NULL, err, errlen);
+    if (r == 0)
+        r = rl_call(lp, RL_OUTER, RL_ENCAPS, pk + RM_SET_MCE, PNP_MCE_PK, pk + RM_SET_NT,
+                    PNP_SNTRUP1277_PK + PNP_P384_PK, octs, sizeof octs, NULL, err, errlen);
+    if (r == RL_BADPOINT)
+        snprintf(err, errlen, "the bundle's P-384 key for key %u isn't a point on the curve", (unsigned)idx + 1);
+    if (r != 0)
         goto out;
-    memcpy(ct_mce, octs, PNP_MCE_CT);
-    memcpy(epk, octs + PNP_MCE_CT, PNP_X25519_LEN);
-    put64(hdr + RM2_PKG_HDR - 8, n);
+    memcpy(hdr + RM_H_MCE, octs, PNP_MCE_CT);
+    memcpy(hdr + RM_H_NT, octs + PNP_MCE_CT, PNP_SNTRUP1277_CT + PNP_P384_PK);
+    put64(hdr + RM_PKG_HDR - 8, n);
     for (int l = 0; l < 2; l++)
-        if (rl_call(lp, l, RL_BIND, hdr, sizeof hdr, tail, sizeof tail, NULL, 0, NULL, err, errlen) != 0)
+        if (rl_call(lp, l, RL_BIND, hdr, RM_PKG_HDR, tail, sizeof tail, NULL, 0, NULL, err, errlen) != 0)
             goto out;
     /* write: the clear header, a gap for the sealed header and its tags (filled once the container is signed), the
      * container through both layers (inner first), hashed as written (the recipient checks the signature over what
      * is on disk before decrypting anything) */
-    sender2(sealed, nin > 1 ? RM2_KIND_FILES : RM2_KIND_FILE, sender);
+    sender_put(sealed, nin > 1 ? RM_KIND_FILES : RM_KIND_FILE, sender);
 #ifdef PNP_TEST
     if (getenv("PNP_TEST_WRONG_SIGNER")) /* test hook: the sender named isn't the one that signs */
         sealed[1] ^= 1;
@@ -1470,12 +1571,12 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
         if (rl_call(lp, l, RL_BEGIN, NULL, 0, NULL, 0, NULL, 0, NULL, err, errlen) != 0)
             goto out;
     rm_dg_init(&hs);
-    rm_dg_update(&hs, hdr, sizeof hdr);
-    rm_dg_update(&hs, sealed, RM2_SENDER);
-    memset(buf, 0, RM2_SEALED + RM2_STAG);
-    if (pnp_write_all(o.fd, hdr, sizeof hdr) < 0 || pnp_write_all(o.fd, buf, RM2_SEALED + RM2_STAG) < 0)
+    rm_dg_update(&hs, hdr, RM_PKG_HDR);
+    rm_dg_update(&hs, sealed, RM_SENDER);
+    memset(buf, 0, RM_SEALED + RM_STAG);
+    if (pnp_write_all(o.fd, hdr, RM_PKG_HDR) < 0 || pnp_write_all(o.fd, buf, RM_SEALED + RM_STAG) < 0)
         goto werr;
-    uint64_t body = n - RM2_CTAGS, done = 0, copied = 0;
+    uint64_t body = n - RM_CTAGS, done = 0, copied = 0;
     while (done < body) {
         size_t m = body - done < CHUNK ? (size_t)(body - done) : CHUNK, p = 0;
         if (done == 0) {
@@ -1504,18 +1605,18 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
     /* sign D, seal the header through both layers (each tags its own encryption of it), then each layer's tag over
      * clear header || its encryption of the container || its encryption of the sealed header */
     rm_dg_final(&hs, d);
-    if (rm_csign(sealed + RM2_SENDER, CTX_PKG2, d, sender, rng, err, errlen) < 0)
+    if (rm_csign(sealed + RM_SENDER, CTX_PKG, d, sender, rng, err, errlen) < 0)
         goto out;
-    if (rl_call(lp, RL_INNER, RL_SEAL, sealed, RM2_SEALED, NULL, 0, s1, RM2_SEALED + RL_TAG, NULL, err, errlen) ||
-        rl_call(lp, RL_OUTER, RL_SEAL, s1, RM2_SEALED, NULL, 0, s2, RM2_SEALED + RL_TAG, NULL, err, errlen) ||
+    if (rl_call(lp, RL_INNER, RL_SEAL, sealed, RM_SEALED, NULL, 0, s1, RM_SEALED + RL_TAG, NULL, err, errlen) ||
+        rl_call(lp, RL_OUTER, RL_SEAL, s1, RM_SEALED, NULL, 0, s2, RM_SEALED + RL_TAG, NULL, err, errlen) ||
         rl_call(lp, RL_INNER, RL_FINAL, NULL, 0, NULL, 0, tags, RL_TAG, NULL, err, errlen) ||
         rl_call(lp, RL_OUTER, RL_FINAL, NULL, 0, NULL, 0, tags + RL_TAG, RL_TAG, NULL, err, errlen))
         goto out;
-    memcpy(stags, s1 + RM2_SEALED, RL_TAG);
-    memcpy(stags + RL_TAG, s2 + RM2_SEALED, RL_TAG);
+    memcpy(stags, s1 + RM_SEALED, RL_TAG);
+    memcpy(stags + RL_TAG, s2 + RM_SEALED, RL_TAG);
     if (pnp_write_all(o.fd, tags, sizeof tags) < 0 ||
-        pwrite(o.fd, s2, RM2_SEALED, (off_t)RM2_PKG_HDR) != (ssize_t)RM2_SEALED ||
-        pwrite(o.fd, stags, RM2_STAG, (off_t)(RM2_PKG_HDR + RM2_SEALED)) != (ssize_t)RM2_STAG)
+        pwrite(o.fd, s2, RM_SEALED, (off_t)RM_PKG_HDR) != (ssize_t)RM_SEALED ||
+        pwrite(o.fd, stags, RM_STAG, (off_t)(RM_PKG_HDR + RM_SEALED)) != (ssize_t)RM_STAG)
         goto werr;
 #ifdef PNP_TEST
     if (getenv("PNP_TEST_LAYER_SCAN"))
@@ -1544,7 +1645,7 @@ out:
     if (buf2)
         explicit_bzero(buf2, CHUNK);
     if (sealed)
-        explicit_bzero(sealed, RM2_SEALED);
+        explicit_bzero(sealed, RM_SEALED);
     free(list);
     free(pk);
     free(buf);
@@ -1552,6 +1653,7 @@ out:
     free(sealed);
     free(s1);
     free(s2);
+    free(hdr);
     return ret;
 }
 
@@ -1577,8 +1679,8 @@ static int rs2_feed(struct rsink *s, const uint8_t *d, size_t k, uint64_t total,
         if (s->have < 8)
             return 0;
         s->rlen = get64(s->rb);
-        if (s->rlen > total - 8 || s->rlen > RM2_REPLY_MAX ||
-            (s->rlen && s->rlen < RM_BUNDLE_HDR2 + RM_SET_PUB2 + RM_CSIG)) {
+        if (s->rlen > total - 8 || s->rlen > RM_REPLY_MAX ||
+            (s->rlen && s->rlen < RM_BUNDLE_HDR + RM_SET_PUB + RM_CSIG)) {
             snprintf(err, errlen, "damaged package (the reply bundle's length)");
             return -1;
         }
@@ -1605,8 +1707,8 @@ static int rs2_feed(struct rsink *s, const uint8_t *d, size_t k, uint64_t total,
  * (inner, then outer). With sink (pass 2) each chunk is decrypted by both and handed to sink(ctx, plain, m, offset);
  * without (pass 1) the inner layer only checks. 0, 1 if a tag doesn't match, or -1 with err. */
 typedef int (*env_sink)(void *ctx, const uint8_t *plain, size_t m, uint64_t off, char *err, size_t errlen);
-static int env_pass(int fd, const char *pkg_path, uint64_t n, const uint8_t hdr[RM2_PKG_HDR],
-                    const uint8_t *sealed_plain, struct rl_pair *lp, const uint8_t tags[RM2_CTAGS], uint8_t *buf,
+static int env_pass(int fd, const char *pkg_path, uint64_t n, const uint8_t hdr[RM_PKG_HDR],
+                    const uint8_t *sealed_plain, struct rl_pair *lp, const uint8_t tags[RM_CTAGS], uint8_t *buf,
                     uint8_t *buf2, env_sink sink, void *ctx, uint8_t d[RM_DG], char *err, size_t errlen)
 {
     struct rm_dg hs;
@@ -1615,16 +1717,16 @@ static int env_pass(int fd, const char *pkg_path, uint64_t n, const uint8_t hdr[
         if (rl_call(lp, l, RL_BEGIN, NULL, 0, NULL, 0, NULL, 0, NULL, err, errlen) != 0)
             return layer_failed(-1, pkg_path, "", err, errlen);
     rm_dg_init(&hs);
-    rm_dg_update(&hs, hdr, RM2_PKG_HDR);
-    rm_dg_update(&hs, sealed_plain, RM2_SENDER);
-    uint64_t body = n - RM2_CTAGS, done = 0;
+    rm_dg_update(&hs, hdr, RM_PKG_HDR);
+    rm_dg_update(&hs, sealed_plain, RM_SENDER);
+    uint64_t body = n - RM_CTAGS, done = 0;
     while (done < body) {
         size_t m = body - done < CHUNK ? (size_t)(body - done) : CHUNK;
         if (pnp_stop) { /* between calls, never inside one */
             snprintf(err, errlen, "interrupted");
             goto out;
         }
-        if (pread_full(fd, buf, m, RM2_BODY + done) < 0) {
+        if (pread_full(fd, buf, m, RM_BODY + done) < 0) {
             fail(err, errlen, "can't read", pkg_path);
             goto out;
         }
@@ -1712,11 +1814,11 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     struct rl_pair *lp = rl_get();
     /* the slot's private keys, and the outer layer's copy of two of them: memory no later fork would get
      * (fileio.h); test builds keep a marker for each key beside them (rlayer.h rl_test_mark) */
-    uint8_t *slot = pnp_secret_alloc(RM_SLOT2 + 2 * RL_TAIL);
-    uint8_t *osk = pnp_secret_alloc(PNP_MCE_SK + PNP_X25519_LEN + 2 * RL_TAIL);
-    uint8_t *buf = malloc(CHUNK), *buf2 = malloc(CHUNK), *sealed = malloc(RM2_SEALED);
-    uint8_t *sealed_enc = malloc(RM2_SEALED), *s1 = malloc(RM2_SEALED), *hp = malloc(RM2_PKG_HDR + 96);
-    uint8_t hdr[RM2_PKG_HDR], d[RM_DG], d2[RM_DG], tags[RM2_CTAGS], stags[RM2_STAG], state;
+    uint8_t *slot = pnp_secret_alloc(RM_SLOT + 2 * RL_TAIL);
+    uint8_t *osk = pnp_secret_alloc(RM_OSK + 3 * RL_TAIL);
+    uint8_t *buf = malloc(CHUNK), *buf2 = malloc(CHUNK), *sealed = malloc(RM_SEALED);
+    uint8_t *sealed_enc = malloc(RM_SEALED), *s1 = malloc(RM_SEALED), *hp = malloc(RM_PKG_HDR + RM_PKH);
+    uint8_t *hdr = hp, d[RM_DG], d2[RM_DG], tags[RM_CTAGS], stags[RM_STAG], state;
     if (!slot || !buf || !buf2 || !sealed || !sealed_enc || !s1 || !hp || !osk) {
         snprintf(err, errlen, "out of memory");
         goto out;
@@ -1741,13 +1843,13 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     kfd = open(bkey_path, O_RDONLY | O_CLOEXEC);
     fd = open(pkg_path, O_RDONLY | O_CLOEXEC);
     if (kfd < 0 || pread_full(kfd, &state, 1, base - k.count + p.idx) < 0 ||
-        pread_full(kfd, slot, RM_SLOT2, base + (uint64_t)p.idx * RM_SLOT2) < 0) {
+        pread_full(kfd, slot, RM_SLOT, base + (uint64_t)p.idx * RM_SLOT) < 0) {
         fail(err, errlen, "can't read", bkey_path);
         goto out;
     }
-    if (fd < 0 || pread_full(fd, hdr, RM2_PKG_HDR, 0) < 0 || pread_full(fd, sealed_enc, RM2_SEALED, RM2_PKG_HDR) < 0 ||
-        pread_full(fd, stags, RM2_STAG, RM2_PKG_HDR + RM2_SEALED) < 0 ||
-        pread_full(fd, tags, RM2_CTAGS, RM2_BODY + p.n - RM2_CTAGS) < 0) {
+    if (fd < 0 || pread_full(fd, hdr, RM_PKG_HDR, 0) < 0 || pread_full(fd, sealed_enc, RM_SEALED, RM_PKG_HDR) < 0 ||
+        pread_full(fd, stags, RM_STAG, RM_PKG_HDR + RM_SEALED) < 0 ||
+        pread_full(fd, tags, RM_CTAGS, RM_BODY + p.n - RM_CTAGS) < 0) {
         fail(err, errlen, "can't read", pkg_path);
         goto out;
     }
@@ -1761,26 +1863,23 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
         goto out;
     }
 #ifdef PNP_TEST
-    rl_test_mark(RL_MK_FRODO, slot + RM_SLOT2);
-    rl_test_mark(RL_MK_MLKEM, slot + RM_SLOT2 + RL_TAIL);
-    rl_test_mark(RL_MK_MCE, osk + PNP_MCE_SK + PNP_X25519_LEN);
-    rl_test_mark(RL_MK_X25519, osk + PNP_MCE_SK + PNP_X25519_LEN + RL_TAIL);
+    rl_test_mark(RL_MK_FRODO, slot + RM_SLOT);
+    rl_test_mark(RL_MK_MLKEM, slot + RM_SLOT + RL_TAIL);
+    rl_test_mark(RL_MK_MCE, osk + RM_OSK);
+    rl_test_mark(RL_MK_SNTRUP, osk + RM_OSK + RL_TAIL);
+    rl_test_mark(RL_MK_P384, osk + RM_OSK + 2 * RL_TAIL);
 #endif
     if (k.prot) { /* the stream is wiped as soon as the slot is decrypted */
         struct pnp_chacha20 cc;
         pnp_protect_stream(&cc, key, (int)p.idx + 1);
-        pnp_chacha20_xor(&cc, slot, RM_SLOT2);
+        pnp_chacha20_xor(&cc, slot, RM_SLOT);
         explicit_bzero(&cc, sizeof cc);
     }
-    /* each layer gets its two private keys, decapsulates and makes its key in its own process; the slot is wiped
-     * here once they have them */
-    const uint8_t *mce_sk = slot + 96, *fr_sk = mce_sk + PNP_MCE_SK, *ml_sk = fr_sk + PNP_FRODO_SK;
-    const uint8_t *x_sk = ml_sk + PNP_MLKEM_SK;
-    (void)ml_sk;
-    memcpy(hp, hdr, RM2_PKG_HDR);
-    memcpy(hp + RM2_PKG_HDR, slot, 96);
-    memcpy(osk, mce_sk, PNP_MCE_SK);
-    memcpy(osk + PNP_MCE_SK, x_sk, PNP_X25519_LEN);
+    /* each layer gets its private keys, decapsulates and makes its key in its own process; the slot is wiped here
+     * once they have them. hp: the clear header (already read into it), then pkh */
+    memcpy(hp + RM_PKG_HDR, slot, RM_PKH);
+    memcpy(osk, slot + RM_SLOT_MCE, PNP_MCE_SK);
+    memcpy(osk + PNP_MCE_SK, slot + RM_SLOT_NT, PNP_SNTRUP1277_SK + PNP_P384_SK);
     if (rl_package(lp, err, errlen) < 0)
         goto out;
 #ifdef PNP_TEST
@@ -1788,20 +1887,19 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     if (getenv("PNP_TEST_LAYER_SCAN"))
         rl_scan(lp, "start");
 #endif
-    r = rl_call(lp, RL_INNER, RL_DECAPS, fr_sk, PNP_FRODO_SK + PNP_MLKEM_SK, hp, RM2_PKG_HDR + 96, NULL, 0, NULL, err,
+    r = rl_call(lp, RL_INNER, RL_DECAPS, slot + RM_SLOT_FR, RM_ISK, hp, RM_PKG_HDR + RM_PKH, NULL, 0, NULL, err,
                 errlen);
     if (r == 0)
-        r = rl_call(lp, RL_OUTER, RL_DECAPS, osk, PNP_MCE_SK + PNP_X25519_LEN, hp, RM2_PKG_HDR + 96, NULL, 0, NULL,
-                    err, errlen);
-    explicit_bzero(slot, RM_SLOT2);
-    explicit_bzero(osk, PNP_MCE_SK + PNP_X25519_LEN);
+        r = rl_call(lp, RL_OUTER, RL_DECAPS, osk, RM_OSK, hp, RM_PKG_HDR + RM_PKH, NULL, 0, NULL, err, errlen);
+    explicit_bzero(slot, RM_SLOT);
+    explicit_bzero(osk, RM_OSK);
     if (r == RL_BADKEY) {
         snprintf(err, errlen, "%s: the key is damaged (or the passphrase was wrong)", bkey_path);
         goto out;
     }
-    if (r == RL_LOWORDER) {
-        snprintf(err, errlen, "%s: its X25519 key is of low order (the shared secret would be zero): refused; "
-                 "nothing was decrypted and the key was kept", pkg_path);
+    if (r == RL_BADPOINT) {
+        snprintf(err, errlen, "%s: its ephemeral P-384 key isn't a point on the curve: refused; nothing was "
+                 "decrypted and the key was kept", pkg_path);
         goto out;
     }
     if (r == RL_UNUSABLE) {
@@ -1815,10 +1913,10 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     /* the sealed header's own tags, outer then inner, before a byte of it is read: whatever was changed in it gives
      * this one error (the stream ciphers are malleable, so without the tags each change would give its own error,
      * and the errors would tell an attacker the sender's name byte by byte) */
-    r = rl_call(lp, RL_OUTER, RL_UNSEAL, sealed_enc, RM2_SEALED, stags + RL_TAG, RL_TAG, s1, RM2_SEALED, NULL, err,
+    r = rl_call(lp, RL_OUTER, RL_UNSEAL, sealed_enc, RM_SEALED, stags + RL_TAG, RL_TAG, s1, RM_SEALED, NULL, err,
                 errlen);
     if (r == 0)
-        r = rl_call(lp, RL_INNER, RL_UNSEAL, s1, RM2_SEALED, stags, RL_TAG, sealed, RM2_SEALED, NULL, err, errlen);
+        r = rl_call(lp, RL_INNER, RL_UNSEAL, s1, RM_SEALED, stags, RL_TAG, sealed, RM_SEALED, NULL, err, errlen);
     if (r == RL_BADTAG) {
         snprintf(err, errlen, "%s: the integrity check of its sealed header failed (damaged, or not made with this "
                  "bundle); nothing was decrypted and the key was kept", pkg_path);
@@ -1831,7 +1929,7 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     /* the sealed header: who claims to have sent it. A paired bundle's package must come from the identity the
      * bundle was made for, or nothing more is read. Nothing it says is shown before its signature checks out. */
     int kind;
-    if (sender2_parse(sealed, &kind, &ei->sender, err, errlen) < 0) {
+    if (sender_parse(sealed, &kind, &ei->sender, err, errlen) < 0) {
         char e2[256];
         snprintf(e2, sizeof e2, "%s", err);
         snprintf(err, errlen, "%s: %s; nothing was decrypted and the key was kept", pkg_path, e2);
@@ -1855,13 +1953,13 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
                  "decrypted and the key was kept", pkg_path);
         goto out;
     }
-    if (!rm_cverify(sealed + RM2_SENDER, CTX_PKG2, d, ei->sender.pk, ei->sender.ed_pk)) {
+    if (!rm_cverify(sealed + RM_SENDER, CTX_PKG, d, &ei->sender.pub)) {
         snprintf(err, errlen, "%s: the signature in its sealed header doesn't match the sender it names (forged or "
                  "damaged); nothing was decrypted and the key was kept", pkg_path);
         goto out;
     }
     /* pass 2: decrypt into part files; placed only if the bytes read are the bytes checked */
-    eo.n = p.n, eo.multi = kind == RM2_KIND_FILES, eo.verify = verify, eo.out_path = out_path, eo.pkg_path = pkg_path;
+    eo.n = p.n, eo.multi = kind == RM_KIND_FILES, eo.verify = verify, eo.out_path = out_path, eo.pkg_path = pkg_path;
     eo.rs.verify = verify, eo.rs.reply_path = ei->reply_path, eo.ms = &ms, eo.o = &o;
     ei->multi = eo.multi;
     if (eo.multi) {
@@ -1970,16 +2068,16 @@ out:
         close(fd);
     if (kfd >= 0)
         close(kfd);
-    pnp_secret_free(slot, RM_SLOT2 + 2 * RL_TAIL);
-    pnp_secret_free(osk, PNP_MCE_SK + PNP_X25519_LEN + 2 * RL_TAIL);
+    pnp_secret_free(slot, RM_SLOT + 2 * RL_TAIL);
+    pnp_secret_free(osk, RM_OSK + 3 * RL_TAIL);
     if (buf)
         explicit_bzero(buf, CHUNK);
     if (buf2)
         explicit_bzero(buf2, CHUNK);
     if (sealed)
-        explicit_bzero(sealed, RM2_SEALED);
+        explicit_bzero(sealed, RM_SEALED);
     if (s1)
-        explicit_bzero(s1, RM2_SEALED);
+        explicit_bzero(s1, RM_SEALED);
     free(buf);
     free(buf2);
     free(sealed);

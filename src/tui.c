@@ -332,21 +332,22 @@ static void peek(const char *path, struct hdr *h)
     ssize_t n = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? read(fd, b, sizeof b) : -1;
     close(fd);
     if (n >= RM_MAGIC_LEN) {
-        /* PNP Remote's files (Remote v2: h->version 2), and the retired v1 ones, shown as such */
+        /* PNP Remote's files (Remote v3: h->version 3), and the retired v1 and v2 ones, shown as such */
         static const struct {
             const char *magic;
             int kind;
         } rm[] = {
-            {RM_MAGIC_ENV, R_PKG},          {RM_MAGIC_ID_PUB2, R_ID_PUB},  {RM_MAGIC_ID_PRIV2, R_ID_PRIV},
-            {RM_MAGIC_ID_PRIV_P2, R_ID_PRIV}, {RM_MAGIC_BUNDLE2, R_BUNDLE}, {RM_MAGIC_BKEY2, R_BKEY},
-            {RM_MAGIC_BKEY_P2, R_BKEY},     {RS_MAGIC2, R_RSIG},           {RM_MAGIC_DROP2, R_DROP},
-            {RM_MAGIC_DKEY2, R_DKEY},       {RM_MAGIC_DKEY_P2, R_DKEY},
+            {RM_MAGIC_ENV, R_PKG},          {RM_MAGIC_ID_PUB, R_ID_PUB},  {RM_MAGIC_ID_PRIV, R_ID_PRIV},
+            {RM_MAGIC_ID_PRIV_P, R_ID_PRIV}, {RM_MAGIC_BUNDLE, R_BUNDLE}, {RM_MAGIC_BKEY, R_BKEY},
+            {RM_MAGIC_BKEY_P, R_BKEY},     {RS_MAGIC, R_RSIG},           {RM_MAGIC_DROP, R_DROP},
+            {RM_MAGIC_DKEY, R_DKEY},       {RM_MAGIC_DKEY_P, R_DKEY},
         };
         for (size_t i = 0; i < sizeof rm / sizeof *rm && !h->rkind; i++)
             if (!memcmp(b, rm[i].magic, RM_MAGIC_LEN))
-                h->rkind = rm[i].kind, h->version = 2;
-        if (!h->rkind && rm_retired(b, (size_t)n))
-            h->rkind = R_OLD;
+                h->rkind = rm[i].kind, h->version = 3;
+        const char *why, *old = h->rkind ? NULL : rm_retired(b, (size_t)n, &why);
+        if (old) /* which version: its name says ("a Remote v2 identity") */
+            h->rkind = R_OLD, h->version = strstr(old, "v1") ? 1 : 2;
         if (!h->rkind) { /* the text forms (rsign.c): a signed message, a public identity */
             int t = rs_text_kind((const char *)b, (size_t)n);
             h->rkind = t == RS_T_MESSAGE ? R_RTEXT : t == RS_T_ID ? R_IDTEXT : R_NONE;
@@ -954,7 +955,7 @@ static void detail(const struct entry *e)
             "A public identity as text (computational). Enter: its fingerprint, or trust it",
             "A drop bundle: anyone can send its owner files with it. Enter: its details",
             "A drop bundle (private): keep it, it opens what's sent. Enter: its details",
-            "A Remote v1 file: v1 was retired, and pnp no longer reads it (pnp 0.1.1-alpha.12 and earlier do)"};
+            "A retired Remote file: pnp no longer reads it. Enter: which pnp does"};
         cell(NULL, what[e->h.rkind], -1);
         endl();
         cell(S_DIM, "R: PNP Remote (send, sign, share your identity)", -1);
@@ -1035,7 +1036,7 @@ static void draw_browser(void)
             static const char *const rk[] = {"", "remote package (computational)", "identity (public)",
                                              "identity (private)", "key bundle (public)", "key bundle (private)",
                                              "remote signature", "signed message (text)", "identity (public, text)",
-                                             "drop bundle (public)", "drop bundle (private)", "Remote v1 (retired)"};
+                                             "drop bundle (public)", "drop bundle (private)", "Remote (retired)"};
             style = e->h.rkind == R_PKG ? c_cyan() : c_yellow();
             if (e->h.version)
                 snprintf(info, sizeof info, "%s, v%d", rk[e->h.rkind], e->h.version);
@@ -2534,7 +2535,7 @@ static char *pick_remote_file(const char *title, const char *intro, int rkind)
                                            "private identities (.pnp-id)", "key bundles (.pnp-bundle)",
                                            "private key bundles", "remote signatures", "signed messages",
                                            "public identities as text", "drop bundles (.pnp-drop)",
-                                           "private drop bundles (.pnp-drop.key)", "Remote v1 files"};
+                                           "private drop bundles (.pnp-drop.key)", "retired Remote files"};
         set_status(c_yellow(), "No %s in this folder", rkind == R_ID_ANYPUB    ? "public identities"
                                                        : rkind == R_ANYBUNDLE ? "key bundles or drop bundles"
                                                                               : what[rkind]);
@@ -3080,7 +3081,7 @@ static void remote_send(const struct entry *e)
     peek(bundle, &bh);
     char *id = NULL, reply[8] = "";
     int anon = -1; /* a drop bundle: 0 a new identity, kept; 1 a new one, not kept; 2 one of yours */
-    if (bh.rkind == R_BUNDLE && bh.version == 2) { /* v2: a reply bundle may go in a paired package too */
+    if (bh.rkind == R_BUNDLE && bh.version == 3) { /* a reply bundle may go in a paired package too */
         const char *rp[] = {"No reply bundle", "Include a reply bundle (keys the owner can answer you with)"};
         int r = menu("Can the owner answer?", "A reply bundle goes inside the package; you keep its private half",
                      rp, 2);
@@ -3433,8 +3434,9 @@ static int remote_file(const struct entry *e)
         if (c == 0 || c == 1)
             run_remote(c ? "trusting an identity: compare the fingerprint, then type yes" : "fingerprint", 3, argv);
     } else if (e->h.rkind == R_OLD) {
-        set_status(c_yellow(), "%s is a Remote v1 file: v1 was retired, and pnp no longer reads it (pnp "
-                   "0.1.1-alpha.12 and earlier do)", name);
+        /* short enough for an 80-column status line */
+        set_status(c_yellow(), "%s: Remote v%d was retired; pnp %s and earlier read it", name, e->h.version,
+                   e->h.version == 1 ? "0.1.1-alpha.12" : "0.1.1-alpha.16");
     } else if (e->h.rkind == R_ID_PRIV) {
         char *argv[] = {"pnp", "--fingerprint", name, NULL};
         run_remote("your identity's fingerprint", 3, argv);

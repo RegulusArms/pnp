@@ -25,11 +25,13 @@ should be its own expensive problem, with no shared shortcut and no single point
 How to use Remote is in [remote.md](remote.md); the byte layouts are in [remote-format.md](remote-format.md); sources are in
 [research.md](research.md).
 
-This document describes Remote v1's layers, on which v2 is built (v1 itself was retired in 0.1.1-alpha.13: pnp
-no longer makes or reads its files). Remote v2 adds a fourth key encapsulation (X25519, a third family of
-hard problem) to the first layer and an Ed25519 signature beside every SLH-DSA one to the fourth, and seals the
-sender inside every package; [remote.md](remote.md#remote-v2-hard-to-trace-hard-to-fake-hard-to-break) gives what
-that changes in each tier of degradation below (nothing, in tier D4, practical P = NP).
+This document describes Remote v1's layers, on which v2 and then v3 were built (v1 was retired in 0.1.1-alpha.13 and
+v2 in 0.1.1-alpha.17: pnp no longer makes or reads their files). Remote v3 adds sntrup1277 and ECDH P-384 beside
+Classic McEliece (in an outer layer of its own, since 0.1.1-alpha.15 the KEMs run in two layers) and ECDSA P-384 and
+ML-DSA-87 beside every SLH-DSA signature, and seals the sender inside every package;
+[remote.md](remote.md#remote-v3-hard-to-trace-hard-to-fake-hard-to-break) gives what that changes in each tier of
+degradation below (nothing, in tier D4, practical P = NP). v2 (X25519 and Ed25519 as the classical parts) is in
+[old/remote-v2.md](old/remote-v2.md).
 
 ## 1. Threat model: four tiers of degradation
 

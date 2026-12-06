@@ -1,6 +1,6 @@
 > [!IMPORTANT]
-> **Retired in pnp 0.1.1-alpha.13 (2026-11-30). Replaced by [Remote v2](../remote-format.md#remote-v2) in
-> [remote-format.md](../remote-format.md).** pnp 0.1.1-alpha.13 and later neither write nor read any file described
+> **Retired in pnp 0.1.1-alpha.13 (2026-11-30). Replaced by [Remote v2](remote-v2-format.md), itself retired in
+> 0.1.1-alpha.17 and replaced by [Remote v3](../remote-format.md#remote-v3) in [remote-format.md](../remote-format.md).** pnp 0.1.1-alpha.13 and later neither write nor read any file described
 > here: each is refused by its magic, with a message naming the last version that reads it (0.1.1-alpha.12). This
 > document is kept as a record of Remote's development: what v1 was, and, with [remote.md](../remote.md) ("Remote v1,
 > retired"), why it was replaced. Some of v2's layouts are still described from v1's (the private-key layouts of the

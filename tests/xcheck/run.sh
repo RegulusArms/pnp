@@ -26,7 +26,7 @@ check '"$X" -V | grep -q "^cross-check build: PNP Remote also computed by liboqs
 check 'as a "$X" -q --remote-identity Alice >/dev/null 2>"$T/err" && as b "$X" -q --remote-identity Bob >/dev/null 2>&1 &&
        cp "$T/a/Alice.pnp-id.pub" "$T/b/" && cp "$T/b/Bob.pnp-id.pub" "$T/a/" &&
        echo yes | as a "$X" -q --trust Bob.pnp-id.pub 2>/dev/null && echo yes | as b "$X" -q --trust Alice.pnp-id.pub 2>/dev/null' \
-    "identities: Ed25519 and SLH-DSA public keys from their seeds agree with OpenSSL's"
+    "identities: P-384, ML-DSA-87 and SLH-DSA public keys from their private keys agree with OpenSSL's"
 check 'as b "$X" -q --remote-keygen 2 --identity Bob.pnp-id --for Alice.pnp-id.pub 2>"$T/err" &&
        BUN=$(cd "$T/b" && ls Bob-for-Alice-*.pnp-bundle) && cp "$T/b/$BUN" "$T/a/" &&
        as b "$X" -q --remote-drop 1 --identity Bob.pnp-id 2>/dev/null && DROP=$(cd "$T/b" && ls Bob-drop-*.pnp-drop) &&
@@ -45,7 +45,7 @@ check 'as a "$N" -q --to "$DROP" --identity Alice.pnp-id -o n.pnp msg 2>/dev/nul
     "the same format both ways: pnp's package opens in the cross-check build, and the cross-check build's in pnp"
 
 # each comparison made to fail: encrypting (to the drop bundle, whose key any number of packages may use)
-for name in encaps-frodo encaps-mlkem encaps-mceliece encaps-x25519 pkh keys-inner keys-outer stream-inner \
+for name in encaps-frodo encaps-mlkem encaps-mceliece encaps-p384 pkh keys-inner keys-bind keys-outer stream-inner \
     stream-outer seal-inner seal-outer stag-inner stag-outer tag-inner tag-outer digest sign; do
     rm -f "$T/a/br.pnp"
     check 'PNP_TEST_XCHECK_BREAK=$name as a "$X" -q --to "$DROP" --identity Alice.pnp-id -o br.pnp msg 2>"$T/err"; r=$?
@@ -54,7 +54,7 @@ for name in encaps-frodo encaps-mlkem encaps-mceliece encaps-x25519 pkh keys-inn
 done
 # and decrypting (the drop key stays: each check reads the same package)
 as a "$X" -q --to "$DROP" --identity Alice.pnp-id -o d.pnp msg 2>/dev/null && cp "$T/a/d.pnp" "$T/b/"
-for name in pkh-frodo pkh-mlkem pkh-mceliece decaps-frodo decaps-mlkem decaps-mceliece decaps-x25519 keys-inner \
+for name in pkh-frodo pkh-mlkem pkh-mceliece decaps-frodo decaps-mlkem decaps-mceliece decaps-p384 keys-inner keys-bind \
     keys-outer stag-inner stag-outer stream-inner stream-outer tag-inner tag-outer digest verify; do
     rm -f "$T/b/d.out"
     check 'PNP_TEST_XCHECK_BREAK=$name as b "$X" -q -d -o d.out d.pnp 2>"$T/err"; r=$?
