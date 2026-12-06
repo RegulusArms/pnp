@@ -206,6 +206,33 @@ a swap, it doesn't prove the drive is yours: keeping the drive with you does tha
   Or check each archived file against its key directly, which also runs the integrity check over every byte:
   `pnp --verify -k /media/$USER/KEYS/FILE.pnp.key FILE.pnp`.
 
+### What's on the drive
+
+The interactive mode writes keys flat into the top of the drive, with no folders of their own. Pairs and groups are
+the one exception: each gets a folder ([below](#groups-on-a-code-cylinder)).
+
+```
+/media/$USER/KEYS/
+├── photo.jpg.pnp.key            a whole key
+├── report.pdf.pnp.key.1         a share (--shares), if this drive holds one
+├── SHA256SUMS                   your checksum list, if you keep one (above)
+└── pnp-group-<ID>/              a pair or group (-g2, -g3... after re-meetings)
+```
+
+- **Only the top of the drive is searched.** To find the key for a `.pnp` file, the interactive mode looks at the
+  top of each drive and in the folder you started `pnp` in, and nowhere deeper. If you move keys into subfolders, it won't
+  find them. Give the path on the command line instead: `pnp -d -k /media/$USER/KEYS/2026/photo.jpg.pnp.key
+  photo.jpg.pnp`.
+- **Keys are matched by their header, not their name.** Every key carries the same random ID as its ciphertext, and
+  that ID is what pairs them. You can rename a key so it says less about what you encrypted (`tax-return.pdf.pnp.key`
+  → `a7.pnp.key`), as long as the name still contains `.key`: only names containing `.key` are read.
+- **Writes are atomic.** A key is written under a hidden temporary name beginning with `.`, flushed to the disk,
+  then renamed into place. A key name you can see therefore always holds a complete key. A hidden leftover from a
+  power cut or a pulled cable holds no usable key; `pnp --verify` lists any it finds.
+- **The list of known drives isn't on the drive.** It lives on the computer, in `~/.local/state/pnp/drives`.
+- **With `--key-out` you choose the folder.** On the command line, keys go wherever you point `--key-out`,
+  subfolders included. Only the interactive mode's search is limited to the top.
+
 ## Keeping the code cylinder with you
 
 A drive in your pocket is a key you can see. A drive left in a desk is a key you have to trust others with.
