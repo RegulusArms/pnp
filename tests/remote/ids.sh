@@ -135,3 +135,11 @@ check '! as old2 --bundle-info v2.pnp-bundle 2>"$T/err" && retired2 "a Remote v2
 check '! as old2 -q -d v2.pnp 2>"$T/err" && retired2 "a Remote v2 package" && [[ ! -e "$RD/old2/v2" ]] &&
        ! as old2 -q --remote-verify v2.pnp-rsig 2>"$T/err" && retired2 "a Remote v2 signature"' \
     "a Remote v2 package or signature is refused"
+
+# ---- Remote v3 from before HQC (0.1.1-alpha.17): the same magics, other sizes; named, not called damaged
+pre_hqc_files "$RD/old3"
+check '! as old3 --bundle-info old.pnp-bundle 2>"$T/err" && pre_hqc "a Remote v3 bundle without HQC keys" &&
+       grep -q "ask its owner for a new one" "$T/err" &&
+       ! as old3 --bundle-info old.pnp-bundle.key 2>"$T/err" && pre_hqc "a Remote v3 private bundle without HQC keys" &&
+       ! as old3 -q -d old.pnp 2>"$T/err" && pre_hqc "a Remote v3 package without an HQC ciphertext" && [[ ! -e "$RD/old3/old" ]]' \
+    "a Remote v3 bundle, private bundle or package from 0.1.1-alpha.17 (before HQC) is refused, naming the change and the pnp that reads it"

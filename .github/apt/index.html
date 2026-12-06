@@ -40,7 +40,7 @@
     person, one-time MACs, finite signing material and kill notices. Its security is a probability bound that no
     amount of computing changes.</li>
     <li><strong>PNP Remote, for a world where computational security is degrading over time.</strong> For people who
-    can't meet: four post-quantum key encapsulations and ECDH P-384 in two layers, and every signature made with a hash-based
+    can't meet: five post-quantum key encapsulations and ECDH P-384 in two layers, and every signature made with a hash-based
     scheme, a lattice-based one and ECDSA P-384, so that recovering a file costs as much as possible. Computationally secure
     only.</li>
   </ul>
@@ -86,7 +86,7 @@ sudo apt install pnp</pre>
 
   <h2>For people who can't meet</h2>
   <p>PNP Remote (<code>pnp --remote-identity</code>, <code>--remote-keygen</code>, <code>--to</code>) sends files to
-  people you can't meet, with single-use keys that combine Classic McEliece, FrodoKEM, ML-KEM, sntrup1277 and ECDH P-384,
+  people you can't meet, with single-use keys that combine Classic McEliece, FrodoKEM, ML-KEM, HQC-256, sntrup1277 and ECDH P-384,
   and packages signed with SLH-DSA, ML-DSA-87 and ECDSA P-384, the sender sealed inside. It is a separate, explicitly weaker suite: <strong>computationally secure only</strong>, never
   part of the P = NP guarantee, and an adversary may keep a package and decrypt it in the future. When you can
   meet, a pad removes the mathematical problem; when you can't, PNP Remote makes it as expensive as it can.</p>

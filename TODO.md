@@ -39,12 +39,11 @@ inside every package, fingerprints in words, `--expect`, drop notices) since 0.1
 Remote v1 was retired in 0.1.1-alpha.13 ([docs/remote.md](docs/remote.md)), and packages in two layers, each in its
 own process, with an optional cross-check build, since 0.1.1-alpha.15 (the processes started before any secret
 exists, a worker per package, since 0.1.1-alpha.16), and Remote v3 (sntrup1277, ML-DSA-87, P-384; v2 retired) since
-0.1.1-alpha.17. Still to come:
+0.1.1-alpha.17, with HQC-256 in its inner layer since 0.1.2-alpha.0. Still to come:
 
-- [ ] **HQC-256 in the inner layer,** beside FrodoKEM and ML-KEM, so that layer no longer rests on lattices alone:
-  against a quantum attacker a package would then need lattices, Goppa codes and quasi-cyclic codes all broken. The
-  last part of the Remote v3 design not yet built; it waits on HQC's final standard (FIPS 207), and adds about 7 KB
-  per key and 14 KB per package.
+- [ ] **HQC-256 against FIPS 207** once NIST publishes it: pnp follows the HQC team's specification of 2026-10-12
+  and their reference implementation (one domain byte where the two differ); if the standard differs, Remote's
+  layout changes again.
 - [ ] **Keep the private bundle's keys out of the main process too:** today it reads a slot (and unlocks it, for a
   locked bundle) before handing each layer its two private keys and wiping its copy (the layer processes, started
   before that, no longer get a copy: 0.1.1-alpha.16). Each layer process could read its own part of the slot, with a
@@ -129,6 +128,11 @@ Convenient, but each works against part of the design. Only with a good answer t
 
 ### PNP Remote
 
+- [x] **HQC-256 in the inner layer** (0.1.2-alpha.0), beside FrodoKEM and ML-KEM, so that layer no longer rests on
+  lattices alone: against a quantum attacker a package now needs lattices, Goppa codes and quasi-cyclic codes all
+  broken. Written to the HQC team's specification of 2026-10-12, matching their reference implementation's 100
+  known-answer vectors and its Reed-Solomon vectors (beyond the code's capacity too). About 7 KB more per key and
+  14 KB per package; alpha.17's v3 bundles and packages are refused with the reason.
 - [x] **Remote v3, without HQC** (0.1.1-alpha.17): sntrup1277 beside Classic McEliece in the outer layer (the first
   post-quantum KEM in pnp outside Keccak; tests check the outer layer's code has no Keccak symbol and, in test
   builds, trap any Keccak call outside McEliece), ML-DSA-87 beside SLH-DSA in every signature, each part signing its

@@ -58,14 +58,18 @@ enum { RL_INNER = 0, RL_OUTER = 1 };
 #define RL_OKEYS 96
 
 /* What the combiners bind besides the secrets and the clear header (RL_BIND's tail): pkh, SHA3-256 of each of
- * McEliece's, FrodoKEM's and ML-KEM's public keys, as a slot stores them (RM_PKH), then the recipient's sntrup1277
- * and P-384 public keys, whole */
+ * McEliece's, FrodoKEM's, ML-KEM's and HQC's public keys, as a slot stores them (RM_PKH), then the recipient's
+ * sntrup1277 and P-384 public keys, whole */
 #define RL_BIND_LEN (RM_PKH + PNP_SNTRUP1277_PK + PNP_P384_PK)
+/* the inner layer's RL_ENCAPS: FrodoKEM's, ML-KEM's and HQC's public keys in (a key set's order), their ciphertexts
+ * out (the clear header's) */
+#define RL_IPK (PNP_FRODO_PK + PNP_MLKEM_PK + PNP_HQC_PK)
+#define RL_ICT (PNP_FRODO_CT + PNP_MLKEM_CT + PNP_HQC_CT)
 /* the outer layer's RL_ENCAPS answer: McEliece's ciphertext || sntrup1277's || the ephemeral P-384 key */
 #define RL_OCT (PNP_MCE_CT + PNP_SNTRUP1277_CT + PNP_P384_PK)
 
 /* The combiners and the outer keystream, exported for the known-answer tests (tests/test_pq.c). */
-int rl_combine_inner(uint8_t k[RL_IKEYS], const uint8_t ss_fr[32], const uint8_t ss_ml[32],
+int rl_combine_inner(uint8_t k[RL_IKEYS], const uint8_t ss_fr[32], const uint8_t ss_ml[32], const uint8_t ss_hq[32],
                      const uint8_t hdr[RM_PKG_HDR], const uint8_t bind[RL_BIND_LEN]); /* -1: unusable MAC key (2^-125) */
 
 /* ---- the outer layer's own steps (rlayer_outer.c): no Keccak in any of them (tests/run.sh checks the object file
@@ -101,11 +105,11 @@ int rl_outer_decaps(uint8_t ss_nt[32], uint8_t ss_p[PNP_P384_SS], uint8_t *nt_pk
 
 /* the operations a layer process does (rl_call's op) */
 enum {
-    RL_ENCAPS = 1, /* in: the layer's public keys -> out: its ciphertexts (inner FrodoKEM || ML-KEM; outer
+    RL_ENCAPS = 1, /* in: the layer's public keys -> out: its ciphertexts (inner FrodoKEM || ML-KEM || HQC; outer
                     * McEliece || sntrup1277 || the ephemeral P-384 key) */
     RL_BIND,       /* in: clear header || RL_BIND_LEN bytes: the combiner (after RL_ENCAPS) */
-    RL_DECAPS,     /* in: the layer's private keys || clear header || pkh (96): decapsulate and combine (inner:
-                    * FrodoKEM's || ML-KEM's; outer: McEliece's || sntrup1277's || the P-384 scalar) */
+    RL_DECAPS,     /* in: the layer's private keys || clear header || pkh (RM_PKH): decapsulate and combine (inner:
+                    * FrodoKEM's || ML-KEM's || HQC's; outer: McEliece's || sntrup1277's || the P-384 scalar) */
     RL_BEGIN,      /* start a pass over the container: the stream from 0, the tag over the clear header */
     RL_ENC,        /* in: bytes -> out: encrypted (the tag covers the output) */
     RL_DEC,        /* in: bytes -> out: decrypted (the tag covers the input) */

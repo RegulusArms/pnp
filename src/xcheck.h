@@ -2,10 +2,12 @@
  * once by pnp's own code and once by liboqs (FrodoKEM, ML-KEM, Classic McEliece) and OpenSSL (SHA-3, SHA-512,
  * BLAKE2b, ChaCha20, P-384's ECDH and ECDSA, ML-DSA-87, SLH-DSA), and pnp-xcheck refuses to go on when they disagree.
  * That catches a wrong answer anywhere on the path (a KEM, a combiner given the wrong input, a keystream offset, a
- * tag), not timing leaks. Two parts have no library version: the one-time MAC (mac.c), recomputed by plain
- * double-and-add (as tests/xorcheck.c does), not pnp's limb arithmetic; and sntrup1277, which neither library has
- * (liboqs has only sntrup761: tests/test_pq.c compares pnp's code, which runs both, with it at 761), so its secret
- * is taken from pnp's own code here.
+ * tag), not timing leaks. Three parts have no library version: the one-time MAC (mac.c), recomputed by plain
+ * double-and-add (as tests/xorcheck.c does), not pnp's limb arithmetic; sntrup1277, which neither library has
+ * (liboqs has only sntrup761: tests/test_pq.c compares pnp's code, which runs both, with it at 761); and HQC-256,
+ * which liboqs 0.16.0 has only in the specification's 2025-08-22 version, whose keys and ciphertexts differ from
+ * the 2026-10-12 one pnp follows (tests/test_pq.c checks pnp's against the HQC team's own vectors). Those two
+ * secrets are taken from pnp's own code here.
  *
  * Never part of pnp or its package (pnp stays libc only): an optional build for those who want a second opinion
  * at run time, built from source with tests/xcheck/liboqs.sh and OpenSSL 3.5's libcrypto. docs/remote.md, "The
@@ -37,9 +39,10 @@ void xc_rec_wipe(struct xc_rec *r);
 
 /* a layer's second opinion, kept beside pnp's in the layer's own process */
 struct xc_layer {
-    uint8_t ss[3][48];   /* the layer's secrets, as rlayer.c holds them: inner FrodoKEM, ML-KEM (liboqs); outer
-                          * McEliece (liboqs), sntrup1277 (pnp's own), P-384 (OpenSSL) */
-    uint8_t pkh[3][32];  /* SHA3-256 of McEliece's, FrodoKEM's and ML-KEM's public keys (OpenSSL), when encrypting */
+    uint8_t ss[3][48];   /* the layer's secrets, as rlayer.c holds them: inner FrodoKEM, ML-KEM (liboqs), HQC (pnp's
+                          * own); outer McEliece (liboqs), sntrup1277 (pnp's own), P-384 (OpenSSL) */
+    uint8_t pkh[4][32];  /* SHA3-256 of McEliece's, FrodoKEM's, ML-KEM's and HQC's public keys (OpenSSL), when
+                          * encrypting */
     uint8_t keys[2116];  /* outer: the recipient's sntrup1277 and P-384 keys */
     int have_ss, have_pkh, have_keys, keyed;
     uint8_t k[128];      /* the layer's keys, from ss by OpenSSL */
@@ -48,7 +51,7 @@ struct xc_layer {
     uint64_t ctr;        /* outer keystream */
     uint8_t blk[64], nonce;
     unsigned used;
-    uint8_t hdr[32768];    /* the clear header, which both tags start with */
+    uint8_t hdr[40960];    /* the clear header, which both tags start with */
     uint8_t sealed[40960]; /* this layer's encrypted sealed header, as the container's tag covers it */
     int have_sealed;
 };

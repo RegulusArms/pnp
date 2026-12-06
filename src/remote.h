@@ -8,6 +8,7 @@
 
 #include "keccak.h"
 #include "frodo.h"
+#include "hqc.h"
 #include "mceliece.h"
 #include "mldsa.h"
 #include "mlkem.h"
@@ -27,8 +28,8 @@
 #define RM_FP_LEN RS_FP_LEN /* 64 */
 #define RM_LABEL_MAX 64
 
-/* Remote v3 (docs/remote.md): five KEMs in two layers (FrodoKEM and ML-KEM inside; Classic McEliece, sntrup1277 and
- * ECDH P-384 outside), and three signatures in every composite (ECDSA P-384, ML-DSA-87, SLH-DSA: all must verify).
+/* Remote v3 (docs/remote.md): six KEMs in two layers (FrodoKEM, ML-KEM and HQC inside; Classic McEliece, sntrup1277
+ * and ECDH P-384 outside), and three signatures in every composite (ECDSA P-384, ML-DSA-87, SLH-DSA: all must verify).
  * Remote v1 (retired in 0.1.1-alpha.13) and v2 (retired in 0.1.1-alpha.17) are recognised only to be refused
  * (rm_retired); their layouts are kept in docs/old/. */
 static const char RM_MAGIC_ID_PUB[RM_MAGIC_LEN] = {'P', 'N', 'P', 'I', 'K', '0', '0', '3'};
@@ -81,25 +82,28 @@ void rm_dg_update(struct rm_dg *g, const void *in, size_t n);
 void rm_dg_final(struct rm_dg *g, uint8_t d[RM_DG]); /* wipes the state */
 void rm_dg(uint8_t d[RM_DG], const void *in, size_t n);
 
-/* One key set: the KEMs' public keys, and its slot: SHA3-256 of the McEliece, FrodoKEM and ML-KEM public keys (the
- * combiners need them, and a McEliece private key doesn't hold its 1.36 MB public key; sntrup1277's private key holds
- * its own public key, and P-384's is recomputed), then the private keys. Offsets within each: */
+/* One key set: the KEMs' public keys, and its slot: SHA3-256 of the McEliece, FrodoKEM, ML-KEM and HQC public keys
+ * (the combiners need them, and a McEliece private key doesn't hold its 1.36 MB public key, nor HQC's 32-byte seed
+ * its 7 KB one; sntrup1277's private key holds its own public key, and P-384's is recomputed), then the private
+ * keys. Offsets within each: */
 #define RM_SET_MCE 0
 #define RM_SET_FR (RM_SET_MCE + PNP_MCE_PK)
 #define RM_SET_ML (RM_SET_FR + PNP_FRODO_PK)
-#define RM_SET_NT (RM_SET_ML + PNP_MLKEM_PK)
+#define RM_SET_HQ (RM_SET_ML + PNP_MLKEM_PK)
+#define RM_SET_NT (RM_SET_HQ + PNP_HQC_PK)
 #define RM_SET_P (RM_SET_NT + PNP_SNTRUP1277_PK)
 #define RM_SET_PUB (RM_SET_P + PNP_P384_PK)
-#define RM_PKH 96 /* SHA3-256 of McEliece's, FrodoKEM's and ML-KEM's public keys */
+#define RM_PKH 128 /* SHA3-256 of McEliece's, FrodoKEM's, ML-KEM's and HQC's public keys */
 #define RM_SLOT_MCE RM_PKH
 #define RM_SLOT_FR (RM_SLOT_MCE + PNP_MCE_SK)
 #define RM_SLOT_ML (RM_SLOT_FR + PNP_FRODO_SK)
-#define RM_SLOT_NT (RM_SLOT_ML + PNP_MLKEM_SK)
+#define RM_SLOT_HQ (RM_SLOT_ML + PNP_MLKEM_SK)
+#define RM_SLOT_NT (RM_SLOT_HQ + PNP_HQC_SK)
 #define RM_SLOT_P (RM_SLOT_NT + PNP_SNTRUP1277_SK)
 #define RM_SLOT (RM_SLOT_P + PNP_P384_SK)
-/* each layer's private keys as its worker gets them: inner FrodoKEM || ML-KEM (a slot's own order), outer McEliece ||
- * sntrup1277 || P-384 (gathered from the slot) */
-#define RM_ISK (PNP_FRODO_SK + PNP_MLKEM_SK)
+/* each layer's private keys as its worker gets them: inner FrodoKEM || ML-KEM || HQC (a slot's own order), outer
+ * McEliece || sntrup1277 || P-384 (gathered from the slot) */
+#define RM_ISK (PNP_FRODO_SK + PNP_MLKEM_SK + PNP_HQC_SK)
 #define RM_OSK (PNP_MCE_SK + PNP_SNTRUP1277_SK + PNP_P384_SK)
 #define RM_MAX_KEYS 1000
 
@@ -137,7 +141,8 @@ void rm_dg(uint8_t d[RM_DG], const void *in, size_t n);
 #define RM_H_MCE 28 /* the clear header's ciphertexts, after magic, bundle ID and key number */
 #define RM_H_FR (RM_H_MCE + PNP_MCE_CT)
 #define RM_H_ML (RM_H_FR + PNP_FRODO_CT)
-#define RM_H_NT (RM_H_ML + PNP_MLKEM_CT)
+#define RM_H_HQ (RM_H_ML + PNP_MLKEM_CT)
+#define RM_H_NT (RM_H_HQ + PNP_HQC_CT)
 #define RM_H_EPK (RM_H_NT + PNP_SNTRUP1277_CT)
 #define RM_PKG_HDR (RM_H_EPK + PNP_P384_PK + 8) /* the last 8: n */
 #define RM_SENDER (1 + RM_PUB_LEN + 1 + RM_LABEL_MAX) /* kind and sender: what D covers */
@@ -182,6 +187,18 @@ const char *rm_retired(const void *b, size_t n, const char **note);
 #define RM_RETIRED_V2                                                                                                 \
     "Remote v2 was retired in pnp 0.1.1-alpha.17 (its formats are kept in docs/old/remote-v2-format.md); pnp "        \
     "0.1.1-alpha.16 reads it"
+
+/* Remote v3 as pnp 0.1.1-alpha.17 wrote it, before HQC-256 joined the inner layer: 0.1.2-alpha.0 changed the layout
+ * in place, magics unchanged, so only the sizes tell such a file apart (a key set of 1,383,028 bytes, a slot of
+ * 67,163, a package of n + 62,722 with n at 25,396). Readers name it with RM_PRE_HQC_NOTE instead of calling it
+ * damaged. Identities and signatures hold no KEM key and didn't change. */
+#define RM_PRE_HQC_SET 1383028
+#define RM_PRE_HQC_SLOT 67163
+#define RM_PRE_HQC_BODY 62722
+#define RM_PRE_HQC_N_AT 25396
+#define RM_PRE_HQC_NOTE                                                                                              \
+    "Remote v3 took HQC-256 into its inner layer in pnp 0.1.2-alpha.0, which changed the layout in place; pnp "      \
+    "0.1.1-alpha.17 reads it"
 
 /* A fingerprint, 64 bytes: SHAKE256(I, 32 bytes) || the first 32 bytes of SHA-512(I), where I = "PNP identity v3"
  * || the three public keys (struct rm_pub, in its order). Two hash families side by side, so that finding a second

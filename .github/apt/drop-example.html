@@ -1015,7 +1015,7 @@ pnp --to Jane_Reporter-drop-2026-12-07-adb628df.pnp-drop report.pdf</pre>
 
       <div class="warn">
         <p><strong>Computationally secure only.</strong> PNP Remote relies on at least one of Classic McEliece,
-        FrodoKEM, ML-KEM, sntrup1277 and ECDH P-384 resisting attack, and on SLH-DSA, ML-DSA-87 or ECDSA P-384 for
+        FrodoKEM, ML-KEM, HQC-256, sntrup1277 and ECDH P-384 resisting attack, and on SLH-DSA, ML-DSA-87 or ECDSA P-384 for
         signatures. It's no
         part of pnp's P = NP guarantee, and an adversary may keep your file and try to decrypt it in the future.</p>
         <p><strong>A drop key is shared for a week.</strong> Everyone sending that week uses it, so anyone who takes
@@ -1037,8 +1037,8 @@ pnp --to Jane_Reporter-drop-2026-12-07-adb628df.pnp-drop report.pdf</pre>
     source copied from the card exactly. An identity that borrows the name of one the source already trusts gets a
     loud warning.</li>
     <li><strong>Drop bundle.</strong> The encryption keys, signed by the identity with all three of its keys. Each
-    key combines five KEMs in two layers (FrodoKEM and ML-KEM inside; Classic McEliece, sntrup1277 and ECDH P-384
-    outside) and is about 1.38 MB (almost all of it the McEliece public key), so one bundle holds a quarter's worth
+    key combines six KEMs in two layers (FrodoKEM, ML-KEM and HQC-256 inside; Classic McEliece, sntrup1277 and ECDH
+    P-384 outside) and is about 1.39 MB (almost all of it the McEliece public key), so one bundle holds a quarter's worth
     of weekly keys rather than a year's.</li>
     <li><strong>Drop key.</strong> One key per week (<code>pnp --remote-drop 13 --days 7</code>), which any number
     of sources may use. The KEMs are designed so that a key can safely receive many messages (IND-CCA2). What reuse

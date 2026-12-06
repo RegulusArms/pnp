@@ -642,6 +642,56 @@ weakness in one family (SHA-3 or SHA-2) isn't enough.
   P-384. A written argument for the two layers together, and for ECDH on a prime-order curve as a KEM inside it, is
   still to do.
 
+### HQC-256 (0.1.2-alpha.0)
+
+- **HQC specification, 2026-10-12:** P. Gaborit, C. Aguilar-Melchor, N. Aragon, S. Bettaieb, L. Bidoux,
+  O. Blazy, J.-C. Deneuville, E. Persichetti, G. Zémor et al. (23 submitters), "Hamming Quasi-Cyclic (HQC)",
+  specification dated 2026-10-12, 72 pages, https://pqc-hqc.org. Read in full (sections 3 and 4 again while writing
+  the code). It is the submitters' document, not NIST's standard: FIPS 207 isn't published yet, and if it differs,
+  pnp's layout changes with it.
+  - Used: section 2.1 (R = F_2[X]/(X^n - 1); F_2^8 with p(X) = X^8 + X^4 + X^3 + X + 1, alpha = 0x03; little-endian
+    byte arrays); section 3.1, Table 3 (XOF = SHAKE256; G, I = SHA3-512 and H, J = SHA3-256 of the input followed by
+    domain bytes 0, 2, 1, 3); section 3.3 (SampleVect with mask_n = 0x1F; SampleSupport1, rejection at
+    rejection_threshold_n = 16,772,367, Table 4; SampleSupport2, support[i] = i + floor(r_i (n - i) / 2^32), then
+    duplicates replaced by i from the second-to-last down; ComputeVectorFromSupport; the sampling order r2, e, r1);
+    section 3.4 (multiplication without using sparsity, to avoid leaking it; pnp uses Karatsuba over a bit-by-bit
+    64 x 64 carry-less product rather than its Toom-Cook); section 3.5 (concatenated code: shortened Reed-Solomon
+    [90, 32, 59] over F_2^8, t = 29, the generator polynomial g5 listed, RS.Encode's LFSR, RS.Decode's syndromes,
+    Berlekamp's algorithm, error positions at code positions 58-89 and Forney's formula z(b)/sigma_odd(b); the
+    RM(1, 7) generator matrix as 8 rows of 16 bytes, duplicated 5 times; dRM.Decode's ExpandAndSum, 7-stage Hadamard
+    transform, coefficient 0 corrected by 64 x 5, FindPeaks taking the first largest magnitude); section 3.6
+    (HQC-PKE: Keygen, Encrypt, Decrypt); section 3.7 (HQC-KEM: Keygen, Encaps, Decaps with implicit rejection
+    J(H(ek) || sigma || c)); Table 8 (HQC-5: n = 57,637, omega = 132, omega_r = omega_e = 150); Table 9 (|ek| = 7,237,
+    |dk| = 32, |c| = 14,421, |K| = 32, recomputed); section 4.2 (seed_KEM as the default decapsulation key, and no
+    check of an encapsulation key); section 5 (only the AVX2 implementation is claimed constant-time; Table 10, HQC-5
+    reference cycles: 37.5M key generation, 74.1M encapsulation, 148.9M decapsulation, which already includes
+    rebuilding the key pair from seed_KEM).
+  - pnp changed: nothing in the scheme. Its own rule on top: a public key whose 3 padding bits (above bit n - 1) are
+    set is refused; SampleVect never makes one, and pnp's multiplication, like the reference's, assumes them zero.
+    Every branch the pseudocode takes on secret data (Berlekamp's "if d_mu != 0", the degree comparison, FindPeaks'
+    comparisons, the error-position test) is a mask in pnp's code; the reference implementation does the same.
+  - Not read: reference [41] (Sendrier, on sampling constant-weight words, whose Algorithm 5 SampleSupport2 follows)
+    and reference [24] (Guo et al., TCHES 2022(3), the rejection-sampling timing attack): cited as the specification
+    gives them, still to pin. The security analysis (section 6) was read, not checked.
+  - Where: src/hqc.c, src/hqc.h, docs/remote-format.md.
+- **HQC reference implementation v5.1.0:** the HQC team's repository, https://gitlab.com/pqc-hqc/hqc, main branch
+  (files dated 2026-10-26; public domain, its SHA-3 from PQClean); CHANGELOG v5.1.0 lists the 2026-10-12
+  specification's changes. Read: src/common/hqc-kem.c, symmetric.c, code.c; src/ref/hqc.c, parsing.c, vector.c,
+  gf.c, gf2x.c, reed_muller.c, reed_solomon.c; src/ref/hqc-5/parameters.h; lib/nist-rng/rng.c; tests/kats/test_kat.c.
+  pnp's code was written from the specification and compared with this; nothing was copied.
+  - Used: the known-answer vectors (kats/ref/hqc-5/PQCkemKAT_32.rsp, 100 vectors; their random bytes come from
+    NIST's AES-256 CTR DRBG, which tests/hqc_vectors.py rebuilds to recover each encapsulation's m and salt) and the
+    Reed-Solomon vectors (kats/rs/hqc-5/rs.tv: 8 scenarios of 100, clean words, errors in either part, exactly t, more
+    than t and the whole word corrupted; 12 of each in tests/hqc_vectors.h). All 800 match pnp's decoder, those beyond
+    the code's capacity included, where a decoder differing in any step would give another answer.
+  - One difference from the specification's text: the reference derives seed_PKE and sigma from
+    SHAKE256(seed_KEM || 0x20), a domain byte (PARAM_K = 32 for HQC-5) that the specification writes as plain
+    XOF.Init(seed_KEM). pnp follows the reference, whose vectors it matches; FIPS 207 will settle it.
+  - Where: src/hqc.c, tests/hqc_vectors.py, tests/hqc_vectors.h, tests/test_pq.c.
+- **liboqs 0.16.0's HQC** (docs/algorithms/kem/hqc.yml: spec-version 2025-08-22) implements the older
+  specification, whose weights, F_2^8 polynomial and private-key form differ: it can't cross-check pnp's HQC-256,
+  so the cross-check build takes HQC's secret from pnp's own code (src/xcheck.c).
+
 ### Background for remote-design.md
 
 docs/remote-design.md explains why PNP Remote's layers hold up as computational security degrades. It leans on the

@@ -14,6 +14,7 @@
 #include "frodo.h"
 #include "mceliece.h"
 #include "mlkem.h"
+#include "hqc.h"
 #include "remote.h"
 #include "rlayer.h"
 #include "blake2b.h"
@@ -29,6 +30,7 @@
 #include "p384_mldsa_vectors.h"
 #include "pq_vectors.h"
 #include "remote_vectors.h"
+#include "hqc_vectors.h"
 
 static int fails;
 
@@ -274,6 +276,67 @@ static void test_mlkem(void)
     check(pnp_mlkem_encaps(ct, ss, pk, ernd) == -1, "ML-KEM-1024 refuses an encapsulation key with a coefficient >= q");
     sk[PNP_MLKEM_SK - 64] ^= 1; /* a bit of the stored H(ek) */
     check(pnp_mlkem_decaps(ss2, ct, sk) == -1, "ML-KEM-1024 refuses a decapsulation key whose H(ek) doesn't match");
+}
+
+/* HQC-256 against the HQC team's reference implementation v5.1.0 (tests/hqc_vectors.py): its 100 known-answer
+ * vectors, the implicit-rejection key computed independently with hashlib, and its Reed-Solomon vectors, corrupted
+ * words beyond the code's capacity included (where a decoder that differs in any step would give another answer) */
+static void test_hqc(void)
+{
+    static uint8_t pk[PNP_HQC_PK], ct[PNP_HQC_CT];
+    uint8_t sk[PNP_HQC_SK], rnd[PNP_HQC_ENCAPS_RND], ss[PNP_HQC_SS], ss2[PNP_HQC_SS], h[32];
+    check(pnp_hqc_check_tables() == 0, "HQC's GF(2^8) has alpha of order 255, and its Reed-Solomon generator polynomial is (X + alpha)...(X + alpha^58)");
+
+    int enc_ok = 1, dec_ok = 1;
+    for (size_t i = 0; i < sizeof hqc_rs_vectors / sizeof hqc_rs_vectors[0]; i++) {
+        const struct rsv *v = &hqc_rs_vectors[i];
+        uint8_t msg[32], cw[90], bad[90], out[32];
+        from_hex(msg, sizeof msg, v->msg);
+        from_hex(bad, sizeof bad, v->bad);
+        pnp_hqc_rs_encode(cw, msg);
+        enc_ok &= same_hex(cw, sizeof cw, v->cw);
+        pnp_hqc_rs_decode(out, bad);
+        dec_ok &= same_hex(out, sizeof out, v->dec);
+    }
+    check(enc_ok, "HQC's Reed-Solomon encoder matches the reference implementation's codewords");
+    check(dec_ok, "HQC's Reed-Solomon decoder matches the reference implementation's, beyond t errors too");
+
+    int keys_ok = 1, ct_ok = 1, back_ok = 1, rej_ok = 1;
+    for (size_t i = 0; i < sizeof hqc_vectors / sizeof hqc_vectors[0]; i++) {
+        const struct hqcv *v = &hqc_vectors[i];
+        keys_ok &= from_hex(rnd, PNP_HQC_KEYGEN_RND, v->sk) == PNP_HQC_KEYGEN_RND;
+        keys_ok &= pnp_hqc_keygen(pk, sk, rnd) == 0 && same_hex(sk, sizeof sk, v->sk);
+        pnp_sha3_256(h, pk, sizeof pk);
+        keys_ok &= same_hex(h, 32, v->pkh) && pnp_hqc_pk_ok(pk);
+        ct_ok &= from_hex(rnd, 32, v->m) == 32 && from_hex(rnd + 32, 16, v->salt) == 16;
+        ct_ok &= pnp_hqc_encaps(ct, ss, pk, rnd) == 0;
+        pnp_sha3_256(h, ct, sizeof ct);
+        ct_ok &= same_hex(h, 32, v->cth) && same_hex(ss, sizeof ss, v->ss);
+        back_ok &= pnp_hqc_decaps(ss2, ct, sk) == 0 && !memcmp(ss, ss2, sizeof ss);
+        ct[7205] ^= 1; /* the first bit of v */
+        pnp_hqc_decaps(ss2, ct, sk);
+        ct[7205] ^= 1;
+        rej_ok &= same_hex(ss2, sizeof ss2, v->rej);
+        if (i < 4) { /* a changed u, salt, a bit of u above n (which the multiplication drops), or v's last bit (the
+                      * decoder corrects it, so only comparing the whole re-encryption catches it) */
+            size_t at[] = {0, PNP_HQC_CT - 1, 7204, PNP_HQC_CT - 17};
+            uint8_t bit[] = {0x01, 0x80, 0x80, 0x80};
+            for (int j = 0; j < 4; j++) {
+                ct[at[j]] ^= bit[j];
+                pnp_hqc_decaps(ss2, ct, sk);
+                ct[at[j]] ^= bit[j];
+                rej_ok &= memcmp(ss, ss2, sizeof ss) != 0;
+            }
+        }
+    }
+    check(keys_ok, "HQC-256 key pairs match the reference implementation's from the same seed_KEM");
+    check(ct_ok, "HQC-256 ciphertexts and shared secrets match the reference implementation's from the same m and salt");
+    check(back_ok, "HQC-256 decapsulation gives the shared secret back");
+    check(rej_ok, "HQC-256 rejects a changed ciphertext with J(H(ek) || sigma || c), computed independently");
+
+    pk[PNP_HQC_PK - 1] |= 0x20; /* a padding bit above n */
+    check(!pnp_hqc_pk_ok(pk) && pnp_hqc_encaps(ct, ss, pk, rnd) == -1,
+          "HQC-256 refuses an encapsulation key with a padding bit set (pnp's own check)");
 }
 
 /* hands out a vector's encapsulation bytes in order, as liboqs's randombytes did */
@@ -959,42 +1022,43 @@ _Static_assert(RV_HDR == RM_PKG_HDR, "tests/remote_vectors.py's clear header is 
 static void test_layers(void)
 {
     static uint8_t hdr[RM_PKG_HDR], bind[RL_BIND_LEN];
-    uint8_t ss[5][48], k[RL_IKEYS];
+    uint8_t ss[6][48], k[RL_IKEYS]; /* inner FrodoKEM, ML-KEM, HQC; outer McEliece, sntrup1277, P-384 */
     msg(hdr, sizeof hdr);
     pat(bind, sizeof bind, 11, 5);
-    static const unsigned ab[2][5][2] = {{{1, 0}, {1, 32}, {3, 1}, {5, 9}, {13, 2}},
-                                         {{17, 4}, {19, 6}, {23, 8}, {29, 10}, {31, 12}}};
+    static const unsigned ab[2][6][2] = {{{1, 0}, {1, 32}, {41, 7}, {3, 1}, {5, 9}, {13, 2}},
+                                         {{17, 4}, {19, 6}, {43, 9}, {23, 8}, {29, 10}, {31, 12}}};
     int ok_i = 1, ok_o = 1;
     for (int c = 0; c < 2; c++) {
-        for (int j = 0; j < 5; j++)
+        for (int j = 0; j < 6; j++)
             pat(ss[j], 48, ab[c][j][0], ab[c][j][1]);
-        ok_i &= rl_combine_inner(k, ss[0], ss[1], hdr, bind) == 0 && same_hex(k, RL_IKEYS, layer_vectors[c].inner);
-        rl_combine_outer(k, ss[2], ss[3], ss[4], hdr, bind);
+        ok_i &= rl_combine_inner(k, ss[0], ss[1], ss[2], hdr, bind) == 0 &&
+                same_hex(k, RL_IKEYS, layer_vectors[c].inner);
+        rl_combine_outer(k, ss[3], ss[4], ss[5], hdr, bind);
         ok_o &= same_hex(k, RL_OKEYS, layer_vectors[c].outer);
     }
-    check(ok_i, "inner combiner: SHAKE256(\"PNP Remote v3 inner\" || FrodoKEM || ML-KEM || header || their pkh), the MAC "
-                "keys' top bits cleared, as hashlib computes it");
+    check(ok_i, "inner combiner: SHAKE256(\"PNP Remote v3 inner\" || FrodoKEM || ML-KEM || HQC || header || their pkh), "
+                "the MAC keys' top bits cleared, as hashlib computes it");
     check(ok_o, "outer combiner: keyed BLAKE2b keys from BLAKE2b-512(\"PNP Remote v3 outer\" || McEliece || sntrup1277 || "
                 "P-384 (48) || header || McEliece's pkh || sntrup1277 key || P-384 key), as hashlib computes it");
     /* the combiners use every input: one bit of any changes the keys */
     uint8_t k0[RL_IKEYS], k1[RL_IKEYS];
     int ok = 1;
-    for (int j = 0; j < 5; j++)
+    for (int j = 0; j < 6; j++)
         pat(ss[j], 48, ab[0][j][0], ab[0][j][1]);
-    rl_combine_inner(k0, ss[0], ss[1], hdr, bind);
-    for (int which = 0; which < 4; which++) {
-        uint8_t *b = which == 0 ? ss[0] + 31 : which == 1 ? ss[1] : which == 2 ? hdr + RM_PKG_HDR - 1 : bind + 95;
-        *b ^= 1;
-        rl_combine_inner(k1, ss[0], ss[1], hdr, bind);
+    rl_combine_inner(k0, ss[0], ss[1], ss[2], hdr, bind);
+    uint8_t *const iflip[] = {ss[0] + 31, ss[1], ss[2] + 31, hdr + RM_PKG_HDR - 1, bind + 32, bind + 95, bind + RM_PKH - 1};
+    for (size_t which = 0; which < sizeof iflip / sizeof iflip[0]; which++) {
+        *iflip[which] ^= 1;
+        rl_combine_inner(k1, ss[0], ss[1], ss[2], hdr, bind);
         ok &= memcmp(k0, k1, RL_IKEYS) != 0;
-        *b ^= 1;
+        *iflip[which] ^= 1;
     }
-    rl_combine_outer(k0, ss[2], ss[3], ss[4], hdr, bind);
-    uint8_t *const flip[] = {ss[2] + 31, ss[3] + 31, ss[4] + 47, hdr, bind + 31, bind + RM_PKH + PNP_SNTRUP1277_PK - 1,
+    rl_combine_outer(k0, ss[3], ss[4], ss[5], hdr, bind);
+    uint8_t *const flip[] = {ss[3] + 31, ss[4] + 31, ss[5] + 47, hdr, bind + 31, bind + RM_PKH + PNP_SNTRUP1277_PK - 1,
                              bind + RL_BIND_LEN - 1};
     for (size_t which = 0; which < sizeof flip / sizeof flip[0]; which++) {
         *flip[which] ^= 1;
-        rl_combine_outer(k1, ss[2], ss[3], ss[4], hdr, bind);
+        rl_combine_outer(k1, ss[3], ss[4], ss[5], hdr, bind);
         ok &= memcmp(k0, k1, RL_OKEYS) != 0;
         *flip[which] ^= 1;
     }
@@ -1047,6 +1111,7 @@ int main(void)
     test_layers();
     test_mceliece();
     test_mlkem();
+    test_hqc();
     test_frodo();
     test_keccak();
     test_slhdsa();

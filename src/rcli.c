@@ -702,7 +702,7 @@ static int cmd_keygen(long count, const struct ropts *o)
         goto out;
     if (o->po.on && pnp_protect_make(&pp, key, &o->po, "the private bundle") < 0)
         goto out;
-    note("making %ld key set%s (Classic McEliece 8192128 + FrodoKEM-1344 + ML-KEM-1024 + sntrup1277 + P-384 each; about 1.4 MB "
+    note("making %ld key set%s (Classic McEliece 8192128 + FrodoKEM-1344 + ML-KEM-1024 + HQC-256 + sntrup1277 + P-384 each; about 1.4 MB "
          "and a second or two per key)...", count, count == 1 ? "" : "s");
     if (rm_bundle_make(pub, priv, owner, for_fp, (uint32_t)count, expires, o->po.on ? &pp : NULL, key, o->force,
                        &rng, keygen_progress, err, sizeof err) < 0) {
@@ -835,7 +835,7 @@ static int cmd_drop(long count, const struct ropts *o)
         goto out;
     if (o->po.on && pnp_protect_make(&pp, key, &o->po, "the private drop bundle") < 0)
         goto out;
-    note("making %ld drop key%s (Classic McEliece 8192128 + FrodoKEM-1344 + ML-KEM-1024 + sntrup1277 + P-384 each; about 1.4 MB "
+    note("making %ld drop key%s (Classic McEliece 8192128 + FrodoKEM-1344 + ML-KEM-1024 + HQC-256 + sntrup1277 + P-384 each; about 1.4 MB "
          "and a second or two per key)...", count, count == 1 ? "" : "s");
     if (rm_drop_make(pub, priv, owner, (uint32_t)count, start, days, grace, o->po.on ? &pp : NULL, key, o->force,
                      &rng, keygen_progress, err, sizeof err) < 0) {
@@ -1436,8 +1436,9 @@ static int cmd_info(const char *path)
     uint8_t states[RM_MAX_KEYS];
     err[0] = 0;
     int isb = rm_bundle_read(path, &b, err, sizeof err) == 0;
-    /* a bundle whose owner's signature fails isn't shown as one; a retired v1 file is refused with the reason */
-    if (!isb && (strstr(err, "signature") || strstr(err, "retired"))) {
+    /* a bundle whose owner's signature fails isn't shown as one; a retired file (v1, v2, v3 before HQC) is refused
+     * with the reason */
+    if (!isb && (strstr(err, "signature") || strstr(err, "refused: "))) {
         say("%s", err);
         return 1;
     }
@@ -1510,6 +1511,10 @@ static int cmd_info(const char *path)
             n += states[i] != 0;
         printf("keys: %u, used and destroyed: %u, left: %u\n", k.count, n, k.count - n);
         return 0;
+    }
+    if (strstr(err, "refused: ")) { /* a retired private bundle */
+        say("%s", err);
+        return 1;
     }
     say("%s isn't a key bundle", path);
     return 1;

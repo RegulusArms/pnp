@@ -66,19 +66,20 @@ static uint32_t get32(const uint8_t *p)
 
 /* ---------------------------------------------------------------- the combiners and the outer keystream */
 
-int rl_combine_inner(uint8_t k[RL_IKEYS], const uint8_t ss_fr[32], const uint8_t ss_ml[32],
+int rl_combine_inner(uint8_t k[RL_IKEYS], const uint8_t ss_fr[32], const uint8_t ss_ml[32], const uint8_t ss_hq[32],
                      const uint8_t hdr[RM_PKG_HDR], const uint8_t bind[RL_BIND_LEN])
 {
-    /* SHAKE256("PNP Remote v3 inner" || FrodoKEM's secret || ML-KEM's || the clear header (every ciphertext) ||
-     * SHA3-256 of FrodoKEM's and ML-KEM's public keys), 128 bytes */
+    /* SHAKE256("PNP Remote v3 inner" || FrodoKEM's secret || ML-KEM's || HQC's || the clear header (every
+     * ciphertext) || SHA3-256 of FrodoKEM's, ML-KEM's and HQC's public keys), 128 bytes */
     static const char dom[] = "PNP Remote v3 inner";
     struct pnp_keccak s;
     pnp_shake256_init(&s);
     pnp_keccak_absorb(&s, dom, sizeof dom - 1);
     pnp_keccak_absorb(&s, ss_fr, 32);
     pnp_keccak_absorb(&s, ss_ml, 32);
+    pnp_keccak_absorb(&s, ss_hq, 32);
     pnp_keccak_absorb(&s, hdr, RM_PKG_HDR);
-    pnp_keccak_absorb(&s, bind + 32, 64);
+    pnp_keccak_absorb(&s, bind + 32, RM_PKH - 32); /* pkh without McEliece's (the outer layer's) */
     pnp_keccak_squeeze(&s, k, RL_IKEYS);
     pnp_keccak_wipe(&s);
     int a = pnp_mac_key_fix(k + 32), b = pnp_mac_key_fix(k + 80);
@@ -91,7 +92,7 @@ struct layer {
     int role, keyed, have_sealed, have_ss;
     uint8_t hdr[RM_PKG_HDR];
     uint8_t k[RL_IKEYS];   /* inner: RL_IKEYS; outer: the first RL_OKEYS */
-    uint8_t ss[3][48];     /* the layer's secrets (inner FrodoKEM, ML-KEM; outer McEliece, sntrup1277, P-384), from
+    uint8_t ss[3][48];     /* the layer's secrets (inner FrodoKEM, ML-KEM, HQC; outer McEliece, sntrup1277, P-384), from
                             * RL_ENCAPS to RL_BIND */
     uint8_t bind[RL_BIND_LEN]; /* decrypting: pkh, then (outer) the recipient's keys, from its private ones */
     uint8_t sealed[RM_SEALED]; /* this layer's encrypted sealed header, for the container's tag */
@@ -206,7 +207,7 @@ static int layer_op(struct layer *L, int op, const uint8_t *in, size_t n, uint8_
     int inner = L->role == RL_INNER;
     switch (op) {
     case RL_ENCAPS: {
-        if (!L->rng || n != (inner ? PNP_FRODO_PK + PNP_MLKEM_PK : PNP_MCE_PK + PNP_SNTRUP1277_PK + PNP_P384_PK))
+        if (!L->rng || n != (inner ? RL_IPK : PNP_MCE_PK + PNP_SNTRUP1277_PK + PNP_P384_PK))
             return FAIL(RL_FAIL, "bad request");
         uint8_t rnd[96];
 #ifdef PNP_XCHECK
@@ -214,7 +215,7 @@ static int layer_op(struct layer *L, int op, const uint8_t *in, size_t n, uint8_
         xc_rec_init(&rec);
 #endif
         if (inner) {
-            /* FrodoKEM then ML-KEM: ct_fr || ct_ml */
+            /* FrodoKEM, ML-KEM, then HQC: ct_fr || ct_ml || ct_hq */
             if (pnp_rng_fill(L->rng, rnd, PNP_FRODO_ENCAPS_RND, err, errlen) < 0)
                 return RL_SOURCE;
 #ifdef PNP_XCHECK
@@ -228,7 +229,16 @@ static int layer_op(struct layer *L, int op, const uint8_t *in, size_t n, uint8_
 #endif
             if (pnp_mlkem_encaps(out + PNP_FRODO_CT, L->ss[1], in + PNP_FRODO_PK, rnd) < 0)
                 return FAIL(RL_BADKEY, "the bundle's ML-KEM key is damaged");
-            *outlen = PNP_FRODO_CT + PNP_MLKEM_CT;
+            if (pnp_rng_fill(L->rng, rnd, PNP_HQC_ENCAPS_RND, err, errlen) < 0)
+                return RL_SOURCE;
+#ifdef PNP_XCHECK
+            xc_rec_add(&rec, rnd, PNP_HQC_ENCAPS_RND);
+#endif
+            if (!pnp_hqc_pk_ok(in + PNP_FRODO_PK + PNP_MLKEM_PK))
+                return FAIL(RL_BADKEY, "the bundle's HQC key is damaged");
+            if (pnp_hqc_encaps(out + PNP_FRODO_CT + PNP_MLKEM_CT, L->ss[2], in + PNP_FRODO_PK + PNP_MLKEM_PK, rnd) < 0)
+                return FAIL(RL_FAIL, "out of memory");
+            *outlen = RL_ICT;
         } else {
             /* McEliece, then sntrup1277 and ECDH P-384 with an ephemeral key used once (rlayer_outer.c):
              * ct_mce || ct_sntrup1277 || the ephemeral public key */
@@ -286,6 +296,8 @@ static int layer_op(struct layer *L, int op, const uint8_t *in, size_t n, uint8_
                 pnp_frodo_decaps(L->ss[0], hdr + RM_H_FR, in);
                 if (pnp_mlkem_decaps(L->ss[1], hdr + RM_H_ML, in + PNP_FRODO_SK) < 0)
                     return FAIL(RL_BADKEY, "the key is damaged (or the passphrase was wrong)");
+                if (pnp_hqc_decaps(L->ss[2], hdr + RM_H_HQ, in + PNP_FRODO_SK + PNP_MLKEM_SK) < 0)
+                    return FAIL(RL_FAIL, "out of memory");
             } else {
                 TRAP(0);
                 pnp_mce_decaps(L->ss[0], hdr + RM_H_MCE, in);
@@ -317,7 +329,7 @@ static int layer_op(struct layer *L, int op, const uint8_t *in, size_t n, uint8_
 #endif
         int r = 0;
         if (inner)
-            r = rl_combine_inner(L->k, L->ss[0], L->ss[1], hdr, bind);
+            r = rl_combine_inner(L->k, L->ss[0], L->ss[1], L->ss[2], hdr, bind);
         else
             rl_combine_outer(L->k, L->ss[0], L->ss[1], L->ss[2], hdr, bind);
         explicit_bzero(L->ss, sizeof L->ss);

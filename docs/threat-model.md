@@ -138,9 +138,9 @@ with `--pad`.
 ### 8. PNP Remote (docs/remote.md): computational only
 
 PNP Remote is outside the information-theoretic promise altogether. Its packages can be kept by anyone who sees
-them and decrypted whenever all their key encapsulations (Classic McEliece, FrodoKEM, ML-KEM, sntrup1277 and ECDH
-P-384) or both layers' combiners fall: harvest now, decrypt later. A quantum computer removes ECDH and ECDSA P-384,
-leaving the four post-quantum KEMs and, for signatures, ML-DSA and SLH-DSA. On top of that it assumes:
+them and decrypted whenever all their key encapsulations (Classic McEliece, FrodoKEM, ML-KEM, HQC-256, sntrup1277
+and ECDH P-384) or both layers' combiners fall: harvest now, decrypt later. A quantum computer removes ECDH and ECDSA P-384,
+leaving the five post-quantum KEMs and, for signatures, ML-DSA and SLH-DSA. On top of that it assumes:
 
 - **Fingerprints compared out of band:** trusting a `.pub` file without comparing its fingerprint lets whoever
   swapped it read and forge everything. pnp never trusts on its own.
@@ -174,7 +174,7 @@ leaving the four post-quantum KEMs and, for signatures, ML-DSA and SLH-DSA. On t
 
 ### 9. One code base: layers independent in mathematics, and how far in code
 
-pnp's layers of protection are independent **mathematically**: Remote's five KEMs rest on unrelated problems, and
+pnp's layers of protection are independent **mathematically**: Remote's six KEMs rest on unrelated problems, and
 the one-time pad rests on no problem at all. In **code** they are much less independent, because one author wrote it
 all and much of it is shared. A programming mistake doesn't respect mathematical boundaries: one wrong length in
 shared code can defeat every layer that runs through it, and still decrypt correctly, so nothing shows it.
@@ -183,7 +183,7 @@ What is shared, and what has been done about each:
 
 | Shared code | What a mistake there could do | What limits it |
 | --- | --- | --- |
-| Keccak (src/keccak.c): SHA-3/SHAKE inside FrodoKEM, ML-KEM, Classic McEliece, SLH-DSA and ML-DSA, and the inner combiner | Weaken three KEMs, the inner layer and both post-quantum signature parts at once | FIPS 202 vectors and byte-for-byte agreement with OpenSSL and liboqs (tests/test_pq.c); the outer layer's own steps avoid SHA-3 (BLAKE2b, checked with nm, and a trap in test builds), so sntrup1277's secret (SHA-512 inside) and ECDH's still reach its key; ECDSA P-384 signs a SHA-512 digest beside it |
+| Keccak (src/keccak.c): SHA-3/SHAKE inside FrodoKEM, ML-KEM, HQC-256, Classic McEliece, SLH-DSA and ML-DSA, and the inner combiner | Weaken four KEMs, the inner layer and both post-quantum signature parts at once | FIPS 202 vectors and byte-for-byte agreement with OpenSSL and liboqs (tests/test_pq.c); the outer layer's own steps avoid SHA-3 (BLAKE2b, checked with nm, and a trap in test builds), so sntrup1277's secret (SHA-512 inside) and ECDH's still reach its key; ECDSA P-384 signs a SHA-512 digest beside it |
 | The combiners | Drop or mis-size an input, quietly turning "all five must break" into "one must" | Since 0.1.1-alpha.15: two combiners in two layers on different hashes; known answers from hashlib (tests/remote_vectors.py) and a check that one bit of any input changes the keys. Before, a combiner taking 32 of its 128 secret bytes passed every Remote test |
 | The ciphers and tags | A key, nonce or offset mistake exposes the file whatever the KEMs do | Two layers: ChaCha20 + one-time MAC inside, BLAKE2b keystream + keyed BLAKE2b outside, so one mistake exposes one layer |
 | Process memory | A memory bug (the 0.1.1-alpha.12 base64 overflow is the kind) reads any key in the process | Each layer's keys live only in its own worker process, started for one package from a layer process that was itself started before anything secret existed (in the interactive mode too), so no layer process holds a copy of the main process's secrets or the other layer's keys, and the next package doesn't find the last one's leftovers; each can open no file and holds only its pipes (src/rlayer.c, seccomp). In 0.1.1-alpha.15 the layer processes were copied from the main process after the keys were read, and held them all: fixed in 0.1.1-alpha.16. The main process still holds the slot's private keys briefly, and the identity key when signing |

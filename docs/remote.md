@@ -18,7 +18,7 @@ pnp names each way of protecting a file by the kind of security it gives, not by
 | --- | --- | --- |
 | PNP Native | Pads exchanged in person: one-time pad + one-time MAC. The reason pnp exists. | INFORMATION-THEORETIC CONFIDENTIALITY |
 | PNP Protected | `--protect`: a memory-hard KDF over a passphrase, an extra lock on a Native key. | COMPUTATIONAL SECURITY |
-| PNP Remote | v3: five key encapsulations in two layers (four post-quantum, plus ECDH P-384), single-use keys, every signature made with ECDSA P-384, ML-DSA-87 and SLH-DSA, the sender sealed inside every package. Drop bundles: keys anyone may send with, one per period. (v1 was retired in 0.1.1-alpha.13, v2 in 0.1.1-alpha.17.) | COMPUTATIONAL SECURITY |
+| PNP Remote | v3: six key encapsulations in two layers (five post-quantum, plus ECDH P-384), single-use keys, every signature made with ECDSA P-384, ML-DSA-87 and SLH-DSA, the sender sealed inside every package. Drop bundles: keys anyone may send with, one per period. (v1 was retired in 0.1.1-alpha.13, v2 in 0.1.1-alpha.17.) | COMPUTATIONAL SECURITY |
 
 Native's guarantee holds when the pad is uniformly random, at least as long as the file, never reused, kept secret
 in transit and in storage, and the computers at both ends aren't compromised.
@@ -82,15 +82,16 @@ an attacker nothing). So each sacrifice PNP Remote makes names the attack it mak
 | Choice | The attacker cost it buys |
 | --- | --- |
 | Large instances: Classic McEliece's public key is 1.36 MB, FrodoKEM's 21 KB | Every known attack's cost grows with the instance; in a P = NP world, size is the only lever left |
-| Four post-quantum key encapsulations from two unrelated kinds of hard problem (decoding Goppa codes; lattices: plain, module and NTRU Prime's) | One mathematical breakthrough isn't enough: recovering a key needs all of them broken |
+| Five post-quantum key encapsulations from three unrelated kinds of hard problem (decoding Goppa codes; decoding random quasi-cyclic codes; lattices: plain, module and NTRU Prime's) | One mathematical breakthrough isn't enough: recovering a key needs all of them broken |
 | Single-use keys: each key opens one package and is then destroyed | No amortisation: each package is its own independent problem; breaking one key opens one file |
 | Each key generated from its own randomness (its own code, its own lattice) | No precomputation shared across keys |
 | An unstructured lattice (FrodoKEM) beside structured ones (ML-KEM's cyclotomic module, sntrup1277's non-cyclotomic field) | A hedge against attacks that use ring or module structure |
 | Hash-based signatures (SLH-DSA) beside lattice-based ones (ML-DSA-87: +4.6 KB per signature, +2.6 KB per identity) | Forging needs a hash-function break **and** a lattice break, against a quantum attacker; a bug in one of pnp's two post-quantum signature implementations isn't enough |
 | ECDH P-384 as a fifth key encapsulation, ECDSA P-384 as a third signature part (+49 bytes per key set and per package, +96 per signature) | A classical attacker must break curves too; and an implementation separate from every post-quantum one, so a flaw shared by them isn't enough while the classical attacker is all there is |
 | sntrup1277 in the outer layer (+2 KB per key set, +3 KB per slot, +1.8 KB per package) | Against a quantum attacker the outer layer needs Goppa codes **and** NTRU Prime broken; a flaw in pnp's Keccak no longer removes every post-quantum KEM |
-| The sender's identity and signature sealed inside every package | Telling who sent a package, or testing a suspect's public key against it, needs the package's key: the same five KEMs |
-| Two layers, each with its own combiner, cipher and tags, each in its own process (+16 bytes per package; the outer BLAKE2b keystream is slower than ChaCha20, and decrypting passes the container through the outer layer twice) | One programming mistake in a combiner, cipher or tag isn't enough, and neither is reading one layer's memory: an attacker needs a flaw in each layer's code, or all five KEMs broken |
+| HQC-256 in the inner layer (+7 KB per key set, +14 KB per package, about 0.1 s per package) | A collapse of lattices as a family no longer removes a whole layer: against a quantum attacker the inner layer needs lattices **and** quasi-cyclic codes broken, and the package lattices, Goppa codes and quasi-cyclic codes |
+| The sender's identity and signature sealed inside every package | Telling who sent a package, or testing a suspect's public key against it, needs the package's key: the same six KEMs |
+| Two layers, each with its own combiner, cipher and tags, each in its own process (+16 bytes per package; the outer BLAKE2b keystream is slower than ChaCha20, and decrypting passes the container through the outer layer twice) | One programming mistake in a combiner, cipher or tag isn't enough, and neither is reading one layer's memory: an attacker needs a flaw in each layer's code, or all six KEMs broken |
 | Drop keys rotated every period (a week by default), private halves destroyed after it | Limits what one stolen or broken drop key opens to one period's packages (a drop key gives up single use, see below) |
 
 Costs that would fall only on the user (slow key generation for its own sake, cipher cascades on the file itself)
@@ -98,15 +99,16 @@ are left out.
 
 ## Remote v3: hard to trace, hard to fake, hard to break
 
-Remote v3 (since 0.1.1-alpha.17, the only version pnp reads) keeps the model of v1 and v2 and changes their parts
+Remote v3 (since 0.1.1-alpha.17, with HQC-256 since 0.1.2-alpha.0; the only version pnp reads) keeps the model of v1
+and v2 and changes their parts
 ([remote-format.md](remote-format.md); v2 as it was: [old/remote-v2.md](old/remote-v2.md)). "Hard", never
 "impossible": every line is computational and rests on something named.
 
 | | Means | Carried by | Rests on |
 | --- | --- | --- | --- |
-| Hard to trace | an observer can't read who sent a package from it, or whether it was sent with a paired bundle or a drop bundle | the sealed signature header, one package magic, the same size for paired and drop packages, size buckets, random bundle IDs | the package key staying secret (the five KEMs) |
+| Hard to trace | an observer can't read who sent a package from it, or whether it was sent with a paired bundle or a drop bundle | the sealed signature header, one package magic, the same size for paired and drop packages, size buckets, random bundle IDs | the package key staying secret (the six KEMs) |
 | Hard to fake | nobody passes as someone else, sends a package the recipient accepts without being its intended sender, or passes one package off as another | fingerprints checked out of band, composite ECDSA P-384 + ML-DSA-87 + SLH-DSA signatures (all three must verify) over the encrypted container and the header (recipient's bundle, key, every ciphertext), bundles made for one identity, the tags | SLH-DSA (SHAKE256) **or** ML-DSA (module lattices) **or**, against a classical attacker, ECDSA P-384 holding; SHAKE256 **or** SHA-512 for the fingerprints; the sender's private identity staying private |
-| Hard to break | the contents stay secret | five KEMs (Goppa codes, plain and module lattices, an NTRU Prime lattice, curves) in two layers, each with its own combiner, cipher and tags, each in its own processes; single-use paired keys, slots destroyed after use | one of the five KEMs holding, with its layer's combiner (SHAKE256 inside, BLAKE2b outside) and cipher (ChaCha20 inside, BLAKE2b outside) |
+| Hard to break | the contents stay secret | six KEMs (Goppa codes, quasi-cyclic codes, plain and module lattices, an NTRU Prime lattice, curves) in two layers, each with its own combiner, cipher and tags, each in its own processes; single-use paired keys, slots destroyed after use | one of the six KEMs holding, with its layer's combiner (SHAKE256 inside, BLAKE2b outside) and cipher (ChaCha20 inside, BLAKE2b outside) |
 
 **What "hard to trace" doesn't cover.** Every package carries its bundle's ID and its key's number in the clear (the
 recipient needs them to find the private key). So packages sent with one bundle can be linked to each other and
@@ -116,8 +118,16 @@ Replacing the clear ID and number with a random tag per key is on the list (TODO
 
 None of the three survives a practical P = NP algorithm: nothing public-key does.
 
-**What v3 changes from v2, and why.** Three gaps v2 left, and one move:
+**What v3 changes from v2, and why.** Four gaps v2 left, and one move:
 
+- **HQC-256 in the inner layer** (Hamming Quasi-Cyclic, NIST's fifth post-quantum KEM, from 0.1.2-alpha.0). v2's
+  inner layer was FrodoKEM and ML-KEM, lattices both: an advance against lattices as a family (one covering plain and
+  module LWE) would have removed the whole layer. HQC rests on decoding random quasi-cyclic codes, which share no
+  structure with lattices, and none with McEliece's hidden Goppa code either. pnp follows the HQC team's specification
+  of 2026-10-12 and matches their reference implementation's known-answer vectors; NIST's standard (FIPS 207) isn't
+  published yet, and if it differs, pnp's layout changes with it. Its private key is the specification's 32-byte
+  seed, from which every decapsulation rebuilds the key pair. The specification defines no check of a public key;
+  pnp checks that its 3 unused padding bits are zero, as every honest key leaves them.
 - **sntrup1277 in the outer layer** (Streamlined NTRU Prime, a lattice over a field with no cyclotomic structure,
   hashing with SHA-512 only). Against a quantum attacker v2's outer layer rested on Classic McEliece alone, and every
   post-quantum KEM pnp had ran on its one Keccak implementation (src/keccak.c). In v3 the outer layer needs Goppa codes
@@ -137,9 +147,10 @@ None of the three survives a practical P = NP algorithm: nothing public-key does
 
 | If... | Remote v2 (retired) | Remote v3 |
 | --- | --- | --- |
-| better attacks arrive | holds while one of four KEMs holds | holds while one of five holds |
-| a quantum computer arrives | about 128-bit security, on three post-quantum KEMs; signatures on SLH-DSA | the same level, on four post-quantum KEMs; signatures on SLH-DSA **and** ML-DSA |
-| Goppa codes fall (McEliece), quantum attacker | the outer layer falls | the outer layer holds on sntrup1277 |
+| better attacks arrive | holds while one of four KEMs holds | holds while one of six holds |
+| a quantum computer arrives | about 128-bit security, on three post-quantum KEMs; signatures on SLH-DSA | the same level, on five post-quantum KEMs; signatures on SLH-DSA **and** ML-DSA |
+| lattices collapse as a family, quantum attacker | the inner layer falls whole; the package rests on McEliece | the inner layer holds on HQC; the package rests on McEliece **and** HQC (sntrup1277 too, if the advance needs cyclotomic structure) |
+| Goppa codes fall (McEliece), quantum attacker | the outer layer falls | the outer layer holds on sntrup1277; the package rests on the lattices **and** HQC |
 | a coding mistake in the inner layer, quantum attacker | the package rests on McEliece | on McEliece **and** sntrup1277 |
 | a flaw in src/keccak.c | every post-quantum part falls; against a quantum attacker nothing is left | the package rests on sntrup1277 against a quantum attacker (with ECDH P-384 against a classical one); signatures on ECDSA P-384 against a classical attacker, on nothing against a quantum one |
 | a flaw in pnp's SLH-DSA | signatures rest on Ed25519 (classical attacker only) | hold while ML-DSA holds |
@@ -151,7 +162,7 @@ Read "rests on" as a design goal, not a proof: the two layers together, and the 
 security argument yet (the combiners are of a kind with one: docs/research.md, Giacon-Heuer-Poettering).
 
 **Packages.** Paired and drop packages share one layout and one magic (`PNPRE003`). After the clear header (bundle
-ID, key number, the five ciphertexts, the ephemeral P-384 key among them, the container size) comes the **sealed
+ID, key number, the six ciphertexts, the ephemeral P-384 key among them, the container size) comes the **sealed
 signature header**: the kind of contents (one file or several), the sender's public keys and name, and the sender's
 composite signature, all encrypted with the package key, and followed by **tags of its own**, which the recipient
 checks before reading a byte of it. The signature covers the clear header, the sender's keys and name, and the
@@ -183,13 +194,13 @@ Since 0.1.1-alpha.15 the KEMs are split between **two layers**, one encrypting i
 
 | Layer | KEMs | Combiner | Cipher | Tags |
 | --- | --- | --- | --- | --- |
-| Inner | FrodoKEM, ML-KEM | SHAKE256 | ChaCha20 | pnp's one-time MAC |
+| Inner | FrodoKEM, ML-KEM, HQC | SHAKE256 | ChaCha20 | pnp's one-time MAC |
 | Outer | Classic McEliece, sntrup1277, ECDH P-384 | keyed BLAKE2b (no SHA-3) | BLAKE2b keystream | keyed BLAKE2b |
 
 Reading a package needs both layers' keys, and each layer's key needs all of its KEMs broken, so the mathematics is
-unchanged: all five must fall. What changes is that a mistake in one layer's combiner, cipher or tag code now
+unchanged: all six must fall. What changes is that a mistake in one layer's combiner, cipher or tag code now
 exposes that layer only; the other still stands on its own KEMs and its own code. The outer layer avoids SHA-3
-on purpose: FrodoKEM, ML-KEM and Classic McEliece all use pnp's Keccak inside, so if that one file were wrong,
+on purpose: FrodoKEM, ML-KEM, HQC and Classic McEliece all use pnp's Keccak inside, so if that one file were wrong,
 sntrup1277's secret (SHA-512 inside) and ECDH's still reach the outer key through BLAKE2b. The outer steps live in
 their own file (src/rlayer_outer.c), which the tests check with `nm` for any Keccak symbol; test builds also stop the
 outer worker if it calls Keccak anywhere but inside McEliece. (BLAKE2b's round comes from ChaCha's, so the two ciphers are
@@ -228,9 +239,10 @@ second time with liboqs (Classic McEliece, FrodoKEM, ML-KEM) and OpenSSL 3.5 (SH
 ECDH and ECDSA P-384, ML-DSA-87, SLH-DSA), from their own results where it can (a layer's keys are recomputed from liboqs's shared
 secrets, not pnp's), and stops as soon as the two disagree: key generation, encapsulation and decapsulation, both
 combiners, every chunk of both keystreams, every tag, the digests and all three parts of every signature. pnp's
-one-time MAC has no library version; it is recomputed by plain double-and-add. sntrup1277 has no second
-implementation there (liboqs has only sntrup761, OpenSSL none): its secret is taken from pnp's own code, and what the
-cross-check then compares is everything built on it. This catches a wrong answer anywhere on the
+one-time MAC has no library version; it is recomputed by plain double-and-add. sntrup1277 and HQC-256 have no
+second implementation there (liboqs has only sntrup761, and HQC only in its specification's older 2025-08-22 version,
+whose keys and ciphertexts differ; OpenSSL has neither): their secrets are taken from pnp's own code, and what the
+cross-check then compares is everything built on them. This catches a wrong answer anywhere on the
 path, not a timing leak. It is never part of pnp or its package, which stay libc only: it is for whoever wants a
 second opinion at run time, built from source:
 
@@ -322,8 +334,9 @@ a meeting (encrypt it with pnp at the meeting; then the only computational link 
 Nothing is trusted automatically. Trusted identities are kept in `$XDG_STATE_HOME/pnp/identities/`.
 
 **Key bundles.** The recipient makes a bundle of N single-use keys **for one correspondent**: `pnp
---remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub`. Each key is a Classic McEliece 8192128, a
-FrodoKEM-1344-SHAKE and an ML-KEM-1024 key pair (about 1.4 MB public, made in a second or two). The public bundle is
+--remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub`. Each key is a Classic McEliece 8192128,
+FrodoKEM-1344-SHAKE, ML-KEM-1024, HQC-256, sntrup1277 and ECDH P-384 key pair (about 1.4 MB public, made in a
+second or two). The public bundle is
 signed by its owner and names whom it's for; the private bundle stays with its owner. One bundle per correspondent:
 two senders sharing a bundle would pick the same keys, and the second package couldn't be decrypted (its key was
 destroyed after the first). A bundle expires after a year by default (`--expires DAYS`, or `--indefinite`): an old
@@ -530,7 +543,8 @@ code cylinder, browse to it first. Only decrypting also looks on the cylinder by
 security degrades.
 
 - The KEMs: Classic McEliece 8192128 (random binary Goppa codes), FrodoKEM-1344-SHAKE (plain Learning With
-  Errors), ML-KEM-1024 (Module-LWE, FIPS 203), sntrup1277 (Streamlined NTRU Prime, round-3 specification) and ECDH
+  Errors), ML-KEM-1024 (Module-LWE, FIPS 203), HQC-256 (random quasi-cyclic codes; the HQC team's specification of
+  2026-10-12, FIPS 207 not yet published), sntrup1277 (Streamlined NTRU Prime, round-3 specification) and ECDH
   P-384 (SP 800-56A, used as a KEM with an ephemeral sender key), in two layers. Secrecy holds while at least one of
   them stays unbroken and its layer's combiner (SHAKE256 inside, BLAKE2b outside) behaves like a good hash. Classic
   McEliece is weaker than it was taken to be: structural attacks published in 2026 estimate key recovery well below
@@ -553,7 +567,8 @@ security degrades.
 
 The implementations are pnp's own, in C with libc only, and agree byte for byte with OpenSSL 3.5 (SLH-DSA, ML-KEM,
 ML-DSA-87, P-384) and liboqs 0.16 (FrodoKEM, ML-KEM, Classic McEliece, and sntrup761, which runs pnp's sntrup1277
-code with the smaller parameters) on the test vectors in tests/; SHA-512, SHA-384, P-384 and ML-DSA agree with
+code with the smaller parameters) on the test vectors in tests/, and HQC-256 with the HQC team's reference
+implementation (its 100 known-answer vectors and its Reed-Solomon vectors); SHA-512, SHA-384, P-384 and ML-DSA agree with
 FIPS 180-4's, RFC 6979's and Python's hashlib and `cryptography` package (OpenSSL). Known answers for both layers' combiners and the outer keystream come from hashlib
 (tests/remote_vectors.py). The cross-check build (above) compares every result with liboqs and OpenSSL at run time.
 Sources: docs/research.md.

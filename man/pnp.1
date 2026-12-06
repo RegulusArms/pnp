@@ -489,14 +489,14 @@ flashing screen whose default choice is
 .BR "No, go back" .
 An adversary may keep a remote package indefinitely and decrypt it in the future.
 .PP
-Remote v3 combines five key encapsulations in each key: Classic McEliece 8192128, FrodoKEM\-1344\-SHAKE,
-ML\-KEM\-1024, sntrup1277 (Streamlined NTRU Prime) and ECDH P\-384 (codes, three kinds of lattice, and an elliptic
-curve: one mathematical breakthrough is not enough); each key opens one package and is destroyed afterwards. Every
+Remote v3 combines six key encapsulations in each key: Classic McEliece 8192128, FrodoKEM\-1344\-SHAKE,
+ML\-KEM\-1024, HQC\-256, sntrup1277 (Streamlined NTRU Prime) and ECDH P\-384 (Goppa codes, quasi\-cyclic codes, three
+kinds of lattice, and an elliptic curve: one mathematical breakthrough is not enough); each key opens one package and is destroyed afterwards. Every
 signature is made three times, with ECDSA P\-384, ML\-DSA\-87 and SLH\-DSA\-SHAKE\-256s, and all three must verify. The sender's identity and signature travel encrypted inside every package (the sealed
 signature header), so an observer can't tell from a package who sent it, or whether it was sent with a bundle made
 for one person or with a drop bundle: both have the same layout and size. ECDH and ECDSA P\-384 fall to a quantum
 computer; they hedge the post\-quantum schemes against a classical attack, not against that.
-Every package is in two layers, each run in a process of its own: FrodoKEM and ML\-KEM key the inner one (SHAKE256,
+Every package is in two layers, each run in a process of its own: FrodoKEM, ML\-KEM and HQC key the inner one (SHAKE256,
 ChaCha20, a one\-time MAC), Classic McEliece, sntrup1277 and ECDH P\-384 the outer one (keyed BLAKE2b for its own steps, and no Keccak outside
 McEliece, so a flaw in pnp's Keccak leaves the package on sntrup1277), so a coding mistake
 in one layer's combiner, cipher or tag exposes that layer only. The layer processes are started at the beginning of a run (and of an interactive session),
@@ -511,6 +511,8 @@ Packages hide the file's size like format 003 (a power of two, at least 1 MiB, o
 Remote v1 was retired in 0.1.1\-alpha.13 and Remote v2 (X25519 and Ed25519 as the classical parts, no sntrup1277 or
 ML\-DSA) in 0.1.1\-alpha.17: pnp refuses their files, saying so and naming the last version that reads them
 (0.1.1\-alpha.12 and 0.1.1\-alpha.16); their formats stay described in docs/old/.
+Remote v3 took HQC\-256 into its inner layer in 0.1.2\-alpha.0, changing the layout of bundles and packages in
+place: those made by 0.1.1\-alpha.17 are refused with that reason (identities and signatures didn't change).
 .B \-\-remote\-format
 and
 .B \-\-upgrade\-identity

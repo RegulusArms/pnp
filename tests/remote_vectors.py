@@ -9,9 +9,9 @@ Inputs (as tests/test_pq.c makes them): pat(n, a, b) is bytes (i*a+b) mod 256, m
 header is msg(HDR)."""
 import hashlib, os, re
 
-HDR = 25404  # RM_PKG_HDR: magic, bundle ID, key number, McEliece 208, FrodoKEM 21696, ML-KEM 1568, sntrup1277 1847,
-#              the ephemeral P-384 key 49, n
-PKH = 96  # SHA3-256 of McEliece's, FrodoKEM's and ML-KEM's public keys
+HDR = 39825  # RM_PKG_HDR: magic, bundle ID, key number, McEliece 208, FrodoKEM 21696, ML-KEM 1568, HQC 14421,
+#              sntrup1277 1847, the ephemeral P-384 key 49, n
+PKH = 128  # SHA3-256 of McEliece's, FrodoKEM's, ML-KEM's and HQC's public keys
 NT_PK, P_PK = 2067, 49  # the recipient's sntrup1277 and P-384 keys, after pkh in what the combiners bind
 SLH_PK, EC_PK, ML_PK = 64, 49, 2592  # an identity's three public keys
 
@@ -80,8 +80,8 @@ def mac_key_fix(k):  # mac.c: clear the top bit of k and of s (16 bytes each, li
     return bytes(k)
 
 
-def inner(ss_fr, ss_ml, hdr, bind):
-    k = hashlib.shake_256(b"PNP Remote v3 inner" + ss_fr + ss_ml + hdr + bind[32:96]).digest(128)
+def inner(ss_fr, ss_ml, ss_hq, hdr, bind):
+    k = hashlib.shake_256(b"PNP Remote v3 inner" + ss_fr + ss_ml + ss_hq + hdr + bind[32:PKH]).digest(128)
     return k[:32] + mac_key_fix(k[32:64]) + k[64:80] + mac_key_fix(k[80:112]) + k[112:]
 
 
@@ -97,14 +97,14 @@ def oblock(key, nonce, ctr):
 
 hdr = msg(HDR)
 bind = pat(PKH + NT_PK + P_PK, 11, 5)
-cases = [  # (ss_fr, ss_ml, ss_mce, ss_nt, ss_p)
-    (pat(32, 1, 0), pat(32, 1, 32), pat(32, 3, 1), pat(32, 5, 9), pat(48, 13, 2)),
-    (pat(32, 17, 4), pat(32, 19, 6), pat(32, 23, 8), pat(32, 29, 10), pat(48, 31, 12)),
+cases = [  # (ss_fr, ss_ml, ss_hq, ss_mce, ss_nt, ss_p)
+    (pat(32, 1, 0), pat(32, 1, 32), pat(32, 41, 7), pat(32, 3, 1), pat(32, 5, 9), pat(48, 13, 2)),
+    (pat(32, 17, 4), pat(32, 19, 6), pat(32, 43, 9), pat(32, 23, 8), pat(32, 29, 10), pat(48, 31, 12)),
 ]
 print("struct layerv { const char *inner, *outer; };")
 print("static const struct layerv layer_vectors[] = {")
-for ss_fr, ss_ml, ss_mce, ss_nt, ss_p in cases:
-    print(f'    {{"{inner(ss_fr, ss_ml, hdr, bind).hex()}",\n     "{outer(ss_mce, ss_nt, ss_p, hdr, bind).hex()}"}},')
+for ss_fr, ss_ml, ss_hq, ss_mce, ss_nt, ss_p in cases:
+    print(f'    {{"{inner(ss_fr, ss_ml, ss_hq, hdr, bind).hex()}",\n     "{outer(ss_mce, ss_nt, ss_p, hdr, bind).hex()}"}},')
 print("};")
 key = pat(32, 37, 1)
 print("struct oblockv { unsigned nonce; unsigned long long ctr; const char *hex; };")

@@ -11,7 +11,7 @@
 [![C11, libc only](https://img.shields.io/badge/C11-libc%20only-A8B9CC?logo=c&logoColor=white)](#building-from-source)
 [![License: MIT](https://img.shields.io/github/license/RegulusArms/pnp)](LICENSE)
 
-**Version 0.1.1-alpha.17**: early alpha. See [Installing](#installing).
+**Version 0.1.2-alpha.0**: early alpha. See [Installing](#installing).
 
 **Two experimental cryptography and communications suites in one tool, one for each of two futures:**
 
@@ -19,7 +19,7 @@
   MACs, finite signing material and kill notices. Its security is a probability bound that no amount of computing
   changes.
 - **PNP Remote, for a world where computational security is degrading over time.** For people who can't meet:
-  four post-quantum key encapsulations and ECDH P-384 in two layers (Classic McEliece, FrodoKEM, ML-KEM,
+  five post-quantum key encapsulations and ECDH P-384 in two layers (Classic McEliece, FrodoKEM, ML-KEM, HQC-256,
   sntrup1277, ECDH P-384), and every signature made three times, hash-based (SLH-DSA), lattice-based (ML-DSA-87) and
   ECDSA P-384, so that recovering a file or forging a signature costs as much as possible. Computationally secure only, never part of the P = NP claim.
 
@@ -340,12 +340,14 @@ classical leg moved from Curve25519 to P-384 (ECDH and ECDSA), following the NSA
 OpenSSH's new default. The sender's identity and signature are sealed inside every package, so an observer can't tell
 who sent a package or what kind it is ([docs/remote.md](docs/remote.md#remote-v3-hard-to-trace-hard-to-fake-hard-to-break)).
 Remote v1 and v2 were retired in 0.1.1-alpha.13 and 0.1.1-alpha.17: pnp refuses their files, saying so, and their
-formats stay described in [docs/old/](docs/old/).
+formats stay described in [docs/old/](docs/old/). In 0.1.2-alpha.0 HQC-256 (codes, like McEliece, but quasi-cyclic and
+with its own code) joined FrodoKEM and ML-KEM in the inner layer, so that layer no longer rests on lattices alone;
+the layout changed in place, and pnp refuses Remote v3 files made before it, saying so.
 
-- **Five key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024, sntrup1277, ECDH
-  P-384): codes, three kinds of lattice and an elliptic curve, so one breakthrough isn't enough. The largest instances on offer (a 1.4 MB key each),
+- **Six key encapsulations combined** (Classic McEliece 8192128, FrodoKEM-1344, ML-KEM-1024, HQC-256, sntrup1277,
+  ECDH P-384): two kinds of code, three kinds of lattice and an elliptic curve, so one breakthrough isn't enough. The largest instances on offer (a 1.4 MB key each),
   since in a P = NP world the instance's size is the only thing left that pushes back.
-- **Two layers, two processes** (since 0.1.1-alpha.15): FrodoKEM and ML-KEM key an inner layer (SHAKE256, ChaCha20),
+- **Two layers, two processes** (since 0.1.1-alpha.15): FrodoKEM, ML-KEM and HQC-256 key an inner layer (SHAKE256, ChaCha20),
   Classic McEliece, sntrup1277 and ECDH P-384 an outer one (BLAKE2b), each in processes of its own, so one coding mistake in a
   combiner or cipher, or one memory bug, exposes one layer at most. An optional cross-check build (`make xcheck`,
   never packaged) redoes every Remote computation with liboqs and OpenSSL and stops on any difference
@@ -562,7 +564,7 @@ building from source is the safest way to get pnp:
    hard, and neither touches a Native one-time pad: the optional passphrase lock (`--protect`: src/protect.c,
    kdf.c, blake2b.c, chacha20.c), which only ever adds to the pad's protection, and PNP Remote (src/remote.c,
    rlayer.c, rlayer_outer.c, rcli.c, rsign.c, words.c, keccak.c, sha512.c, p384.c, mldsa.c, slhdsa.c, frodo.c,
-   mlkem.c, mceliece.c, sntrup.c), a separate
+   mlkem.c, hqc.c, mceliece.c, sntrup.c), a separate
    suite with its own file types. The
    interactive mode (src/tui.c) is the largest file but never touches key bytes: it only reads file headers to
    match files with keys and bundles, then calls the same functions as the command line.

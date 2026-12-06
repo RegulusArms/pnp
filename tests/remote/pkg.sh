@@ -44,7 +44,7 @@ check 'as a -q --to "$BAN" --identity Alice.pnp-id msg 2>"$T/err" &&
        ! grep -qF "$(head -c 141 "$RD/a/Alice.pnp-id.pub" | tail -c 64 | hexof)" "$T/pkg.hex" &&
        ! grep -qF "$(head -c 190 "$RD/a/Alice.pnp-id.pub" | tail -c 49 | hexof)" "$T/pkg.hex" &&
        ! grep -qF "$(tail -c 64 "$RD/a/Alice.pnp-id.pub" | hexof)" "$T/pkg.hex"' \
-    "--to: a package (PNPRE003, n + 62722 bytes), with the warning even under -q; the sender's name and keys (SLH-DSA, P-384, ML-DSA) nowhere in the clear"
+    "--to: a package (PNPRE003, n + 77143 bytes), with the warning even under -q; the sender's name and keys (SLH-DSA, P-384, ML-DSA) nowhere in the clear"
 check 'as a --bundle-info "$BAN" | grep -q "used by you: 1, left: 2"' "the sender records the key as used"
 for f in msg copy bad bad2; do cp "$RD/a/msg.pnp" "$RD/b/$f.pnp"; done
 flip_byte "$RD/b/bad.pnp" $((ENV + 5000))

@@ -622,10 +622,10 @@ static int make_bundle(const char *pub_path, const char *priv_path, uint8_t *hdr
         done += n;
     }
     for (uint32_t i = 0; i < count; i++) {
-        uint8_t *mce_pk = pk + RM_SET_MCE, *fr_pk = pk + RM_SET_FR, *ml_pk = pk + RM_SET_ML;
+        uint8_t *mce_pk = pk + RM_SET_MCE, *fr_pk = pk + RM_SET_FR, *ml_pk = pk + RM_SET_ML, *hq_pk = pk + RM_SET_HQ;
         uint8_t *nt_pk = pk + RM_SET_NT, *p_pk = pk + RM_SET_P;
         uint8_t *mce_sk = slot + RM_SLOT_MCE, *fr_sk = slot + RM_SLOT_FR, *ml_sk = slot + RM_SLOT_ML;
-        uint8_t *nt_sk = slot + RM_SLOT_NT, *p_sk = slot + RM_SLOT_P;
+        uint8_t *hq_sk = slot + RM_SLOT_HQ, *nt_sk = slot + RM_SLOT_NT, *p_sk = slot + RM_SLOT_P;
         if (pnp_rng_fill(rng, seed, PNP_MCE_SEED, err, errlen) < 0)
             goto out;
         if (pnp_mce_keygen(mce_pk, mce_sk, seed) < 0) {
@@ -647,6 +647,12 @@ static int make_bundle(const char *pub_path, const char *priv_path, uint8_t *hdr
 #ifdef PNP_XCHECK
         xc_keyset(XC_MLKEM, seed, PNP_MLKEM_KEYGEN_RND, ml_pk, ml_sk);
 #endif
+        if (pnp_rng_fill(rng, seed, PNP_HQC_KEYGEN_RND, err, errlen) < 0)
+            goto out;
+        if (pnp_hqc_keygen(hq_pk, hq_sk, seed) < 0) {
+            snprintf(err, errlen, "HQC key generation failed (out of memory?)");
+            goto out;
+        }
         struct rngc rc = {rng, 0, err, errlen}; /* sntrup1277 reads its bytes as the reference code does (sntrup.h) */
         pnp_sntrup_keypair(&PNP_SNTRUP1277, nt_pk, nt_sk, rng_cb, &rc);
         if (rc.failed)
@@ -662,11 +668,13 @@ static int make_bundle(const char *pub_path, const char *priv_path, uint8_t *hdr
         pnp_sha3_256(slot, mce_pk, PNP_MCE_PK);
         pnp_sha3_256(slot + 32, fr_pk, PNP_FRODO_PK);
         pnp_sha3_256(slot + 64, ml_pk, PNP_MLKEM_PK);
+        pnp_sha3_256(slot + 96, hq_pk, PNP_HQC_PK);
 #ifdef PNP_XCHECK
         xc_keyset(XC_P384, p_sk, PNP_P384_SK, p_pk, NULL);
         xc_sha3_256(slot, mce_pk, PNP_MCE_PK);
         xc_sha3_256(slot + 32, fr_pk, PNP_FRODO_PK);
         xc_sha3_256(slot + 64, ml_pk, PNP_MLKEM_PK);
+        xc_sha3_256(slot + 96, hq_pk, PNP_HQC_PK);
 #endif
         if (pp) {
             struct pnp_chacha20 c;
@@ -827,6 +835,12 @@ int rm_bundle_read(const char *path, struct rm_bundle *b, char *err, size_t errl
         bad_owner = rm_pub_get(&b->owner, hdr + PB_PUB) < 0;
         memcpy(b->for_fp, hdr + PB_FOR, RM_FP_LEN);
     }
+    if (b->count >= 1 && b->count <= RM_MAX_KEYS &&
+        (uint64_t)st.st_size == RM_BUNDLE_HDR + (uint64_t)b->count * RM_PRE_HQC_SET + RM_CSIG) {
+        snprintf(err, errlen, "%s: a Remote v3 bundle without HQC keys, refused: %s; ask its owner for a new one", path,
+                 RM_PRE_HQC_NOTE);
+        goto out;
+    }
     if (b->count < 1 || b->count > RM_MAX_KEYS || label[0] == 0 || label[0] > RM_LABEL_MAX ||
         memchr(label + 1, 0, label[0]) || (uint64_t)st.st_size != bundle_size(b->count) ||
         (drop && (b->days < 1 || b->days > RM_DROP_DAYS_MAX || b->grace > RM_GRACE_MAX || b->start < 0 ||
@@ -844,7 +858,7 @@ int rm_bundle_read(const char *path, struct rm_bundle *b, char *err, size_t errl
         rm_drop_window(b->start, b->days, b->count - 1, &first, &b->expires);
     }
     sig = malloc(RM_CSIG);
-    keys = malloc(PNP_SNTRUP1277_PK + PNP_P384_PK);
+    keys = malloc(PNP_HQC_PK + PNP_SNTRUP1277_PK + PNP_P384_PK);
     uint64_t signed_len = (uint64_t)st.st_size - RM_CSIG;
     if (!sig || !keys || hash_prefix(fd, signed_len, digest) < 0 || pread_full(fd, sig, RM_CSIG, signed_len) < 0) {
         fail(err, errlen, "can't read", path);
@@ -854,18 +868,22 @@ int rm_bundle_read(const char *path, struct rm_bundle *b, char *err, size_t errl
         snprintf(err, errlen, "%s: its owner's signature doesn't match (damaged or altered)", path);
         goto out;
     }
-    /* every key set's sntrup1277 key in its one encoding and P-384 key a point on the curve (docs/remote-format.md,
-     * "Reading a bundle"): the owner signed them, but an owner's mistake must not reach a sender */
+    /* every key set's HQC key with its padding bits zero, sntrup1277 key in its one encoding and P-384 key a point
+     * on the curve (docs/remote-format.md, "Reading a bundle"): the owner signed them, but an owner's mistake must
+     * not reach a sender */
     for (uint32_t i = 0; i < b->count; i++) {
-        uint64_t at = RM_BUNDLE_HDR + (uint64_t)i * RM_SET_PUB + RM_SET_NT;
-        if (pread_full(fd, keys, PNP_SNTRUP1277_PK + PNP_P384_PK, at) < 0) {
+        uint64_t at = RM_BUNDLE_HDR + (uint64_t)i * RM_SET_PUB + RM_SET_HQ;
+        if (pread_full(fd, keys, PNP_HQC_PK + PNP_SNTRUP1277_PK + PNP_P384_PK, at) < 0) {
             fail(err, errlen, "can't read", path);
             goto out;
         }
-        if (!pnp_sntrup_pk_ok(&PNP_SNTRUP1277, keys) || !pnp_p384_pk_ok(keys + PNP_SNTRUP1277_PK)) {
-            snprintf(err, errlen, "%s: key %u's %s: the bundle is refused", path, i + 1,
-                     pnp_p384_pk_ok(keys + PNP_SNTRUP1277_PK) ? "sntrup1277 key isn't in its one encoding"
-                                                              : "P-384 key isn't a point on the curve");
+        const uint8_t *nt = keys + PNP_HQC_PK, *pt = nt + PNP_SNTRUP1277_PK;
+        const char *bad = !pnp_hqc_pk_ok(keys)                     ? "HQC key has a padding bit set"
+                          : !pnp_sntrup_pk_ok(&PNP_SNTRUP1277, nt) ? "sntrup1277 key isn't in its one encoding"
+                          : !pnp_p384_pk_ok(pt)                    ? "P-384 key isn't a point on the curve"
+                                                                   : NULL;
+        if (bad) {
+            snprintf(err, errlen, "%s: key %u's %s: the bundle is refused", path, i + 1, bad);
             goto out;
         }
     }
@@ -915,6 +933,11 @@ int rm_bkey_read(const char *path, struct rm_bkey *k, uint8_t *states, size_t st
     } else {
         k->expires = (int32_t)get32(hdr + 28);
         memcpy(k->for_fp, hdr + 32, RM_FP_LEN);
+    }
+    if (k->count >= 1 && k->count <= RM_MAX_KEYS &&
+        (uint64_t)st.st_size == bkey_slots_at(k->count, k->prot) + (uint64_t)k->count * RM_PRE_HQC_SLOT) {
+        snprintf(err, errlen, "%s: a Remote v3 private bundle without HQC keys, refused: %s", path, RM_PRE_HQC_NOTE);
+        goto out;
     }
     if (k->count < 1 || k->count > RM_MAX_KEYS ||
         (k->drop && (k->days < 1 || k->days > RM_DROP_DAYS_MAX || k->grace > RM_GRACE_MAX || k->start < 0 ||
@@ -1151,7 +1174,7 @@ static int inputs_open(const char *const *in_paths, int nin, int *fds, uint64_t 
 
 int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen)
 {
-    uint8_t h[RM_MAGIC_LEN + RM_ID_LEN + 4], nb[8];
+    uint8_t h[RM_MAGIC_LEN + RM_ID_LEN + 4], nb[8], ob[8];
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return fail(err, errlen, "can't open", path);
@@ -1159,7 +1182,8 @@ int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen)
     memset(p, 0, sizeof *p);
     int got = pread_full(fd, h, RM_MAGIC_LEN, 0) == 0; /* the magic alone first: a short retired file is named too */
     int ok = got && fstat(fd, &st) == 0 && pread_full(fd, h, sizeof h, 0) == 0 &&
-             !memcmp(h, RM_MAGIC_ENV, RM_MAGIC_LEN) && pread_full(fd, nb, 8, RM_PKG_HDR - 8) == 0;
+             !memcmp(h, RM_MAGIC_ENV, RM_MAGIC_LEN) && pread_full(fd, nb, 8, RM_PKG_HDR - 8) == 0 &&
+             pread_full(fd, ob, 8, RM_PRE_HQC_N_AT) == 0;
     close(fd);
     if (!ok) {
         const char *note = NULL, *old = got ? rm_retired(h, RM_MAGIC_LEN, &note) : NULL;
@@ -1172,6 +1196,12 @@ int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen)
     memcpy(p->bundle_id, h + 8, RM_ID_LEN);
     p->idx = get32(h + 24);
     p->n = get64(nb);
+    uint64_t on = get64(ob);
+    if ((uint64_t)st.st_size != RM_BODY + p->n && on >= RM_PKG_MIN_N && on <= RM_PKG_MAX_N &&
+        (uint64_t)st.st_size == RM_PRE_HQC_BODY + on) {
+        snprintf(err, errlen, "%s: a Remote v3 package without an HQC ciphertext, refused: %s", path, RM_PRE_HQC_NOTE);
+        return -1;
+    }
     if (p->n < RM_PKG_MIN_N || p->n > RM_PKG_MAX_N || (uint64_t)st.st_size != RM_BODY + p->n) {
         snprintf(err, errlen, "%s: a damaged or incomplete remote package", path);
         return -1;
@@ -1519,6 +1549,7 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
     pnp_sha3_256(tail, pk + RM_SET_MCE, PNP_MCE_PK);
     pnp_sha3_256(tail + 32, pk + RM_SET_FR, PNP_FRODO_PK);
     pnp_sha3_256(tail + 64, pk + RM_SET_ML, PNP_MLKEM_PK);
+    pnp_sha3_256(tail + 96, pk + RM_SET_HQ, PNP_HQC_PK);
     memcpy(tail + RM_PKH, pk + RM_SET_NT, PNP_SNTRUP1277_PK + PNP_P384_PK);
     /* the clear header, with the encapsulations: each layer's, made in its own process */
     memset(hdr, 0, RM_PKG_HDR);
@@ -1538,11 +1569,11 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
     if (getenv("PNP_TEST_LAYER_SCAN"))
         rl_scan(lp, "start");
 #endif
-    /* inner: FrodoKEM's and ML-KEM's keys in, their ciphertexts out (the clear header holds them in that order);
-     * outer: McEliece's key, then sntrup1277's and P-384's, in; McEliece's ciphertext || sntrup1277's || the
+    /* inner: FrodoKEM's, ML-KEM's and HQC's keys in, their ciphertexts out (the clear header holds them in that
+     * order); outer: McEliece's key, then sntrup1277's and P-384's, in; McEliece's ciphertext || sntrup1277's || the
      * ephemeral P-384 key out (the clear header has the inner ones between McEliece's and the rest) */
-    int r = rl_call(lp, RL_INNER, RL_ENCAPS, pk + RM_SET_FR, PNP_FRODO_PK + PNP_MLKEM_PK, NULL, 0, hdr + RM_H_FR,
-                    PNP_FRODO_CT + PNP_MLKEM_CT, NULL, err, errlen);
+    int r = rl_call(lp, RL_INNER, RL_ENCAPS, pk + RM_SET_FR, RL_IPK, NULL, 0, hdr + RM_H_FR, RL_ICT, NULL, err,
+                    errlen);
     if (r == 0)
         r = rl_call(lp, RL_OUTER, RL_ENCAPS, pk + RM_SET_MCE, PNP_MCE_PK, pk + RM_SET_NT,
                     PNP_SNTRUP1277_PK + PNP_P384_PK, octs, sizeof octs, NULL, err, errlen);

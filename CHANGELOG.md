@@ -2,6 +2,25 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.2-alpha.0
+
+HQC-256 joins Remote v3's inner layer, beside FrodoKEM and ML-KEM. Bundles, drop bundles and packages change layout
+(their magics stay the same): those made by 0.1.1-alpha.17 are refused with a message saying so, and only
+0.1.1-alpha.17 reads them. Identities, fingerprints and signatures are unchanged. Correspondents make new bundles.
+
+- **HQC-256** (Hamming Quasi-Cyclic, NIST's fifth post-quantum KEM, its security resting on decoding random
+  quasi-cyclic codes): the inner layer no longer rests on lattices alone. Against a quantum attacker a package now
+  needs lattices, Goppa codes and quasi-cyclic codes all broken. Written to the HQC team's specification of
+  2026-10-12 (FIPS 207 isn't published yet; if it differs, the layout changes again) and checked against their
+  reference implementation's 100 known-answer vectors and its Reed-Solomon vectors, including words with more errors
+  than the code corrects. Its private key is the specification's 32-byte seed. Every HQC key in a bundle is checked
+  to have its unused padding bits zero (the specification defines no key check; this one is pnp's own).
+- **Sizes:** each key in a bundle is 1,390,265 bytes (+7,237), each slot in a private bundle 67,227 (+64), and a
+  package's overhead 77,143 bytes (+14,421: HQC's ciphertext). Encrypting and decrypting take about 0.1 s more.
+- For developers: `tests/hqc_vectors.py` turns the HQC team's vector files into `tests/hqc_vectors.h` (run by hand
+  with the reference repository's path). The cross-check build takes HQC's secret from pnp's own code, as it does
+  sntrup1277's: liboqs 0.16.0 has the specification's older 2025-08-22 version.
+
 ## 0.1.1-alpha.17
 
 Remote v3 replaces Remote v2. Every Remote file changes: identities, bundles, drop bundles, packages and signatures

@@ -275,10 +275,12 @@ int xc_encaps(struct xc_layer *x, int role, const uint8_t *pks, const struct xc_
         if (OQS_KEM_ml_kem_1024_encaps(ct, x->ss[1], pks + PNP_FRODO_PK) != OQS_SUCCESS ||
             differs("encaps-mlkem", cts + PNP_FRODO_CT, ct, PNP_MLKEM_CT) || differs("encaps-mlkem", ss + 48, x->ss[1], 32))
             return disagree(err, errlen, "ML-KEM encapsulation", role);
-        if (!replay_done())
+        if (replay_short || replay_n - replay_at != PNP_HQC_ENCAPS_RND) /* what's left: HQC's m || salt */
             return disagree(err, errlen, "random bytes used", role);
+        memcpy(x->ss[2], ss + 96, 32); /* HQC: pnp's own (xcheck.h) */
         digest("SHA3-256", x->pkh[1], 32, pks, PNP_FRODO_PK, NULL, 0);
         digest("SHA3-256", x->pkh[2], 32, pks + PNP_FRODO_PK, PNP_MLKEM_PK, NULL, 0);
+        digest("SHA3-256", x->pkh[3], 32, pks + PNP_FRODO_PK + PNP_MLKEM_PK, PNP_HQC_PK, NULL, 0);
     } else {
         if (OQS_KEM_classic_mceliece_8192128_encaps(ct, x->ss[0], pks) != OQS_SUCCESS ||
             differs("encaps-mceliece", cts, ct, PNP_MCE_CT) || differs("encaps-mceliece", ss, x->ss[0], 32))
@@ -319,6 +321,8 @@ int xc_decaps(struct xc_layer *x, int role, const uint8_t *sks, const uint8_t *h
         if (OQS_KEM_ml_kem_1024_decaps(x->ss[1], hdr + RM_H_ML, sks + PNP_FRODO_SK) != OQS_SUCCESS ||
             differs("decaps-mlkem", ss + 48, x->ss[1], 32))
             return disagree(err, errlen, "ML-KEM decapsulation", role);
+        memcpy(x->ss[2], ss + 96, 32); /* HQC: pnp's own (xcheck.h); its private key is a seed, so its pkh has no
+                                        * public key to be checked against here */
     } else {
         /* pnp's McEliece private key keeps the support, liboqs's keeps control bits: liboqs makes its own from the
          * delta pnp stored (the seed of the attempt that succeeded), and its public key must hash to the slot's */
@@ -357,21 +361,22 @@ int xc_decaps(struct xc_layer *x, int role, const uint8_t *sks, const uint8_t *h
 int xc_keys(struct xc_layer *x, int role, const uint8_t *hdr, const uint8_t *bind, const uint8_t *k, char *err,
             size_t errlen)
 {
-    const uint8_t *pkh = bind; /* SHA3-256 of McEliece's, FrodoKEM's and ML-KEM's keys */
+    const uint8_t *pkh = bind; /* SHA3-256 of McEliece's, FrodoKEM's, ML-KEM's and HQC's keys */
     if (!x->have_ss)
         return disagree(err, errlen, "secrets (none to check)", role);
-    if (x->have_pkh && (role == RL_INNER ? differs("pkh", pkh + 32, x->pkh[1], 64) : differs("pkh", pkh, x->pkh[0], 32)))
+    if (x->have_pkh && (role == RL_INNER ? differs("pkh", pkh + 32, x->pkh[1], 96) : differs("pkh", pkh, x->pkh[0], 32)))
         return disagree(err, errlen, "public key hashes", role);
     if (role == RL_INNER) {
-        static uint8_t in[19 + 64 + RM_PKG_HDR + 64];
+        static uint8_t in[19 + 96 + RM_PKG_HDR + 96];
         size_t n = 0;
         memcpy(in, "PNP Remote v3 inner", 19), n = 19;
         memcpy(in + n, x->ss[0], 32), n += 32;
         memcpy(in + n, x->ss[1], 32), n += 32;
+        memcpy(in + n, x->ss[2], 32), n += 32;
         memcpy(in + n, hdr, RM_PKG_HDR), n += RM_PKG_HDR;
-        memcpy(in + n, pkh + 32, 64), n += 64;
+        memcpy(in + n, pkh + 32, 96), n += 96;
         digest("SHAKE256", x->k, 128, in, n, NULL, 0);
-        OPENSSL_cleanse(in, 19 + 64);
+        OPENSSL_cleanse(in, 19 + 96);
         x->k[47] &= 0x7f, x->k[63] &= 0x7f, x->k[95] &= 0x7f, x->k[111] &= 0x7f; /* mac_key_fix: k, s below 2^127 */
         if (differs("keys-inner", k, x->k, RL_IKEYS))
             return disagree(err, errlen, "keys (SHAKE256 combiner)", role);
