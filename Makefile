@@ -53,8 +53,8 @@ ALL_LDFLAGS := $(HARDEN_LD) -pthread $(LDFLAGS) -lm
 REMOTE_SRC := src/remote.c src/rlayer.c src/rlayer_outer.c src/rsign.c src/words.c src/rcli.c src/keccak.c src/sha512.c src/p384.c src/mldsa.c src/sntrup.c src/slhdsa.c src/frodo.c src/mlkem.c src/hqc.c src/mceliece.c
 REMOTE_HDR := src/remote.h src/rlayer.h src/rsign.h src/words.h src/rcli.h src/keccak.h src/sha512.h src/p384.h src/mldsa.h src/sntrup.h src/slhdsa.h src/frodo.h src/mlkem.h src/hqc.h src/mceliece.h
 GROUP_SRC := src/group.c src/courier.c src/uss.c src/meeting.c src/gmsg.c src/kill.c src/gcli.c src/gmeet.c
-SRC := src/main.c src/tui.c src/keys.c src/format.c src/sandbox.c src/progress.c src/rng.c src/fileio.c src/mac.c src/protect.c src/kdf.c src/blake2b.c src/chacha20.c $(GROUP_SRC) $(REMOTE_SRC)
-HDR := src/group.h src/courier.h src/uss.h src/meeting.h src/gmsg.h src/kill.h src/gcli.h src/pnp.h src/sandbox.h src/keys.h src/progress.h src/format.h src/rng.h src/fileio.h src/mac.h src/protect.h src/kdf.h src/blake2b.h src/chacha20.h $(REMOTE_HDR) build/wordlist.h
+SRC := src/main.c src/tui.c src/drives.c src/keys.c src/format.c src/sandbox.c src/progress.c src/rng.c src/fileio.c src/mac.c src/protect.c src/kdf.c src/blake2b.c src/chacha20.c $(GROUP_SRC) $(REMOTE_SRC)
+HDR := src/drives.h src/group.h src/courier.h src/uss.h src/meeting.h src/gmsg.h src/kill.h src/gcli.h src/pnp.h src/sandbox.h src/keys.h src/progress.h src/format.h src/rng.h src/fileio.h src/mac.h src/protect.h src/kdf.h src/blake2b.h src/chacha20.h $(REMOTE_HDR) build/wordlist.h
 KDF_SRC := src/kdf.c src/blake2b.c src/chacha20.c
 
 .PHONY: all xcheck xcheck-test test sanitize analyze analyze-cppcheck analyze-scan-build install install-udev uninstall deb clean fuzz fuzz-run

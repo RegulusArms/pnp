@@ -50,7 +50,7 @@ check 'as b --remote-verify note.pnp-rsig.txt >"$T/out" 2>"$T/err" && cmp -s "$T
 check '{ echo "Forwarded:"; sed "s/\$/\r/; s/^Meet.*/& /" "$RD/b/note.pnp-rsig.txt"; echo "-- sent from a phone"; } >"$RD/b/mailed" &&
        as b -q --remote-verify mailed >"$T/out" && cmp -s "$T/out" <(cat "$T/want"; echo)' \
     "a signed message survives CRLF line ends, trailing blanks and text around it (mail, chat)"
-check 'sed "s/usual/other/" "$RD/b/note.pnp-rsig.txt" >"$RD/b/m2" && ! as b -q --remote-verify m2 >"$T/out" 2>"$T/err" &&
+check 'sed "s/^Meet at the usual/Meet at the other/" "$RD/b/note.pnp-rsig.txt" >"$RD/b/m2" && ! as b -q --remote-verify m2 >"$T/out" 2>"$T/err" &&
        grep -q "doesn.t match the message" "$T/err" && [[ ! -s "$T/out" ]]' \
     "a changed word fails the signature, and the message isn't printed"
 check 'sed "s/^Signer: Alice/Signer: Bob/" "$RD/b/note.pnp-rsig.txt" >"$RD/b/m3" && ! as b -q --remote-verify m3 2>"$T/err" &&

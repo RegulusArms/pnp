@@ -216,7 +216,8 @@ the one exception: each gets a folder ([below](#groups-on-a-code-cylinder)).
 ├── photo.jpg.pnp.key            a whole key
 ├── report.pdf.pnp.key.1         a share (--shares), if this drive holds one
 ├── SHA256SUMS                   your checksum list, if you keep one (above)
-└── pnp-group-<ID>/              a pair or group (-g2, -g3... after re-meetings)
+├── pnp-group-<ID>/              a pair or group (-g2, -g3... after re-meetings)
+└── pnp-remote/                  PNP Remote's identities, trust and records (below)
 ```
 
 - **Only the top of the drive is searched.** To find the key for a `.pnp` file, the interactive mode looks at the
@@ -230,6 +231,12 @@ the one exception: each gets a folder ([below](#groups-on-a-code-cylinder)).
   then renamed into place. A key name you can see therefore always holds a complete key. A hidden leftover from a
   power cut or a pulled cable holds no usable key; `pnp --verify` lists any it finds.
 - **The list of known drives isn't on the drive.** It lives on the computer, in `~/.local/state/pnp/drives`.
+- **PNP Remote keeps its state here when the cylinder is selected** (the interactive mode's cylinder, or
+  `--cylinder` / `PNP_CYLINDER` on the command line): `pnp-remote/me/` (your private identities), `trusted/` (the
+  identities you trust), `bundles/` (your private bundles and drop bundles), `spent/` (the keys you've sent with)
+  and `drops`. The computer's state folder isn't used for them, and another computer sees the same trust. Computational
+  security only, like all of Remote; see [remote.md](remote.md#on-the-code-cylinder). Never copy an old backup of
+  `pnp-remote/` back: it would un-spend keys and bring destroyed ones back.
 - **With `--key-out` you choose the folder.** On the command line, keys go wherever you point `--key-out`,
   subfolders included. Only the interactive mode's search is limited to the top.
 

@@ -289,7 +289,9 @@ static void usage(FILE *f)
             "       pnp --remote-drop N --identity MY.pnp-id [--days D] [--start DATE] [--grace G]\n"
             "       pnp --to DROP.pnp-drop [--identity MY.pnp-id | --forget-identity] [--reply N] [--notice F] FILE...\n"
             "       pnp --retire-drop NAME.pnp-drop.key [--keys N|N-M] | --drop-notice DROP.pnp-drop --identity ID\n"
-            "                                    Remote v2 (Remote v1 was retired in 0.1.1-alpha.13)\n"
+            "       ... [--cylinder PATH]       with any of these (and -d of a remote package): trust, spent keys\n"
+            "                                    and new private files on that code cylinder (or PNP_CYLINDER)\n"
+            "                                    Remote v3 (v1 and v2 were retired in 0.1.1-alpha.13 and .17)\n"
             "                                    PNP Remote, for people who can't meet: COMPUTATIONAL SECURITY\n"
             "                                    only, never part of the P = NP claim (man pnp: PNP REMOTE)\n"
             "\n"
@@ -2493,7 +2495,7 @@ static int parse_int(const char *opt, const char *s, long lo, long hi, long *v)
 int main(int argc, char **argv)
 {
     enum { OPT_SOURCES = 256, OPT_KEY_OUT, OPT_SHARES, OPT_PROTECT, OPT_KDF_MEMORY, OPT_PASSFILE, OPT_GEN, OPT_VERIFY, OPT_STRICT,
-           OPT_FORMAT, OPT_SIZE, OPT_KEY_FORM, OPT_HIDE, OPT_HIDDEN_KEY_OUT, OPT_DECOY, OPT_AT, OPT_CHECK };
+           OPT_FORMAT, OPT_SIZE, OPT_KEY_FORM, OPT_HIDE, OPT_HIDDEN_KEY_OUT, OPT_DECOY, OPT_AT, OPT_CHECK, OPT_CYLINDER };
     static const struct option opts[] = {
         {"decrypt", no_argument, NULL, 'd'},         {"key", required_argument, NULL, 'k'},
         {"output", required_argument, NULL, 'o'},    {"force", no_argument, NULL, 'f'},
@@ -2508,7 +2510,7 @@ int main(int argc, char **argv)
         {"size", required_argument, NULL, OPT_SIZE},     {"key-form", required_argument, NULL, OPT_KEY_FORM},
         {"hide", required_argument, NULL, OPT_HIDE},     {"hidden-key-out", required_argument, NULL, OPT_HIDDEN_KEY_OUT},
         {"decoy", required_argument, NULL, OPT_DECOY},   {"at", required_argument, NULL, OPT_AT},
-        {"check-against", required_argument, NULL, OPT_CHECK},
+        {"check-against", required_argument, NULL, OPT_CHECK}, {"cylinder", required_argument, NULL, OPT_CYLINDER},
         {NULL, 0, NULL, 0},
     };
     int dec = 0, verify = 0, force = 0, verbose = 0, sources = 0, shares = 0, nkeys = 0, nkey_outs = 0, gen = 0, kdf_set = 0, c;
@@ -2581,7 +2583,7 @@ int main(int argc, char **argv)
         return ret;
     }
     char *keys[MAX_SHARES], *key_outs[MAX_SHARES];
-    const char *out_opt = NULL;
+    const char *out_opt = NULL, *cylinder = NULL;
 
     while ((c = getopt_long(argc, argv, "dk:o:fqvVh", opts, NULL)) != -1) {
         switch (c) {
@@ -2676,6 +2678,7 @@ int main(int argc, char **argv)
         case 'q': quiet = 1; break;
         case 'v': verbose = 1; break;
         case OPT_SOURCES: sources = 1; break;
+        case OPT_CYLINDER: cylinder = optarg; break;
         case 'V':
             printf("pnp %s\n", PNP_VERSION);
 #ifdef PNP_XCHECK
@@ -2786,8 +2789,16 @@ int main(int argc, char **argv)
     /* a PNP Remote package: rcli.c decrypts (or checks) it, with the layer processes started now, before the
      * private bundle is read or its passphrase typed (the peek reads only the clear header's magic) */
     int remote = dec && pnp_is_remote_package(argv[optind]);
-    if (remote)
+    if (cylinder && !remote) {
+        say("--cylinder goes with PNP Remote: its commands, and decrypting a remote package");
+        return 2;
+    }
+    if (remote) { /* the code cylinder holding the trusted identities and the private bundles (rcli.c) */
+        const char *env = getenv("PNP_CYLINDER");
+        if (pnp_remote_set_cylinder(cylinder ? cylinder : env && *env ? env : NULL, 1) < 0)
+            return 2;
         pnp_layers_boot(0);
+    }
     pnp_remote_sweep(quiet); /* drop keys whose time is over are destroyed at every run (rcli.c) */
     if (remote) {
         int ret = pnp_remote_decrypt(argv[optind], keys, nkeys, out_opt, force, po.passfile, verify);

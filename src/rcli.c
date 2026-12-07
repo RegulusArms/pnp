@@ -1,14 +1,23 @@
 /* The command line for PNP Remote (rcli.h; docs/remote.md): identities, trust, key bundles, remote packages.
  *
- * State, under $XDG_STATE_HOME/pnp (~/.local/state/pnp), folders 0700 and files 0600:
- *   identities/FINGERPRINT.pnp-id.pub   identities the user has confirmed (--trust); nothing is trusted otherwise
- *   remote/BUNDLEID                     the sender's record of the bundle's keys: one byte per key, 1 once used
- *   drops                               the private drop bundles made here (one path per line): their keys are
- *                                       destroyed when their time is over, checked at every run (pnp_remote_sweep)
+ * State, in one of two stores, folders 0700 and files 0600:
+ *   - with a code cylinder selected (--cylinder PATH or PNP_CYLINDER on the command line; the chosen cylinder in the
+ *     interactive mode), PATH/pnp-remote, and none of these on the machine (docs/remote.md "On the code cylinder"):
+ *       me/FILE                             private identities made with it selected
+ *       trusted/FINGERPRINT.pnp-id.pub      identities the user has confirmed (--trust); nothing is trusted otherwise
+ *       bundles/FILE                        private bundles and private drop bundles made with it selected
+ *       spent/BUNDLEID                      the sender's record of the bundle's keys: one byte per key, 1 once used
+ *       drops                               the private drop bundles made with it selected, one path per line (relative
+ *                                           to PATH when on the cylinder, so it works wherever the drive is mounted)
+ *   - otherwise $XDG_STATE_HOME/pnp (~/.local/state/pnp): identities/ (= trusted/), remote/ (= spent/) and drops;
+ *     private files go where they're written (the current folder, or -o).
+ * Their drop keys are destroyed when their time is over, checked at every run (pnp_remote_sweep: the machine's list,
+ * and the cylinder's when one is selected).
  * Every remote encrypt and decrypt prints the warning (rm_warning), whatever -q says. */
 #define _GNU_SOURCE
 #include "rcli.h"
 
+#include "drives.h"
 #include "fileio.h"
 #include "group.h"
 #include "keccak.h"
@@ -26,6 +35,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -119,23 +129,70 @@ int pnp_remote_needs_layers(int argc, char **argv)
     return 0;
 }
 
-/* ---- state folders ---- */
+/* ---- state folders: the cylinder's store or the machine's ---- */
 
-/* $XDG_STATE_HOME/pnp/sub (or ~/.local/state/pnp/sub), created 0700 as needed; malloc'd, or NULL */
-static char *state_dir(const char *sub)
+static char *g_cyl; /* the code cylinder's folder (absolute), or NULL: the machine's state folder */
+
+int pnp_remote_set_cylinder(const char *path, int check)
+{
+    free(g_cyl);
+    g_cyl = NULL;
+    if (!path || !*path)
+        return 0;
+    struct stat st;
+    char *abs = realpath(path, NULL);
+    if (!abs || stat(abs, &st) < 0 || !S_ISDIR(st.st_mode)) {
+        say("code cylinder %s: %s (is the drive mounted?)", path, abs ? "not a folder" : strerror(errno));
+        free(abs);
+        return -1;
+    }
+    if (check) { /* as the interactive mode does (drives.c): a known name on an unknown drive is said loudly */
+        char uuid[64];
+        const char *slash = strrchr(abs, '/'), *label = slash && slash[1] ? slash + 1 : abs;
+        pnp_drive_uuid(abs, uuid, sizeof uuid);
+        int known = uuid[0] ? pnp_drive_known(label, uuid) : 1;
+        if (known < 0)
+            say("WARNING: %s is NOT the drive called %s that pnp used before (its filesystem UUID is different): "
+                "someone may have swapped it for theirs. Don't go on unless you know why (a second key drive, a "
+                "backup).", abs, label);
+        else if (!known)
+            pnp_drive_remember(uuid, label); /* trusted on first use, as a drive keys are written to */
+    }
+    g_cyl = abs;
+    return 0;
+}
+
+/* the store's name for a folder: the machine store's names are older (identities, remote) */
+static const char *store_sub(const char *sub)
+{
+    if (!g_cyl)
+        return sub;
+    return !strcmp(sub, "identities") ? "trusted" : !strcmp(sub, "remote") ? "spent" : sub;
+}
+
+/* the store's folder sub, without making anything (for reading: a run that never used PNP Remote leaves no trace);
+ * malloc'd, or NULL */
+static char *state_path(const char *sub)
 {
     const char *x = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
-    char base[4096];
-    if (x && *x)
-        snprintf(base, sizeof base, "%s", x);
-    else if (home && *home)
-        snprintf(base, sizeof base, "%s/.local/state", home);
-    else
-        return NULL;
     char *p;
-    if (asprintf(&p, "%s/pnp/%s", base, sub) < 0)
+    sub = store_sub(sub);
+    if (g_cyl)
+        return asprintf(&p, "%s/pnp-remote/%s", g_cyl, sub) < 0 ? NULL : p;
+    if (x && *x)
+        return asprintf(&p, "%s/pnp/%s", x, sub) < 0 ? NULL : p;
+    if (home && *home)
+        return asprintf(&p, "%s/.local/state/pnp/%s", home, sub) < 0 ? NULL : p;
+    return NULL;
+}
+
+/* the same, created 0700 as needed (every missing level, as mkdir -p would: the XDG state folder, pnp's own and the
+ * cylinder's pnp-remote are private); malloc'd, or NULL */
+static char *state_dir(const char *sub)
+{
+    char *p = state_path(sub);
+    if (!p)
         return NULL;
-    /* every missing level, as mkdir -p would (0700: the XDG state folder and pnp's own are private) */
     for (char *s = p + 1;; s++) {
         if (*s == '/' || !*s) {
             char c = *s;
@@ -152,16 +209,65 @@ static char *state_dir(const char *sub)
     return p;
 }
 
-/* the same path without making anything (for reading: a run that never used PNP Remote leaves no trace) */
-static char *state_path(const char *sub)
+/* how messages name the store */
+static const char *store_name(void)
 {
-    const char *x = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
-    char *p;
-    if (x && *x)
-        return asprintf(&p, "%s/pnp/%s", x, sub) < 0 ? NULL : p;
-    if (home && *home)
-        return asprintf(&p, "%s/.local/state/pnp/%s", home, sub) < 0 ? NULL : p;
-    return NULL;
+    static char n[PATH_MAX + 64];
+    if (g_cyl)
+        snprintf(n, sizeof n, "the code cylinder's pnp-remote folder (%s/pnp-remote)", g_cyl);
+    else
+        snprintf(n, sizeof n, "pnp's state folder (~/.local/state/pnp)");
+    return n;
+}
+
+/* where a new private file goes: -o if given, else the cylinder store's folder sub (made), else NULL (the current
+ * folder); malloc'd when it isn't -o, and *dyn says so */
+static const char *private_dir(const char *out, const char *sub, char **dyn)
+{
+    *dyn = NULL;
+    if (out || !g_cyl)
+        return out;
+    return *dyn = state_dir(sub);
+}
+
+/* a file named on the command line: as given if there is one, else (a bare name, with a cylinder selected) the one in
+ * the cylinder store's folder sub, as given or with ext added. The result lives until the fourth call after. */
+static const char *on_cylinder(const char *name, const char *sub, const char *ext)
+{
+    static char buf[4][PATH_MAX];
+    static int next;
+    struct stat st;
+    if (!name || !g_cyl || strchr(name, '/') || !strcmp(name, "-") || lstat(name, &st) == 0)
+        return name;
+    char *b = buf[next++ % 4];
+    for (int i = 0; i < 2; i++) {
+        if (snprintf(b, PATH_MAX, "%s/pnp-remote/%s/%s%s", g_cyl, sub, name, i ? ext : "") < PATH_MAX &&
+            stat(b, &st) == 0 && S_ISREG(st.st_mode))
+            return b;
+    }
+    return name;
+}
+
+/* says which store is in use, once a cylinder is selected (not with -q) */
+static void cylinder_note(void)
+{
+    if (g_cyl)
+        note("code cylinder %s: PNP Remote's identities, trust and spent keys are kept in its pnp-remote folder, "
+             "not in this computer's ~/.local/state/pnp", g_cyl);
+}
+
+/* a new private bundle's path: FILE.key beside the public one (-o, or the current folder), or in the cylinder
+ * store's bundles/ when a cylinder is selected and no -o; malloc'd, or NULL */
+static char *private_file(const char *out, const char *file)
+{
+    char *dyn, *p = NULL;
+    const char *dir = private_dir(out, "bundles", &dyn);
+    if ((out || !g_cyl || dir) && asprintf(&p, "%s%s%s.key", dir ? dir : "", dir ? "/" : "", file) < 0)
+        p = NULL;
+    if (!p)
+        say("can't make %s", store_name());
+    free(dyn);
+    return p;
 }
 
 static void hex(const uint8_t *b, size_t n, char *out)
@@ -379,8 +485,16 @@ static int cmd_identity(const char *name, const struct ropts *o)
     int ret = 1;
     name_part(name, part, sizeof part);
     snprintf(file, sizeof file, "%s.pnp-id", part);
-    char *priv = join(o->out, file), *pub = NULL;
-    if (!priv || asprintf(&pub, "%s.pub", priv) < 0)
+    /* the private half on the cylinder when one is selected (and no -o), the public half here, to hand out */
+    char *pdir, *priv = NULL, *pub = NULL;
+    const char *dir = private_dir(o->out, "me", &pdir);
+    if (g_cyl && !dir) {
+        say("can't make %s", store_name());
+        goto out0;
+    }
+    priv = join(dir, file);
+    free(pdir);
+    if (!priv || asprintf(&pub, "%s.pub", o->out || !g_cyl ? priv : file) < 0)
         goto out0;
     if (pnp_rng_start(&rng, o->verbose, "identity key") < 0)
         goto out0;
@@ -573,7 +687,7 @@ static int keep_trusted(const struct rm_id *id)
     rm_id_fp(id, fp);
     hex(fp, RM_FP_LEN, h);
     if (!dir || asprintf(&dest, "%s/%s.pnp-id.pub", dir, h) < 0)
-        say("can't make pnp's state folder (~/.local/state/pnp)");
+        say("can't make %s", store_name());
     else if (rm_id_write_pub(id, dest, 1, err, sizeof err) < 0 || chmod(dest, 0600) < 0)
         say("%s", err[0] ? err : strerror(errno));
     else
@@ -698,7 +812,7 @@ static int cmd_keygen(long count, const struct ropts *o)
     name_part(forid->label, fpn, sizeof fpn);
     snprintf(file, sizeof file, "%s-for-%s-%s.pnp-bundle", op, fpn, tag);
     pub = join(o->out, file);
-    if (!pub || asprintf(&priv, "%s.key", pub) < 0)
+    if (!pub || !(priv = private_file(o->out, file)))
         goto out;
     if (o->po.on && pnp_protect_make(&pp, key, &o->po, "the private bundle") < 0)
         goto out;
@@ -730,14 +844,18 @@ out:
 
 /* ---- drop bundles ---- */
 
-/* remembers a private drop bundle (its absolute path) so its keys are destroyed on time; -1 after saying why */
+/* remembers a private drop bundle so its keys are destroyed on time: in the store's list, by its absolute path, or
+ * relative to the cylinder when it's on the cylinder selected (the drive may be mounted elsewhere next time); -1
+ * after saying why */
 static int drop_register(const char *priv)
 {
     char *dir = state_dir(""), *reg = NULL, *abs = realpath(priv, NULL), *line = NULL;
     int ret = -1, fd = -1;
-    if (!dir || !abs || asprintf(&reg, "%sdrops", dir) < 0 || asprintf(&line, "%s\n", abs) < 0 ||
+    size_t cl = g_cyl ? strlen(g_cyl) : 0;
+    const char *rel = abs && g_cyl && !strncmp(abs, g_cyl, cl) && abs[cl] == '/' ? abs + cl + 1 : abs;
+    if (!dir || !abs || asprintf(&reg, "%sdrops", dir) < 0 || asprintf(&line, "%s\n", rel) < 0 ||
         strchr(abs, '\n')) {
-        say("can't record %s in pnp's state folder: destroy its keys yourself with pnp --retire-drop", priv);
+        say("can't record %s in %s: destroy its keys yourself with pnp --retire-drop", priv, store_name());
         goto out;
     }
     fd = open(reg, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
@@ -757,13 +875,12 @@ out:
     return ret;
 }
 
-void pnp_remote_sweep(int q)
+/* one store's list (reg): base resolves its relative lines (the cylinder), NULL for the machine's */
+static void sweep_list(const char *reg, const char *base, int q)
 {
-    char *reg = state_path("drops");
     int fd = reg ? open(reg, O_RDONLY | O_CLOEXEC) : -1;
-    free(reg);
     if (fd < 0)
-        return; /* no drop bundles made here */
+        return; /* no drop bundles made with this store */
     char *buf = malloc(1 << 20);
     ssize_t n = buf ? read(fd, buf, (1 << 20) - 1) : -1;
     close(fd);
@@ -778,17 +895,46 @@ void pnp_remote_sweep(int q)
         if (!nl)
             break;
         *nl = 0;
-        char err[1024];
-        if (!*line || access(line, F_OK) < 0) /* moved, deleted, or on a drive that isn't here: next time */
+        char err[1024], *path = NULL;
+        if (!*line || (*line != '/' && !base)) /* a relative line belongs to a cylinder */
             continue;
-        int d = rm_drop_sweep(line, today, err, sizeof err);
+        if (*line == '/' ? !(path = strdup(line)) : asprintf(&path, "%s/%s", base, line) < 0)
+            continue;
+        if (access(path, F_OK) < 0) { /* moved, deleted, or on a drive that isn't here: next time */
+            free(path);
+            continue;
+        }
+        int d = rm_drop_sweep(path, today, err, sizeof err);
         if (d < 0)
-            say("warning: couldn't check the drop keys in %s: %s", line, err);
+            say("warning: couldn't check the drop keys in %s: %s", path, err);
         else if (d > 0 && !q)
-            say("destroyed %d drop key%s in %s: %s time was over", d, d == 1 ? "" : "s", line,
+            say("destroyed %d drop key%s in %s: %s time was over", d, d == 1 ? "" : "s", path,
                 d == 1 ? "its" : "their");
+        free(path);
     }
     free(buf);
+}
+
+void pnp_remote_sweep(int q)
+{
+    /* the machine's list always (drop bundles made before a cylinder was used stay looked after), and the
+     * cylinder's: the one selected, or on the command line the one PNP_CYLINDER names (main.c sweeps at every run,
+     * group and Native commands too; it's only looked at here, never checked or remembered) */
+    char *cyl = g_cyl;
+    const char *env = getenv("PNP_CYLINDER");
+    char *envabs = !cyl && !interactive && env && *env ? realpath(env, NULL) : NULL;
+    g_cyl = NULL;
+    char *reg = state_path("drops");
+    sweep_list(reg, NULL, q);
+    free(reg);
+    g_cyl = cyl ? cyl : envabs;
+    if (g_cyl) {
+        reg = state_path("drops");
+        sweep_list(reg, g_cyl, q);
+        free(reg);
+    }
+    g_cyl = cyl;
+    free(envabs);
 }
 
 static int cmd_drop(long count, const struct ropts *o)
@@ -831,7 +977,7 @@ static int cmd_drop(long count, const struct ropts *o)
     grp_day_str(start, day);
     snprintf(file, sizeof file, "%s-drop-%s-%s.pnp-drop", op, day, tag);
     pub = join(o->out, file);
-    if (!pub || asprintf(&priv, "%s.key", pub) < 0)
+    if (!pub || !(priv = private_file(o->out, file)))
         goto out;
     if (o->po.on && pnp_protect_make(&pp, key, &o->po, "the private drop bundle") < 0)
         goto out;
@@ -920,7 +1066,7 @@ static int take_key(const struct rm_bundle *b, uint32_t *idx)
     int ret = -1, fd = -1;
     hex(b->id, RM_ID_LEN, h);
     if (!dir || asprintf(&path, "%s/%s", dir, h) < 0) {
-        say("can't make pnp's state folder (~/.local/state/pnp)");
+        say("can't make %s", store_name());
         goto out;
     }
     fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
@@ -1079,7 +1225,7 @@ static int cmd_notice(const char *pub, const char *priv_opt, const struct ropts 
     struct rm_id *me = id_alloc();
     if (!me)
         return 1;
-    uint8_t states[RM_MAX_KEYS], retired[RM_MAX_KEYS];
+    uint8_t states[RM_MAX_KEYS], retired[RM_MAX_KEYS] = {0}; /* every key is set below; zero beyond them */
     int ret = 1;
     if (!o->identity) {
         say("--drop-notice needs --identity YOUR.pnp-id (the drop bundle's owner signs it)");
@@ -1093,8 +1239,18 @@ static int cmd_notice(const char *pub, const char *priv_opt, const struct ropts 
         say("%s isn't a public drop bundle", pub);
         return id_done(me, 1);
     }
-    if (priv_opt ? !(priv = strdup(priv_opt)) : asprintf(&priv, "%s.key", pub) < 0)
+    if (priv_opt ? !(priv = strdup(on_cylinder(priv_opt, "bundles", ".key"))) : asprintf(&priv, "%s.key", pub) < 0)
         goto out;
+    if (!priv_opt && g_cyl && access(priv, F_OK) < 0) { /* not beside it: made with the cylinder, so kept there */
+        const char *slash = strrchr(pub, '/');
+        char *c = NULL, *dir = state_path("bundles");
+        if (dir && asprintf(&c, "%s/%s.key", dir, slash ? slash + 1 : pub) >= 0 && access(c, F_OK) == 0) {
+            free(priv);
+            priv = c, c = NULL;
+        }
+        free(c);
+        free(dir);
+    }
     if (rm_bkey_read(priv, &k, states, sizeof states, err, sizeof err) < 0 || memcmp(k.id, b.id, RM_ID_LEN)) {
         say("%s: %s", priv, err[0] ? err : "isn't this drop bundle's private half");
         say("a drop notice lists the keys you retired early, so it needs the private drop bundle: give it after the "
@@ -1270,9 +1426,30 @@ static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ro
         out = NULL;
     if (!out)
         goto out;
-    if ((o->reply && (asprintf(&reply, "%s.reply.pnp-bundle", out) < 0 || asprintf(&reply_key, "%s.key", reply) < 0)) ||
-        (b.drop && !o->identity && !o->forget && asprintf(&keep, "%s.sender.pnp-id", out) < 0))
-        goto out;
+    { /* the private halves kept (the reply bundle's key, the identity that signed) go on the cylinder when one is
+       * selected (named after the package), else beside the package */
+        const char *slash = strrchr(out, '/'), *base = slash ? slash + 1 : out;
+        char *me_dir = NULL, *b_dir = NULL;
+        int fail = 0;
+        if (g_cyl && ((o->reply && !(b_dir = state_dir("bundles"))) ||
+                      (b.drop && !o->identity && !o->forget && !(me_dir = state_dir("me")))))
+            fail = 1;
+        if (!fail && o->reply &&
+            (asprintf(&reply, "%s.reply.pnp-bundle", out) < 0 ||
+             (b_dir ? asprintf(&reply_key, "%s/%s.reply.pnp-bundle.key", b_dir, base)
+                    : asprintf(&reply_key, "%s.key", reply)) < 0))
+            fail = 1;
+        if (!fail && b.drop && !o->identity && !o->forget &&
+            (me_dir ? asprintf(&keep, "%s/%s.sender.pnp-id", me_dir, base) : asprintf(&keep, "%s.sender.pnp-id", out)) <
+                0)
+            fail = 1;
+        free(me_dir);
+        free(b_dir);
+        if (fail) {
+            say("can't make %s", store_name());
+            goto out;
+        }
+    }
     for (const char *f, *const *fp = (const char *const[]){reply, reply_key, keep, NULL}; (f = *fp); fp++) {
         struct stat st;
         if (!o->force && lstat(f, &st) == 0) { /* checked before anything is made */
@@ -1911,7 +2088,8 @@ int pnp_remote_trust_text(const char *text, size_t len, const char *expect)
 
 /* ---- decrypting (called by pnp_decrypt for a PNPRE003 file) ---- */
 
-/* the private bundle for bundle ID id: given, or found beside the package or in the current folder */
+/* the private bundle for bundle ID id: given, or found beside the package, in the current folder or in the cylinder
+ * store's bundles/ */
 static char *find_bkey(const char *pkg, const uint8_t id[RM_ID_LEN], char *const *keys, int nkeys)
 {
     char err[512];
@@ -1921,9 +2099,9 @@ static char *find_bkey(const char *pkg, const uint8_t id[RM_ID_LEN], char *const
             return strdup(keys[i]);
     if (nkeys)
         return NULL;
-    char *dirs[2] = {pnp_dir_of(pkg), strdup(".")};
+    char *dirs[3] = {pnp_dir_of(pkg), strdup("."), g_cyl ? state_path("bundles") : NULL};
     char *found = NULL;
-    for (int d = 0; d < 2 && !found; d++) {
+    for (int d = 0; d < 3 && !found; d++) {
         DIR *dp = dirs[d] ? opendir(dirs[d]) : NULL;
         struct dirent *e;
         while (dp && !found && (e = readdir(dp))) {
@@ -1940,8 +2118,8 @@ static char *find_bkey(const char *pkg, const uint8_t id[RM_ID_LEN], char *const
         if (dp)
             closedir(dp);
     }
-    free(dirs[0]);
-    free(dirs[1]);
+    for (int d = 0; d < 3; d++)
+        free(dirs[d]);
     return found;
 }
 
@@ -1957,6 +2135,7 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
     char *bkey = NULL, *out = NULL, *sender_path = NULL, *reply_path = NULL;
     quiet = pnp_is_quiet(); /* -q, from pnp_decrypt's command line */
     pnp_remote_warning();
+    cylinder_note();
     if (rm_pkg_peek(pkg, &p, err, sizeof err) < 0) {
         say("%s", err);
         return 1;
@@ -2118,7 +2297,7 @@ int pnp_remote_cli(int argc, char **argv)
 {
     enum { O_IDENTITY = 400, O_FP, O_TRUST, O_KEYGEN, O_TO, O_INFO, O_ID, O_FOR, O_EXPIRES, O_INDEF, O_PROTECT, O_KDF,
            O_PASSFILE, O_SIZE, O_SIGN, O_VERIFY, O_EXPORT, O_TEXT, O_DROP, O_RETIRE, O_DAYS, O_START, O_GRACE, O_KEYS,
-           O_REPLY, O_FORGET, O_FORMAT, O_EXPECT, O_CARD, O_NOTICE, O_UPGRADE, O_DNOTICE };
+           O_REPLY, O_FORGET, O_FORMAT, O_EXPECT, O_CARD, O_NOTICE, O_UPGRADE, O_DNOTICE, O_CYL };
     static const struct option lo[] = {
         {"remote-identity", required_argument, NULL, O_IDENTITY}, {"fingerprint", no_argument, NULL, O_FP},
         {"trust", no_argument, NULL, O_TRUST},       {"remote-keygen", required_argument, NULL, O_KEYGEN},
@@ -2136,7 +2315,7 @@ int pnp_remote_cli(int argc, char **argv)
         {"remote-format", required_argument, NULL, O_FORMAT}, {"expect", required_argument, NULL, O_EXPECT},
         {"card", no_argument, NULL, O_CARD},         {"notice", required_argument, NULL, O_NOTICE},
         {"upgrade-identity", required_argument, NULL, O_UPGRADE},
-        {"drop-notice", required_argument, NULL, O_DNOTICE},
+        {"drop-notice", required_argument, NULL, O_DNOTICE}, {"cylinder", required_argument, NULL, O_CYL},
         {"output", required_argument, NULL, 'o'},    {"force", no_argument, NULL, 'f'},
         {"quiet", no_argument, NULL, 'q'},           {"verbose", no_argument, NULL, 'v'},
         {NULL, 0, NULL, 0},
@@ -2145,7 +2324,7 @@ int pnp_remote_cli(int argc, char **argv)
     memset(&o, 0, sizeof o);
     o.po.mib = PNP_PROTECT_MIB;
     int cmd = 0, c;
-    const char *cmdarg = NULL;
+    const char *cmdarg = NULL, *cylinder = NULL;
     long count = 0;
     optind = 0;
     while ((c = getopt_long(argc, argv, "o:fqv", lo, NULL)) != -1) {
@@ -2222,6 +2401,7 @@ int pnp_remote_cli(int argc, char **argv)
             break;
         case O_CARD: o.card = 1; break;
         case O_NOTICE: o.notice = optarg; break;
+        case O_CYL: cylinder = optarg; break;
         case O_TEXT: o.text = 1; break;
         case O_PROTECT: o.po.on = 1; break;
         case O_KDF:
@@ -2300,6 +2480,21 @@ int pnp_remote_cli(int argc, char **argv)
         say("--forget-identity is for the new identity --to makes when you give no --identity");
         return 2;
     }
+    /* the code cylinder: --cylinder, else PNP_CYLINDER; the interactive mode sets its own (pnp_remote_set_cylinder) */
+    if (!interactive) {
+        const char *env = getenv("PNP_CYLINDER");
+        if (pnp_remote_set_cylinder(cylinder ? cylinder : env && *env ? env : NULL, 1) < 0)
+            return 2;
+    } else if (cylinder) {
+        say("--cylinder: the interactive mode uses the code cylinder chosen on its screen");
+        return 2;
+    }
+    cylinder_note();
+    o.identity = on_cylinder(o.identity, "me", ".pnp-id"); /* a bare name: one of the cylinder's own */
+    if (cmd == O_EXPORT)
+        cmdarg = on_cylinder(cmdarg, "me", ".pnp-id");
+    else if (cmd == O_RETIRE)
+        cmdarg = on_cylinder(cmdarg, "bundles", ".key");
     pnp_remote_sweep(quiet);
     int nargs = argc - optind;
     switch (cmd) {
@@ -2316,7 +2511,7 @@ int pnp_remote_cli(int argc, char **argv)
             say("give one file");
             return 2;
         }
-        return cmd == O_FP ? cmd_fingerprint(argv[optind], &o) : cmd == O_TRUST ? cmd_trust(argv[optind], &o)
+        return cmd == O_FP ? cmd_fingerprint(on_cylinder(argv[optind], "me", ".pnp-id"), &o) : cmd == O_TRUST ? cmd_trust(argv[optind], &o)
                                                                                  : cmd_info(argv[optind]);
     case O_KEYGEN:
         errno = 0;

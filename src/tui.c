@@ -19,6 +19,7 @@
  * has a UUID it hasn't seen under that name. Writing keys to it anyway adds it (a second key drive, a backup). */
 #define _GNU_SOURCE
 #include "courier.h"
+#include "drives.h"
 #include "format.h"
 #include "gcli.h"
 #include "group.h"
@@ -392,110 +393,13 @@ static void add_dest(const char *path, const char *name, int manual)
     ndest++;
 }
 
-/* the UUID of the filesystem holding path: the /dev/disk/by-uuid link whose device is the one path is on */
-static void drive_uuid(const char *path, char *out, size_t len)
-{
-    out[0] = 0;
-#ifdef PNP_TEST
-    const char *fake = getenv("PNP_TEST_UUIDS"); /* test hook: lines "PATH UUID" instead of the real devices */
-    if (fake) {
-        FILE *f = fopen(fake, "re");
-        char line[PATH_MAX + 80];
-        size_t pl = strlen(path);
-        while (f && fgets(line, sizeof line, f))
-            if (strncmp(line, path, pl) == 0 && line[pl] == ' ') {
-                snprintf(out, len, "%.*s", (int)strcspn(line + pl + 1, "\n"), line + pl + 1);
-                break;
-            }
-        if (f)
-            fclose(f);
-        return;
-    }
-#endif
-    struct stat st;
-    if (stat(path, &st) < 0)
-        return;
-    DIR *d = opendir("/dev/disk/by-uuid");
-    struct dirent *e;
-    while (d && (e = readdir(d))) {
-        char p[PATH_MAX];
-        struct stat dev;
-        if (e->d_name[0] == '.' || snprintf(p, sizeof p, "/dev/disk/by-uuid/%s", e->d_name) >= (int)sizeof p)
-            continue;
-        size_t n = strlen(e->d_name);
-        if (n < len && stat(p, &dev) == 0 && S_ISBLK(dev.st_mode) && dev.st_rdev == st.st_dev) {
-            memcpy(out, e->d_name, n + 1); /* a UUID too long for out is never taken in part */
-            break;
-        }
-    }
-    if (d)
-        closedir(d);
-}
-
-/* where the drives keys were written to are remembered */
-static int drives_file(char *out, size_t len, int make_dir)
-{
-    const char *state = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
-    char dir[PATH_MAX];
-    if (state && state[0] == '/')
-        snprintf(dir, sizeof dir, "%s/pnp", state);
-    else if (home && home[0] == '/')
-        snprintf(dir, sizeof dir, "%s/.local/state/pnp", home);
-    else
-        return -1;
-    if (make_dir) { /* each level, private to the user */
-        for (char *p = dir + 1; *p; p++)
-            if (*p == '/') {
-                *p = 0;
-                mkdir(dir, 0700);
-                *p = '/';
-            }
-        mkdir(dir, 0700);
-    }
-    return snprintf(out, len, "%s/drives", dir) < (int)len ? 0 : -1;
-}
-
-/* 1: label was seen with this uuid; -1: seen, but only with other UUIDs; 0: never seen */
-static int known_drive(const char *label, const char *uuid)
-{
-    char path[PATH_MAX], line[512];
-    int seen = 0;
-    if (drives_file(path, sizeof path, 0) < 0)
-        return 0;
-    FILE *f = fopen(path, "re");
-    while (f && fgets(line, sizeof line, f)) {
-        char *tab = strchr(line, '\t');
-        if (!tab)
-            continue;
-        *tab = 0;
-        tab[1 + strcspn(tab + 1, "\n")] = 0;
-        if (strcmp(tab + 1, label) == 0) {
-            if (strcmp(line, uuid) == 0) {
-                seen = 1;
-                break;
-            }
-            seen = -1;
-        }
-    }
-    if (f)
-        fclose(f);
-    return seen;
-}
-
-/* keys were written to drive i: remember its name and UUID (once) */
+/* keys were written to drive i: remember its name and UUID (once; drives.c) */
 static void remember_drive(int i)
 {
-    char path[PATH_MAX], line[512];
     if (i < 1 || i >= ndest || i >= MAX_DEST) /* beside the file (0) isn't a drive */
         return;
-    if (!dest[i].uuid[0] || known_drive(dest[i].name, dest[i].uuid) == 1 || drives_file(path, sizeof path, 1) < 0)
-        return;
-    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
-    int n = snprintf(line, sizeof line, "%s\t%s\n", dest[i].uuid, dest[i].name);
-    if (fd >= 0 && n > 0 && n < (int)sizeof line && write(fd, line, (size_t)n) == n)
+    if (dest[i].uuid[0] && pnp_drive_remember(dest[i].uuid, dest[i].name) == 0)
         dest[i].stranger = 0;
-    if (fd >= 0)
-        close(fd);
 }
 
 static void scan_dests(void)
@@ -540,8 +444,8 @@ static void scan_dests(void)
         closedir(d);
     }
     for (int i = 1; i < ndest; i++) { /* the drives found: are they the ones keys went to before? */
-        drive_uuid(dest[i].path, dest[i].uuid, sizeof dest[i].uuid);
-        dest[i].stranger = dest[i].uuid[0] && known_drive(dest[i].name, dest[i].uuid) == -1;
+        pnp_drive_uuid(dest[i].path, dest[i].uuid, sizeof dest[i].uuid);
+        dest[i].stranger = dest[i].uuid[0] && pnp_drive_known(dest[i].name, dest[i].uuid) == -1;
     }
     for (int i = 0; i < nmanual; i++)
         add_dest(manual[i].path, manual[i].name, 1);
@@ -2502,9 +2406,12 @@ static int remote_warning_screen(const char *what)
     }
 }
 
+static void use_cylinder(int write);
+
 /* runs one remote command off the full screen, then waits for Enter: its exit status */
 static int run_remote(const char *what, int argc, char **argv)
 {
+    use_cylinder(1);
     term_leave();
     printf("pnp: %s\n\n", what);
     fflush(stdout);
@@ -2517,35 +2424,118 @@ static int run_remote(const char *what, int argc, char **argv)
     return r;
 }
 
-/* the files in the current folder whose header is of kind rkind: one chosen (malloc'd), or NULL */
 #define R_ID_ANYPUB 100 /* for pick_remote_file: a public identity, as a file or as text */
 #define R_ANYBUNDLE 101 /* a bundle made for you, or a drop bundle */
 
+/* PNP Remote's state follows the code cylinder chosen here (rcli.c: its pnp-remote folder), or this computer's state
+ * folder when none is chosen. Set before every remote command: the cylinder can change between them. Before one that
+ * may write to it (write), a drive not seen before is remembered, as one keys are written to; a drive shown as a
+ * stranger keeps its warning on the browser's screen and isn't. */
+static void use_cylinder(int write)
+{
+    if (write && cyl && !dest[cyl].stranger)
+        remember_drive(cyl);
+    pnp_remote_set_cylinder(cyl ? dest[cyl].path : NULL, 0);
+}
+
+/* the cylinder store's folder sub (pnp-remote/sub on the cylinder chosen) into out: 0, or -1 with no cylinder */
+static int cyl_store(const char *sub, char *out, size_t len)
+{
+    return cyl && snprintf(out, len, "%s/pnp-remote/%s", dest[cyl].path, sub) < (int)len ? 0 : -1;
+}
+
+static int rkind_fits(int have, int rkind)
+{
+    return have == rkind || (rkind == R_ID_ANYPUB && (have == R_ID_PUB || have == R_IDTEXT)) ||
+           (rkind == R_ANYBUNDLE && (have == R_BUNDLE || have == R_DROP));
+}
+
+#define R_PICK_MAX 64
+struct rpick {
+    char *label[R_PICK_MAX], *path[R_PICK_MAX];
+    int n;
+};
+
+static void rpick_add(struct rpick *p, const char *label, const char *path)
+{
+    if (p->n == R_PICK_MAX)
+        return;
+    char *l = strdup(label), *f = strdup(path);
+    if (l && f)
+        p->label[p->n] = l, p->path[p->n++] = f;
+    else /* out of memory: the file isn't listed */
+        free(l), free(f);
+}
+
+static void rpick_free(struct rpick *p)
+{
+    for (int i = 0; i < p->n; i++)
+        free(p->label[i]), free(p->path[i]);
+    p->n = 0;
+}
+
+/* the files of kind rkind: on the code cylinder first (its pnp-remote folder: private identities in me/, private
+ * bundles in bundles/, and for a public identity the trusted ones, by name), then the current folder's */
+static void rpick_list(struct rpick *p, int rkind)
+{
+    static const char *const subs[] = {"me", "bundles", "trusted"};
+    p->n = 0;
+    for (int s = 0; s < 3; s++) {
+        char dir[PATH_MAX];
+        if ((s == 2 && rkind != R_ID_ANYPUB) || cyl_store(subs[s], dir, sizeof dir) < 0)
+            continue;
+        DIR *d = opendir(dir);
+        struct dirent *e;
+        while (d && (e = readdir(d))) {
+            char path[PATH_MAX], label[PATH_MAX + 64], err[256];
+            struct hdr h;
+            if (e->d_name[0] == '.' || snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >= (int)sizeof path)
+                continue;
+            peek(path, &h);
+            /* sharing your own identity (a public one): its private half, which holds it, is on the cylinder */
+            if (!rkind_fits(h.rkind, rkind) && !(rkind == R_ID_PUB && h.rkind == R_ID_PRIV))
+                continue;
+            struct rm_id t;
+            if (s == 2 && rm_id_read(&t, path, NULL, err, sizeof err) == 0) /* named by fingerprint: show the name */
+                snprintf(label, sizeof label, "%s  (trusted, on the code cylinder)", t.label);
+            else
+                snprintf(label, sizeof label, "%s  (on the code cylinder)", e->d_name);
+            pnp_clean(label);
+            rpick_add(p, label, path);
+        }
+        if (d)
+            closedir(d);
+    }
+    for (int i = 0; i < nents; i++)
+        if (!ents[i].dir && rkind_fits(ents[i].h.rkind, rkind))
+            rpick_add(p, ents[i].name, ents[i].name);
+}
+
+/* one of the files of kind rkind (rpick_list): its path (malloc'd), or NULL */
 static char *pick_remote_file(const char *title, const char *intro, int rkind)
 {
-    const char *items[64];
-    int n = 0;
-    for (int i = 0; i < nents && n < 64; i++)
-        if (!ents[i].dir && (ents[i].h.rkind == rkind ||
-                             (rkind == R_ID_ANYPUB && (ents[i].h.rkind == R_ID_PUB || ents[i].h.rkind == R_IDTEXT)) ||
-                             (rkind == R_ANYBUNDLE && (ents[i].h.rkind == R_BUNDLE || ents[i].h.rkind == R_DROP))))
-            items[n++] = ents[i].name;
-    if (!n) {
+    struct rpick p;
+    rpick_list(&p, rkind);
+    if (!p.n) {
         static const char *const what[] = {"", "remote packages", "public identities (.pnp-id.pub)",
                                            "private identities (.pnp-id)", "key bundles (.pnp-bundle)",
                                            "private key bundles", "remote signatures", "signed messages",
                                            "public identities as text", "drop bundles (.pnp-drop)",
                                            "private drop bundles (.pnp-drop.key)", "retired Remote files"};
-        set_status(c_yellow(), "No %s in this folder", rkind == R_ID_ANYPUB    ? "public identities"
-                                                       : rkind == R_ANYBUNDLE ? "key bundles or drop bundles"
-                                                                              : what[rkind]);
+        set_status(c_yellow(), "No %s in this folder%s", rkind == R_ID_ANYPUB    ? "public identities"
+                                                         : rkind == R_ANYBUNDLE ? "key bundles or drop bundles"
+                                                                                : what[rkind],
+                   cyl ? " or on the code cylinder" : "");
         return NULL;
     }
-    int c = menu(title, intro, items, n);
-    return c < 0 ? NULL : strdup(items[c]);
+    int c = menu(title, intro, (const char **)p.label, p.n);
+    char *r = c < 0 ? NULL : strdup(p.path[c]);
+    rpick_free(&p);
+    return r;
 }
 
-/* the private bundle for a package: beside it, or at the top of the current folder or a drive (the cylinder) */
+/* the private bundle for a package: in the cylinder's pnp-remote/bundles, or at the top of the current folder or a
+ * drive */
 static int find_bundle_key(const char *pkg, char *out, size_t len)
 {
     char err[512];
@@ -2553,14 +2543,19 @@ static int find_bundle_key(const char *pkg, char *out, size_t len)
     struct rm_bkey k;
     if (rm_pkg_peek(pkg, &p, err, sizeof err) < 0)
         return -1;
-    for (int d = -1; d < ndest; d++) {
-        const char *dir = d < 0 ? "." : dest[d].path;
+    char store[PATH_MAX];
+    int have_store = cyl_store("bundles", store, sizeof store) == 0;
+    for (int d = -2; d < ndest; d++) {
+        if (d == -2 && !have_store)
+            continue;
+        const char *dir = d == -2 ? store : d < 0 ? "." : dest[d].path;
         DIR *dp = opendir(dir);
         struct dirent *e;
         while (dp && (e = readdir(dp))) {
             if (!ends_with(e->d_name, ".pnp-bundle.key") && !ends_with(e->d_name, ".pnp-drop.key"))
                 continue;
-            snprintf(out, len, "%s/%s", dir, e->d_name);
+            if (snprintf(out, len, "%s/%s", dir, e->d_name) >= (int)len) /* never a path cut short */
+                continue;
             if (rm_bkey_read(out, &k, NULL, 0, err, sizeof err) == 0 && !memcmp(k.id, p.bundle_id, RM_ID_LEN)) {
                 closedir(dp);
                 return 0;
@@ -2579,6 +2574,7 @@ static void remote_decrypt(const char *name)
     pnp_clean(what);
     if (!remote_warning_screen(what))
         return;
+    use_cylinder(1);
     int have = find_bundle_key(name, bkey, sizeof bkey) == 0;
     char *bk[1] = {bkey};
     term_leave();
@@ -2980,6 +2976,7 @@ static void remote_paste(const char *expect)
         printf("pnp: %s\n\n", id ? "trusting an identity: compare the fingerprint, then type yes"
                                  : "checking a signed message");
         fflush(stdout);
+        use_cylinder(1);
         if (id)
             pnp_remote_trust_text(e.b, e.n, expect);
         else
@@ -2996,11 +2993,13 @@ static void remote_paste(const char *expect)
 /* write a message, sign it with a private identity, then show the signed message to copy or save */
 static void remote_write_sign(void)
 {
-    int have = 0;
-    for (int i = 0; i < nents; i++)
-        have += !ents[i].dir && ents[i].h.rkind == R_ID_PRIV;
+    struct rpick p;
+    rpick_list(&p, R_ID_PRIV);
+    int have = p.n;
+    rpick_free(&p);
     if (!have) {
-        set_status(c_yellow(), "No private identity (.pnp-id) in this folder: make one first (Make my identity)");
+        set_status(c_yellow(), "No private identity (.pnp-id) in this folder%s: make one first (Make my identity)",
+                   cyl ? " or on the code cylinder" : "");
         return;
     }
     struct ed e = {NULL, 0, 0, 0, RS_TEXT_MAX};
@@ -3550,6 +3549,7 @@ int pnp_tui(void)
     refresh_all();
     pnp_group_interactive();
     pnp_remote_interactive();
+    use_cylinder(0);
     pnp_remote_sweep(1); /* drop keys whose time is over (rcli.c); quietly: the screen is about to be taken over */
     term_enter();
     for (int quit = 0; !quit && !pnp_stop;) {

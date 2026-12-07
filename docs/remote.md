@@ -331,7 +331,8 @@ shortened fingerprint would be the weakest link.
 **Trust.** `pnp --trust THEIR.pnp-id.pub` shows the fingerprint and trusts the identity only when you type `yes`.
 Compare it with its owner first, over another channel: in person, by phone, or carry the `.pub` file on a pad from
 a meeting (encrypt it with pnp at the meeting; then the only computational link left is the signature itself).
-Nothing is trusted automatically. Trusted identities are kept in `$XDG_STATE_HOME/pnp/identities/`.
+Nothing is trusted automatically. Trusted identities are kept in `$XDG_STATE_HOME/pnp/identities/`, or on the code
+cylinder when one is selected ([below](#on-the-code-cylinder)).
 
 **Key bundles.** The recipient makes a bundle of N single-use keys **for one correspondent**: `pnp
 --remote-keygen N --identity MY.pnp-id --for THEIR.pnp-id.pub`. Each key is a Classic McEliece 8192128,
@@ -345,7 +346,8 @@ bundle leaves unused keys around for longer.
 **Sending.** `pnp --to BUNDLE --identity MY.pnp-id FILE...` (one file, or several in one package):
 
 1. The bundle is checked: its owner's signature, its owner trusted, made for you, not expired.
-2. The sender takes the lowest unused key and records it as used (in `$XDG_STATE_HOME/pnp/remote/`, synced to disk)
+2. The sender takes the lowest unused key and records it as used (in `$XDG_STATE_HOME/pnp/remote/`, or the code
+   cylinder's `pnp-remote/spent/`; synced to disk)
    before anything is written, so no key is ever used twice, even after a crash.
 3. It encapsulates to the key's three public keys, with randomness from the hardware sources (health-tested, fail
    closed, as for pads).
@@ -368,8 +370,8 @@ hidden name beside it and renamed into place only after the signature and the in
 that name already there is refused, or with `-f` moved aside to `report.old-1` (never deleted). Files only: folders
 aren't packed. A single file still makes the same package as before (PNPRC001), decrypted to a file.
 
-**Receiving.** `pnp -d FILE.pnp`: the private bundle (from `-k`, beside the package, or in the current folder; the
-interactive mode also looks on the code cylinder) says whom it was made for. The signature is checked against that
+**Receiving.** `pnp -d FILE.pnp`: the private bundle (from `-k`, beside the package, in the current folder, or in
+the code cylinder's `pnp-remote/bundles/`; the interactive mode also looks at the top of each drive) says whom it was made for. The signature is checked against that
 identity first; a package it didn't sign is refused before anything else happens. Then the three decapsulations,
 the combiner and the integrity check; only when all pass is the output written. Then the key's slot in the private
 bundle is overwritten with zeros in place, synced, and marked used. A second package for the same key is refused.
@@ -443,7 +445,8 @@ in proportion to their number (docs/research.md). What reuse gives up is **forwa
 takes the private drop bundle before a key is destroyed can read every package sent with that key. So keys are rotated,
 and each key's private half is destroyed a grace period after its days end (7 days by default, for packages that arrive
 late), at the first pnp run after that (pnp records the private drop bundles made on that computer, in
-`$XDG_STATE_HOME/pnp/drops`), or earlier with `--retire-drop`. A package for a destroyed key can't be read.
+`$XDG_STATE_HOME/pnp/drops`, or on the code cylinder made with it, in its `pnp-remote/drops`), or earlier with
+`--retire-drop`. A package for a destroyed key can't be read.
 
 The other way, a separate single-use key for each sender, fails here. Strangers can't coordinate, so two of them
 can pick the same key, and the second package is then lost without its sender ever knowing.
@@ -475,8 +478,8 @@ against a suspected sender's public key without decrypting first. The signature 
 decrypted, so it belongs to this one package: the owner can't re-encrypt the signed contents to someone else as if
 they had been sent to them (docs/research.md, Davis 2001).
 
-**Receiving.** `pnp -d FILE.pnp` finds the private drop bundle (`-k`, beside the package, the current folder; the
-interactive mode also looks on the code cylinder) and checks the package: the tag and the sealed signature over the
+**Receiving.** `pnp -d FILE.pnp` finds the private drop bundle (`-k`, beside the package, the current folder, the
+code cylinder's `pnp-remote/bundles/`; the interactive mode also looks at the top of each drive) and checks the package: the tag and the sealed signature over the
 encrypted container, before decrypting (the retired v1 decrypted first, then checked the tag, then the signature
 against the identity inside). Only when all pass is anything written: the file (or folder), the sender's public identity as
 `FILE.from.pnp-id.pub`, and the reply bundle as `FILE.reply.pnp-bundle` if there was one. pnp says who signed: a
@@ -495,6 +498,52 @@ the identity and its fingerprint in hex and words, the current drop bundle, and 
 [Remote v2](https://pnp.regulusarms.com/drop-example-v2.html) and [Remote v1](https://pnp.regulusarms.com/drop-example-v1.html),
 both retired, is kept for the record; their commands work only with pnp 0.1.1-alpha.16 and 0.1.1-alpha.12 and
 earlier.
+
+## On the code cylinder
+
+The code cylinder ([code-cylinder.md](code-cylinder.md)) holds the keys, not the computer. Remote's state can live
+there too, so carrying the cylinder to another computer brings the trust and the records along, and the computer's
+state folder isn't used for them.
+
+Select a cylinder with `--cylinder PATH` on any Remote command (and on `pnp -d` of a remote package), or set
+`PNP_CYLINDER=PATH` once; `--cylinder` wins. The interactive mode uses the code cylinder chosen on its screen. With a
+cylinder selected, everything below lives in its `pnp-remote` folder (folders 700, files 600), and the computer's
+`$XDG_STATE_HOME/pnp` isn't used for it (only its drop list is still swept, for drop bundles made without a
+cylinder):
+
+```
+/media/$USER/KEYS/
+└── pnp-remote/
+    ├── me/        NAME.pnp-id                 your private identities
+    ├── trusted/   FINGERPRINT.pnp-id.pub      identities you trust (--trust)
+    ├── bundles/   *.pnp-bundle.key            your private bundles and private drop bundles
+    │              *.pnp-drop.key
+    ├── spent/     BUNDLEID                    the keys you have sent with, one byte per key
+    └── drops                                  drop bundles to destroy when their time is over
+```
+
+- **New private files go to the cylinder.** `--remote-identity` writes `NAME.pnp-id` to `me/`, `--remote-keygen` and
+  `--remote-drop` write the private bundle to `bundles/`; the public halves, which you hand out, go to the current
+  folder. `--to` with a drop bundle keeps the new identity that signed (`OUT.sender.pnp-id`) in `me/` and a reply
+  bundle's private half in `bundles/`. `-o` still puts both halves where you say.
+- **Bare names are found there.** `--identity Alice` (or `Alice.pnp-id`) is `me/Alice.pnp-id` when there's no such
+  file in the current folder; the same for `--fingerprint`, `--export-identity`, and `--retire-drop` and
+  `--drop-notice` with a private drop bundle (from `bundles/`). Decrypting finds the private bundle in `bundles/`.
+- **Without a cylinder nothing changes:** the computer's state folder is used, as before. The two are never merged:
+  an identity trusted on the computer isn't trusted when a cylinder is selected, and the other way round. To move
+  to the cylinder, trust your correspondents again with it selected (compare the fingerprints again, or use
+  `--expect` with fingerprints you kept).
+- **The cylinder may be mounted anywhere.** The drop list names files on the cylinder relative to it, so a drop key
+  whose time is over is destroyed at the first run that names the cylinder, wherever it's mounted. While it isn't
+  plugged in, nothing can destroy those keys; decrypting still refuses a key whose time is over.
+- **A swapped drive is said loudly.** As in the interactive mode, pnp remembers each cylinder by its filesystem UUID
+  on the computer (`~/.local/state/pnp/drives`, the one thing kept there, per computer on purpose), and warns when a
+  drive with a known name has a UUID it hasn't seen under that name.
+- **Anyone holding the unlocked drive can change the trust.** A file dropped into `trusted/` is trusted. Before, the
+  same took the user's account on the computer. The cylinder's protection is custody and its encryption (LUKS2,
+  [code-cylinder.md](code-cylinder.md)), as for the keys on it ([threat-model.md](threat-model.md), #8).
+- **Never restore an old copy.** A backup copied back un-spends keys (`spent/`) and brings back destroyed keys: keep a
+  second cylinder as a second live one, never as an old copy to restore, as for groups.
 
 ## Commands
 
@@ -519,6 +568,7 @@ pnp --to DROP.pnp-drop [--identity MY.pnp-id | --forget-identity] [--reply N] [-
                                                         # a drop package (signed by a new identity unless --identity)
 pnp --retire-drop NAME.pnp-drop.key [--keys N|N-M]      # destroy drop keys now
 pnp --drop-notice DROP.pnp-drop --identity MY.pnp-id    # DROP.pnp-drop.notice: current bundle, retired keys
+pnp ... --cylinder PATH                                 # any of these (and -d): the state on that code cylinder
 ```
 
 In the interactive mode, **R** opens the remote screen: send the file under the cursor (or the files selected with
@@ -533,9 +583,11 @@ message checks it; Enter on an identity (a file or its text) or a bundle shows i
 remote screen also makes drop bundles, retires drop keys and makes a drop notice. A retired v1 or v2 file is listed as
 "Remote (retired)", and Enter on it only says so, and which pnp still reads it. Trusting an identity asks whether you have its
 fingerprint from a second source and, if so, compares it exactly. Sending with a drop bundle asks whom to sign as (a
-new identity, kept or not, or one of yours), and whether to include a reply bundle. The remote screen
-lists identities and bundles from the folder you're browsing, and writes new ones there: to use the ones on your
-code cylinder, browse to it first. Only decrypting also looks on the cylinder by itself.
+new identity, kept or not, or one of yours), and whether to include a reply bundle. With a code cylinder chosen,
+the remote screen keeps everything on it ([above](#on-the-code-cylinder)): its pickers list the cylinder's
+identities and private bundles first, marked "(on the code cylinder)", then the folder you're browsing; choosing
+whom a bundle is for also lists the identities you trust there, by name. Without one, they list the browsed folder
+only, and new files are written there.
 
 ## What it rests on
 

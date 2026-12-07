@@ -1,6 +1,6 @@
 /* PNP Remote's command line (rcli.c): --remote-identity, --fingerprint, --trust, --remote-keygen, --to,
- * --bundle-info, --remote-sign, --remote-verify, --export-identity, --remote-drop, --retire-drop; and decrypting a
- * remote or drop package, which pnp_decrypt hands over when it sees one. */
+ * --bundle-info, --remote-sign, --remote-verify, --export-identity, --remote-drop, --retire-drop, each with
+ * --cylinder; and decrypting a remote or drop package, which pnp_decrypt hands over when it sees one. */
 #ifndef PNP_RCLI_H
 #define PNP_RCLI_H
 
@@ -27,6 +27,11 @@ int pnp_remote_trust_text(const char *text, size_t len, const char *expect);
 /* destroys the keys of the drop bundles made here whose time is over (every run calls it; q: say nothing unless
  * something fails) */
 void pnp_remote_sweep(int q);
+/* the code cylinder whose pnp-remote folder holds PNP Remote's state (trusted identities, spent keys, the drop list)
+ * and gets new private identities and bundles; NULL or "": the machine's state folder. check: say loudly when a drive
+ * with this name was used before with another filesystem UUID, and remember it on first use (drives.c), as the
+ * command line does; the interactive mode shows that on its own screen. 0, or -1 after saying why (not a folder). */
+int pnp_remote_set_cylinder(const char *path, int check);
 /* the interactive mode calls this first: no Landlock fence (it goes on browsing afterwards) */
 void pnp_remote_interactive(void);
 /* the warning shown before every remote encrypt and decrypt, line by line (NULL-terminated), and printing it */

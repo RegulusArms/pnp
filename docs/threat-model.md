@@ -157,9 +157,15 @@ leaving the five post-quantum KEMs and, for signatures, ML-DSA and SLH-DSA. On t
   same-name warning catches the obvious impersonation, but neither helps if every place the fingerprint appears is
   the attacker's. A drop notice shows which bundle the owner calls current as of its date; it can't prove it is the
   latest notice.
+- **Trust kept on a code cylinder is as safe as the cylinder:** with `--cylinder` (or the interactive mode's
+  cylinder), the trusted identities are files in its `pnp-remote/trusted/`, and anyone holding the unlocked drive
+  can add one, which then counts as trusted. Kept on the computer, that took the user's account. Nothing signs the
+  list: what protects it is custody of the drive and its encryption (LUKS2), as for the keys on it. A swapped drive
+  under a known name is warned about (filesystem UUID), not refused.
 - **No v1 or v2 signature is accepted:** Remote v1 (SLH-DSA alone) was retired in 0.1.1-alpha.13 and v2 (Ed25519 +
   SLH-DSA) in 0.1.1-alpha.17; pnp refuses their files, so every signature it accepts has all three of v3's parts.
-- **Single use is kept:** the sender's record (`~/.local/state/pnp/remote/`) and the recipient's slot destruction.
+- **Single use is kept:** the sender's record (`~/.local/state/pnp/remote/`, or the code cylinder's
+  `pnp-remote/spent/`) and the recipient's slot destruction. A cylinder copied back from an old backup un-spends keys.
   A private bundle copied (or backed up) before a slot is destroyed keeps that key alive in the copy, and overwriting
   in place isn't guaranteed on flash or copy-on-write filesystems.
 - **One bundle per correspondent:** pnp refuses a bundle made for someone else, since two senders sharing one would
@@ -167,7 +173,8 @@ leaving the five post-quantum KEMs and, for signatures, ML-DSA and SLH-DSA. On t
 - **Drop bundles give up single use within a period:** everyone sending in a period uses that period's key, so
   whoever takes the private drop bundle before a key is destroyed reads everything sent with it (no forward
   secrecy within a key's lifetime). Destruction happens at a pnp run on the computer that made the drop bundle
-  (it keeps a list), so a copy elsewhere keeps its keys. The sender's anonymity covers the package: no name or key
+  (it keeps a list), or, for one made with a code cylinder, at a run that names the cylinder; a copy elsewhere keeps
+  its keys, and so does the cylinder while it isn't plugged in. The sender's anonymity covers the package: no name or key
   in the clear, the signature encrypted (in v3 every package, paired ones too, seals its sender, and paired and drop
   packages look alike). How the package travels, and what the files themselves give away, are
   outside pnp. A retired drop bundle stays validly signed: senders learn of the retirement only from the owner.

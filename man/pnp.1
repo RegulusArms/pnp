@@ -702,6 +702,38 @@ a signed message naming your fingerprint, the drop bundle (its ID and SHA3\-256)
 early (read from the private drop bundle beside it). Publish it beside the drop bundle; make a new one whenever you
 retire keys or replace the bundle.
 .TP
+.BI \-\-cylinder " PATH"
+With any of these commands, and with
+.B \-d
+or
+.B \-\-verify
+of a remote package: keep PNP Remote's state on the code cylinder mounted at
+.I PATH
+instead of on this computer
+.RB ( PNP_CYLINDER
+does the same; this option wins). Trusted identities, spent keys and the drop list are then in
+.IR PATH /pnp\-remote
+.RI ( trusted/ ", " spent/ ", " drops ;
+folders 700, files 600), and the computer's state folder isn't used for them. New private identities go to
+.IR me/ ,
+private bundles and drop bundles (and a reply bundle's private half) to
+.IR bundles/ ,
+unless
+.B \-o
+says otherwise; the public halves go to the current folder. A bare name given to
+.BR \-\-identity ,
+.BR \-\-fingerprint ,
+.BR \-\-export\-identity ,
+.B \-\-retire\-drop
+or
+.B \-\-drop\-notice
+is looked for there when it isn't in the current folder, and decrypting finds the private bundle there. pnp
+remembers the drive by its filesystem UUID on first use and warns loudly when a drive with a known name has another
+UUID. Anyone holding the unlocked drive can add a trusted identity: the cylinder's custody and encryption protect
+the list. Never copy an old backup of
+.I pnp\-remote
+back: it un\-spends keys.
+.TP
 .BR \-\-remote\-format ", " \-\-upgrade\-identity
 Retired with Remote v1: refused, with the reason.
 .PP
@@ -716,7 +748,11 @@ a remote package decrypts it after the warning screen; Enter on a signature or s
 an identity or bundle shows its fingerprint or details. The remote screen also makes drop bundles and retires drop
 keys and makes a drop notice; trusting an identity can take the fingerprint from a second source to compare
 exactly; sending with a drop bundle asks whom to sign as, and sending asks whether to include a reply bundle. A
-retired Remote v1 or v2 file is listed as such, and Enter on it only says so.
+retired Remote v1 or v2 file is listed as such, and Enter on it only says so. With a code cylinder chosen, the
+remote screen keeps PNP Remote's state on it, as
+.B \-\-cylinder
+does: its pickers list the cylinder's identities and private bundles first, marked as on the code cylinder, then
+those in the folder being browsed.
 .SH FILES
 .TP
 .I /dev/hwrng
@@ -739,6 +775,17 @@ PNP Remote's trusted identities, one file per fingerprint (folder 700).
 .TP
 .I $XDG_STATE_HOME/pnp/remote/
 The keys of each bundle you have used to send (one byte per key), so no key is used twice.
+.TP
+.I $XDG_STATE_HOME/pnp/drives
+The drives used as code cylinders, by filesystem UUID and name.
+.TP
+.IR CYLINDER /pnp\-remote/
+PNP Remote's state on a code cylinder
+.RB ( \-\-cylinder ,
+.BR PNP_CYLINDER ,
+or the interactive mode's cylinder):
+.IR me/ ", " trusted/ ", " bundles/ ", " spent/ ", " drops .
+Used instead of the two folders above while a cylinder is selected.
 .SH NOTES
 Outputs are written under hidden names
 .RI ( .NAME.XXXXXX.pnp-part )

@@ -130,7 +130,7 @@ if want test; then
 fi
 if want sanitize; then
     # split by part of tests/run.sh, as deb.yml's matrix is
-    for parts in "remote-pkg" "remote-drop" "remote-tui" "remote-layers" "group" "remote-ids remote-sign unit core hidden build"; do
+    for parts in "remote-pkg" "remote-drop" "remote-tui" "remote-layers" "group" "remote-cyl remote-ids remote-sign unit core hidden build"; do
         job "sanitize-${parts%% *}" "$MIRROR/ubuntu:26.04" '
             sh .github/apt-mirror.sh && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential
             useradd -m tester

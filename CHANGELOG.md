@@ -2,6 +2,27 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.2-alpha.1
+
+PNP Remote can keep its state on the code cylinder, so the trust travels with the keys and the computer's state
+of it. Nothing changes without a cylinder, and no file format changes.
+
+- **`--cylinder PATH`** (or `PNP_CYLINDER=PATH`) on any Remote command, and on `pnp -d` or `--verify` of a remote
+  package: trusted identities, the keys you have sent with and the drop list live in `PATH/pnp-remote/` (`trusted/`,
+  `spent/`, `drops`), not in `~/.local/state/pnp`. New private identities go to `pnp-remote/me/`, private bundles and
+  drop bundles to `pnp-remote/bundles/`, and their public halves to the current folder. A bare name such as
+  `--identity Alice` is found there, and so is the private bundle when decrypting.
+- **The interactive mode** does the same with the code cylinder chosen on its screen: the Remote screen's pickers
+  list the cylinder's identities and private bundles first, marked "(on the code cylinder)", and new ones go there.
+- **The machine store and the cylinder's are never merged:** an identity trusted on the computer isn't trusted with a
+  cylinder selected. Trust your correspondents again with the cylinder selected to move.
+- The drop list names files on the cylinder relative to it, so drop keys whose time is over are destroyed wherever
+  the drive is mounted, at the first run that names it.
+- The command line remembers a cylinder by its filesystem UUID, as the interactive mode does, and warns loudly when
+  a drive with a known name has another UUID.
+- Anyone holding the unlocked drive can add a trusted identity: docs/threat-model.md (#8) says so. Never copy an old
+  backup of `pnp-remote/` back: it would un-spend keys.
+
 ## 0.1.2-alpha.0
 
 HQC-256 joins Remote v3's inner layer, beside FrodoKEM and ML-KEM. Bundles, drop bundles and packages change layout

@@ -11,7 +11,7 @@
 [![C11, libc only](https://img.shields.io/badge/C11-libc%20only-A8B9CC?logo=c&logoColor=white)](#building-from-source)
 [![License: MIT](https://img.shields.io/github/license/RegulusArms/pnp)](LICENSE)
 
-**Version 0.1.2-alpha.0**: early alpha. See [Installing](#installing).
+**Version 0.1.2-alpha.1**: early alpha. See [Installing](#installing).
 
 **Two experimental cryptography and communications suites in one tool, one for each of two futures:**
 
@@ -219,8 +219,9 @@ and its key to /media/you/KEYS/report.pdf.pnp.key
   the file, write a message and sign it, check a pasted signed message, share your identity as text, make a drop
   bundle, retire drop keys, make a drop notice). A signed message or identity can be copied to the terminal's clipboard (`c`), saved (`w`) or
   shown to select (`p`). Enter on a remote package decrypts it after a flashing warning screen whose default is
-  "No, go back"; Enter on a signature checks it. The remote screen lists identities and bundles from the folder
-  you're browsing (browse to your code cylinder to use the ones kept there); decrypting also looks on the cylinder.
+  "No, go back"; Enter on a signature checks it. With a code cylinder chosen, Remote's identities, trust and records
+  live on it (`pnp-remote/`): the pickers list the cylinder's identities and private bundles first, marked "(on the
+  code cylinder)", then the folder you're browsing, and new private identities and bundles go to the cylinder.
 - **Pairs and groups** (see [Pairs and groups](#pairs-and-groups)):
   - **`s` on a file** seals it, signs it, or sends it to a member or everyone.
   - **Enter on a `.pnp.seal`, `.pnp.sig` or group message** checks it or receives it. Enter on a kill notice offers
@@ -368,6 +369,11 @@ the layout changed in place, and pnp refuses Remote v3 files made before it, say
   ([docs/remote.md](docs/remote.md#drop-bundles-anyone-may-send-without-saying-who-they-are);
   an example drop page for [v3](https://pnp.regulusarms.com/drop-example.html), and the ones for the retired
   [v2](https://pnp.regulusarms.com/drop-example-v2.html) and [v1](https://pnp.regulusarms.com/drop-example-v1.html)).
+- **State on the code cylinder:** with `--cylinder PATH` (or `PNP_CYLINDER`, or the cylinder chosen in the
+  interactive mode), trusted identities, spent keys and the drop list live in the cylinder's `pnp-remote/` folder,
+  new private identities and bundles go there, and bare names (`--identity Alice`) are found there, so the trust
+  travels with the keys instead of staying on one computer
+  ([docs/remote.md](docs/remote.md#on-the-code-cylinder)).
 
 ## Options
 

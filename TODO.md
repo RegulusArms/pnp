@@ -91,11 +91,8 @@ retired (0.1.1-alpha.13 and 0.1.1-alpha.17). Still to come:
 
 ## Interactive mode
 
-- [ ] **Remote identities and bundles on the code cylinder:** when a code cylinder is chosen, the Remote screen
-  (R) should list the identities and private bundles kept on it, not only those in the current folder, when signing,
-  sharing, making bundles or drop notices, or choosing whom to send as. Identities and keys on the cylinder show in
-  green, those in the current folder in yellow. New private identities and bundles should be offered the cylinder
-  as their destination.
+- [ ] **Colours for where Remote files are:** in the Remote screen's pickers, identities and keys on the code
+  cylinder in green, those in the current folder in yellow (today they're told apart by a label).
 
 - [ ] **Prepare drives from the interactive mode:** set up each kind of drive pnp uses without leaving it: a
   code cylinder (a key drive, with LUKS2 encryption if wanted) and the raw pnp drives used by pairs and groups
@@ -133,3 +130,13 @@ Convenient, but each works against part of the design. Only with a good answer t
 - [ ] TPM 2.0 (`/dev/tpmrm0`) as an extra hardware source, for machines whose TPM isn't already behind
   `/dev/hwrng`.
 - [ ] arm64 packages (no RDSEED there: `/dev/hwrng` only).
+
+## Completed
+
+### Interactive mode
+
+- [x] **Remote identities and bundles on the code cylinder** (0.1.2-alpha.1): with a code cylinder chosen, PNP
+  Remote's identities, trust, spent keys and drop list live in its `pnp-remote/` folder; the Remote screen's pickers
+  list the identities and private bundles kept there (and, for whom a bundle is for, the identities trusted there),
+  and new private identities and bundles go there. On the command line the same with `--cylinder PATH` or
+  `PNP_CYLINDER`.
