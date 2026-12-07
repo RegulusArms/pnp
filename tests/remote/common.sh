@@ -13,11 +13,13 @@ flip_byte() { # $1 file, $2 offset: the byte there inverted (always a change, wh
     printf "\\$(printf %03o $((255 - b)))" | dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
 }
 hexof() { od -An -v -tx1 "$@" | tr -d " \n"; } # a file (or standard input) as one line of hex: keys can hold any byte
-SET=1380944  # one key set: McEliece 1357824 + FrodoKEM 21520 + ML-KEM 1568 + X25519 32
-SLOT=64088   # its slot: 3 public-key hashes (96) + 17704 + 43088 + 3168 + X25519 32
-SIG=29856    # a composite signature: Ed25519 64 + SLH-DSA-SHAKE-256s 29792
-ENV=53590    # a package's overhead beside its container n: clear header 23540 + sealed header 30018 + its two tags 32
-RSIG=30038   # a signature file: 182-byte header + composite signature
+SET=1390265  # one key set: McEliece 1357824 + FrodoKEM 21520 + ML-KEM 1568 + HQC 7237 + sntrup1277 2067 + P-384 49
+SLOT=67227   # its slot: 4 public-key hashes (128) + McEliece 17704 + FrodoKEM 43088 + ML-KEM 3168 + HQC 32 + sntrup1277 3059 + P-384 48
+SIG=34515    # a composite signature: ECDSA P-384 96 + ML-DSA-87 4627 + SLH-DSA-SHAKE-256s 29792
+BHDR=2880    # a public bundle's header (the owner's keys among it)
+HDR=39825    # a package's clear header
+ENV=77143    # a package's overhead beside its container n: clear header 39825 + sealed header 37286 + its two tags 32
+RSIG=37306   # a signature file: 2791-byte header + composite signature
 NOW=$(date -u +%Y-%m-%d)
 
 # people: Alice, Bob and Carol's identities, each one's fingerprint in $RD/W/fp (hex) and $RD/W/words, and every
@@ -68,3 +70,30 @@ v1_files() { # into folder $1
     )
 }
 retired() { grep -q "$1, refused: Remote v1 was retired in pnp 0.1.1-alpha.13" "$T/err" && grep -q "0.1.1-alpha.12 and earlier read it" "$T/err"; }
+# Remote v2's files, retired the same way (docs/old/remote-v2-format.md): its magics on zeros, and its text form
+v2_files() { # into folder $1
+    mkdir -p "$1" && (
+        cd "$1" || exit 1
+        for m in PNPIK002:v2.pnp-id.pub PNPIS002:v2.pnp-id PNPRB002:v2.pnp-bundle PNPRS002:v2.pnp-bundle.key \
+                 PNPRD002:v2.pnp-drop PNPRK002:v2.pnp-drop.key PNPRE002:v2.pnp PNPRG002:v2.pnp-rsig; do
+            { printf %s "${m%%:*}"; head -c 30000 /dev/zero; } >"${m#*:}"
+        done
+        printf '%s\n' "-----BEGIN PNP PUBLIC IDENTITY-----" \
+            "Identity: PNP Remote v2, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s + Ed25519)" "Name: Old" "" "AAAA" \
+            "-----END PNP PUBLIC IDENTITY-----" >v2.txt
+    )
+}
+# Remote v3 files as 0.1.1-alpha.17 wrote them, before HQC: the magics and counts of today's, the sizes of then
+# (src/remote.h RM_PRE_HQC_*: a key set 1383028, a slot 67163, a package n + 62722 with n at 25396)
+pre_hqc_files() { # into folder $1
+    mkdir -p "$1" && (
+        cd "$1" || exit 1
+        le32() { printf "\\$(printf %03o $(($1 & 255)))\\$(printf %03o $(($1 >> 8 & 255)))\\000\\000"; }
+        { printf PNPRB003; head -c 24 /dev/zero; le32 1; } >old.pnp-bundle && truncate -s $((2880 + 1383028 + 34515)) old.pnp-bundle
+        { printf PNPRS003; head -c 16 /dev/zero; le32 1; } >old.pnp-bundle.key && truncate -s $((96 + 1 + 67163)) old.pnp-bundle.key
+        printf PNPRE003 >old.pnp && truncate -s 25396 old.pnp && { head -c 2 /dev/zero; printf "\\020"; head -c 5 /dev/zero; } >>old.pnp &&
+            truncate -s $((62722 + 1048576)) old.pnp
+    )
+}
+pre_hqc() { grep -q "$1, refused: Remote v3 took HQC-256 into its inner layer in pnp 0.1.2-alpha.0" "$T/err" && grep -q "0.1.1-alpha.17 reads it" "$T/err"; }
+retired2() { grep -q "$1, refused: Remote v2 was retired in pnp 0.1.1-alpha.17" "$T/err" && grep -q "0.1.1-alpha.16 reads it" "$T/err"; }

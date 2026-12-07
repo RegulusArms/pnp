@@ -40,8 +40,8 @@
     person, one-time MACs, finite signing material and kill notices. Its security is a probability bound that no
     amount of computing changes.</li>
     <li><strong>PNP Remote, for a world where computational security is degrading over time.</strong> For people who
-    can't meet: three post-quantum key encapsulations and X25519 combined, and every signature made with both a
-    hash-based scheme and Ed25519, so that recovering a file costs as much as possible. Computationally secure
+    can't meet: five post-quantum key encapsulations and ECDH P-384 in two layers, and every signature made with a hash-based
+    scheme, a lattice-based one and ECDSA P-384, so that recovering a file costs as much as possible. Computationally secure
     only.</li>
   </ul>
 
@@ -86,13 +86,14 @@ sudo apt install pnp</pre>
 
   <h2>For people who can't meet</h2>
   <p>PNP Remote (<code>pnp --remote-identity</code>, <code>--remote-keygen</code>, <code>--to</code>) sends files to
-  people you can't meet, with single-use keys that combine Classic McEliece, FrodoKEM, ML-KEM and X25519, and
-  packages signed with SLH-DSA and Ed25519, the sender sealed inside. It is a separate, explicitly weaker suite: <strong>computationally secure only</strong>, never
+  people you can't meet, with single-use keys that combine Classic McEliece, FrodoKEM, ML-KEM, HQC-256, sntrup1277 and ECDH P-384,
+  and packages signed with SLH-DSA, ML-DSA-87 and ECDSA P-384, the sender sealed inside. It is a separate, explicitly weaker suite: <strong>computationally secure only</strong>, never
   part of the P = NP guarantee, and an adversary may keep a package and decrypt it in the future. When you can
   meet, a pad removes the mathematical problem; when you can't, PNP Remote makes it as expensive as it can.</p>
   <p>Drop bundles (<code>pnp --remote-drop</code>) let a stranger send a file without any earlier contact, and
   without saying who they are. <a href="drop-example.html">An example of how a journalist's drop page could
-  look</a> (<a href="drop-example-v1.html">the same for the retired Remote v1</a>).</p>
+  look</a> (the same for the retired <a href="drop-example-v2.html">Remote v2</a> and
+  <a href="drop-example-v1.html">Remote v1</a>).</p>
 
   <h2>If P = NP, build from source</h2>
   <div class="note">

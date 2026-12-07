@@ -170,28 +170,27 @@ static void hex(const uint8_t *b, size_t n, char *out)
         sprintf(out + 2 * i, "%02x", b[i]);
 }
 
-/* the trusted identity with fingerprint fp, into id: 0, or -1 if it isn't trusted (or unreadable: a retired v1
- * identity left in the store is never matched). Before 0.1.1-alpha.14 a v2 fingerprint was 32 bytes, SHAKE256 alone:
- * the first half of today's, so an identity trusted then is filed under that half's hex and is found there too. What
- * the file holds is the identity that was trusted; it matches only if its whole fingerprint is fp. */
+/* the trusted identity with fingerprint fp, into id: 0, or -1 if it isn't trusted (or unreadable: a retired v1 or v2
+ * identity left in the store is never matched). What the file holds is the identity that was trusted; it matches
+ * only if its whole fingerprint is fp. */
 static int trusted(const uint8_t fp[RM_FP_LEN], struct rm_id *id)
 {
     char h[2 * RM_FP_LEN + 1], err[512], *dir = state_dir("identities"), *path = NULL;
     int ret = -1;
-    for (int half = 0; dir && ret < 0 && half < 2; half++) {
-        hex(fp, half ? RM_FP_LEN / 2 : RM_FP_LEN, h);
-        free(path);
-        path = NULL;
-        if (asprintf(&path, "%s/%s.pnp-id.pub", dir, h) >= 0 && rm_id_read(id, path, NULL, err, sizeof err) == 0) {
-            uint8_t got[RM_FP_LEN];
-            rm_id_fp(id, got);
-            ret = memcmp(got, fp, RM_FP_LEN) ? -1 : 0;
-        }
+    hex(fp, RM_FP_LEN, h);
+    if (dir && asprintf(&path, "%s/%s.pnp-id.pub", dir, h) >= 0 && rm_id_read(id, path, NULL, err, sizeof err) == 0) {
+        uint8_t got[RM_FP_LEN];
+        rm_id_fp(id, got);
+        ret = memcmp(got, fp, RM_FP_LEN) ? -1 : 0;
     }
     free(dir);
     free(path);
     return ret;
 }
+
+/* the same three public keys */
+_Static_assert(sizeof(struct rm_pub) == RM_PUB_LEN, "struct rm_pub is its bytes, no padding");
+static int same_pub(const struct rm_pub *a, const struct rm_pub *b) { return !memcmp(a, b, sizeof *a); }
 
 /* A trusted identity with this name but another key (the obvious impersonation: a second "Jane Reporter"): 1 with
  * its fingerprint in other, else 0. */
@@ -403,7 +402,7 @@ static int cmd_identity(const char *name, const struct ropts *o)
     rs_fp_words(fp, words);
     printf("%s\n%s\n", fps, words);
     fflush(stdout);
-    note("made %s (keep it private%s) and %s (give it to your correspondents): a Remote v2 identity", priv,
+    note("made %s (keep it private%s) and %s (give it to your correspondents): a Remote v3 identity", priv,
          o->po.on ? ", locked with your passphrase" : "", pub);
     note("its fingerprint (above, in hex and in words: the same 512 bits twice): read it to each correspondent over "
          "another channel, or carry the .pub file to them on a pad (pnp FILE) at a meeting, so they can check it "
@@ -425,7 +424,7 @@ static void print_fp(const char *what, const char *label, const uint8_t fp[RM_FP
     char fps[RM_FP_STR], words[RS_WORDS_MAX], l[RM_SHOWN];
     rm_fp_str(fp, fps);
     rs_fp_words(fp, words);
-    printf("%s %s (v2 fingerprint): %s\nin words: %s\n", what, rm_shown(label, l), fps, words);
+    printf("%s %s (v3 fingerprint): %s\nin words: %s\n", what, rm_shown(label, l), fps, words);
 }
 
 /* --card: the block an owner publishes (under a column, on a profile), eight groups of hex or four words a line */
@@ -436,7 +435,7 @@ static void print_card(const char *label, const uint8_t fp[RM_FP_LEN])
     pnp_clean(l);
     rm_fp_str(fp, fps);
     rs_fp_words(fp, words);
-    printf("PNP Remote identity: %s\nFingerprint (v2):\n", l);
+    printf("PNP Remote identity: %s\nFingerprint (v3):\n", l);
     for (int i = 0; i < RM_FP_STR - 1; i += 40) /* eight groups a line */
         printf("  %.39s\n", fps + i);
     printf("In words:\n");
@@ -532,7 +531,7 @@ static int cmd_fingerprint(const char *path, const struct ropts *o)
     struct rm_bundle b;
     uint8_t fp[RM_FP_LEN];
     if (strcmp(path, "-") && rm_bundle_read(path, &b, err, sizeof err) == 0) {
-        rm_fingerprint2(b.owner_pk, b.owner_ed, fp);
+        rm_fingerprint(&b.owner, fp);
         if (o->card)
             print_card(b.owner_label, fp);
         else
@@ -601,7 +600,7 @@ static int trust_id(const struct rm_id *idp, const char *const *expect, int nexp
     char label[RM_LABEL_MAX + 1];
     snprintf(label, sizeof label, "%s", id->label);
     pnp_clean(label);
-    fprintf(stderr, "Identity: %s (Remote v2)\nFingerprint: %s\nIn words:    %s\n\n", label, fps, words);
+    fprintf(stderr, "Identity: %s (Remote v3)\nFingerprint: %s\nIn words:    %s\n\n", label, fps, words);
     for (int i = 0; i < nexpect; i++) { /* exact comparisons first: one difference refuses */
         uint8_t want[RM_FP_LEN];
         if (rs_fp_parse(expect[i], want, err, sizeof err) < 0) {
@@ -703,7 +702,7 @@ static int cmd_keygen(long count, const struct ropts *o)
         goto out;
     if (o->po.on && pnp_protect_make(&pp, key, &o->po, "the private bundle") < 0)
         goto out;
-    note("making %ld key set%s (Classic McEliece 8192128 + FrodoKEM-1344 + ML-KEM-1024 + X25519 each; about 1.4 MB "
+    note("making %ld key set%s (Classic McEliece 8192128 + FrodoKEM-1344 + ML-KEM-1024 + HQC-256 + sntrup1277 + P-384 each; about 1.4 MB "
          "and a second or two per key)...", count, count == 1 ? "" : "s");
     if (rm_bundle_make(pub, priv, owner, for_fp, (uint32_t)count, expires, o->po.on ? &pp : NULL, key, o->force,
                        &rng, keygen_progress, err, sizeof err) < 0) {
@@ -712,7 +711,7 @@ static int cmd_keygen(long count, const struct ropts *o)
     }
     char day[16];
     grp_day_str(expires, day);
-    note("made %s (send it to %s) and %s (keep it: it opens what they send): Remote v2", pub, forid->label, priv);
+    note("made %s (send it to %s) and %s (keep it: it opens what they send): Remote v3", pub, forid->label, priv);
     note("%ld key%s, each opens one package; valid %s", count, count == 1 ? "" : "s",
          expires ? day : "with no expiry date");
     if (!expires)
@@ -836,7 +835,7 @@ static int cmd_drop(long count, const struct ropts *o)
         goto out;
     if (o->po.on && pnp_protect_make(&pp, key, &o->po, "the private drop bundle") < 0)
         goto out;
-    note("making %ld drop key%s (Classic McEliece 8192128 + FrodoKEM-1344 + ML-KEM-1024 + X25519 each; about 1.4 MB "
+    note("making %ld drop key%s (Classic McEliece 8192128 + FrodoKEM-1344 + ML-KEM-1024 + HQC-256 + sntrup1277 + P-384 each; about 1.4 MB "
          "and a second or two per key)...", count, count == 1 ? "" : "s");
     if (rm_drop_make(pub, priv, owner, (uint32_t)count, start, days, grace, o->po.on ? &pp : NULL, key, o->force,
                      &rng, keygen_progress, err, sizeof err) < 0) {
@@ -1003,7 +1002,7 @@ static char *notice_body(const char *path, const struct rm_bundle *b, const uint
     int32_t first, last;
     if (sha3_256_file(path, sha) < 0)
         return NULL;
-    rm_fingerprint2(b->owner_pk, b->owner_ed, fp);
+    rm_fingerprint(&b->owner, fp);
     rm_fp_str(fp, fps);
     hex(b->id, RM_ID_LEN, idh);
     hex(sha, 32, shah);
@@ -1104,7 +1103,7 @@ static int cmd_notice(const char *pub, const char *priv_opt, const struct ropts 
     }
     if (read_id(me, o->identity, 1) < 0)
         goto out;
-    if (memcmp(me->pk, b.owner_pk, PNP_SLH_PK) || memcmp(me->ed_pk, b.owner_ed, PNP_ED_PK)) {
+    if (!same_pub(&me->pub, &b.owner)) {
         say("%s isn't the identity that owns %s", o->identity, pub);
         goto out;
     }
@@ -1146,7 +1145,7 @@ static int check_notice(const char *bundle, const struct rm_bundle *b, uint32_t 
 {
     char *path = NULL, *t = NULL, *msg = NULL, *want = NULL, err[1024], day[16];
     size_t n, mlen, siglen;
-    uint8_t *sig = malloc(RS_LEN2), digest[RM_DG], retired[RM_MAX_KEYS];
+    uint8_t *sig = malloc(RS_LEN), digest[RM_DG], retired[RM_MAX_KEYS];
     struct rs_info in;
     int ret = -1;
     if (!sig || (given ? !(path = strdup(given)) : asprintf(&path, "%s.notice", bundle) < 0))
@@ -1166,8 +1165,7 @@ static int check_notice(const char *bundle, const struct rm_bundle *b, uint32_t 
         goto out;
     }
     rs_hash_buf(msg, mlen, digest);
-    if (!rs_check(sig, siglen, digest) || memcmp(in.pk, b->owner_pk, PNP_SLH_PK) ||
-        memcmp(in.ed_pk, b->owner_ed, PNP_ED_PK)) {
+    if (!rs_check(sig, siglen, digest) || !same_pub(&in.pub, &b->owner)) {
         say("%s isn't signed by this drop bundle's owner (or was changed after signing): not using the bundle",
             path);
         goto out;
@@ -1226,7 +1224,7 @@ static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ro
         say("--forget-identity and --notice go with a drop bundle; this is a bundle made for one correspondent");
         return id_done(me, 2);
     }
-    rm_fingerprint2(b.owner_pk, b.owner_ed, ownfp);
+    rm_fingerprint(&b.owner, ownfp);
     if (trusted(ownfp, &owner) < 0) {
         warn_same_name(b.owner_label, ownfp, "this bundle's owner");
         say("this bundle's owner (%s) isn't trusted yet: check their identity's fingerprint with them, then pnp "
@@ -1367,9 +1365,9 @@ static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ro
         goto out;
     }
     if (nin > 1)
-        note("wrote %s: %d files (their names inside, encrypted), PNP Remote v2, COMPUTATIONAL SECURITY", out, nin);
+        note("wrote %s: %d files (their names inside, encrypted), PNP Remote v3, COMPUTATIONAL SECURITY", out, nin);
     else
-        note("wrote %s: PNP Remote v2, COMPUTATIONAL SECURITY", out);
+        note("wrote %s: PNP Remote v3, COMPUTATIONAL SECURITY", out);
     if (reply) { /* its public half went inside the package */
         unlink(reply);
         note("kept %s: it opens %s's answers (they get its public half inside the package)", reply_key,
@@ -1438,8 +1436,9 @@ static int cmd_info(const char *path)
     uint8_t states[RM_MAX_KEYS];
     err[0] = 0;
     int isb = rm_bundle_read(path, &b, err, sizeof err) == 0;
-    /* a bundle whose owner's signature fails isn't shown as one; a retired v1 file is refused with the reason */
-    if (!isb && (strstr(err, "signature") || strstr(err, "retired"))) {
+    /* a bundle whose owner's signature fails isn't shown as one; a retired file (v1, v2, v3 before HQC) is refused
+     * with the reason */
+    if (!isb && (strstr(err, "signature") || strstr(err, "refused: "))) {
         say("%s", err);
         return 1;
     }
@@ -1447,7 +1446,7 @@ static int cmd_info(const char *path)
     char ofps[RM_FP_STR], owords[RS_WORDS_MAX], sl[RM_SHOWN];
     if (isb) { /* the owner's fingerprint, and a loud word if the name is a trusted identity's and the key isn't */
         struct rm_id t;
-        rm_fingerprint2(b.owner_pk, b.owner_ed, ofp);
+        rm_fingerprint(&b.owner, ofp);
         rm_fp_str(ofp, ofps);
         rs_fp_words(ofp, owords);
         if (trusted(ofp, &t) < 0)
@@ -1455,14 +1454,14 @@ static int cmd_info(const char *path)
     }
     if (isb && b.drop) {
         hex(b.id, RM_ID_LEN, h);
-        printf("public drop bundle %s (Remote v2)\nowner: %s\nowner's fingerprint (v2): %s\nin words: %s\n", h,
+        printf("public drop bundle %s (Remote v3)\nowner: %s\nowner's fingerprint (v3): %s\nin words: %s\n", h,
                rm_shown(b.owner_label, sl), ofps, owords);
         drop_days(b.start, b.days, b.count, b.grace, 0, NULL);
         return 0;
     }
     if (isb) {
         hex(b.id, RM_ID_LEN, h);
-        printf("public key bundle %s (Remote v2)\nowner: %s\nowner's fingerprint (v2): %s\nin words: %s\n", h,
+        printf("public key bundle %s (Remote v3)\nowner: %s\nowner's fingerprint (v3): %s\nin words: %s\n", h,
                rm_shown(b.owner_label, sl), ofps, owords);
         struct rm_id f;
         char fps[RM_FP_STR];
@@ -1496,13 +1495,13 @@ static int cmd_info(const char *path)
     }
     if (rm_bkey_read(path, &k, states, sizeof states, err, sizeof err) == 0 && k.drop) {
         hex(k.id, RM_ID_LEN, h);
-        printf("private drop bundle %s (Remote v2)%s\n", h, k.prot ? " (locked with a passphrase)" : "");
+        printf("private drop bundle %s (Remote v3)%s\n", h, k.prot ? " (locked with a passphrase)" : "");
         drop_days(k.start, k.days, k.count, k.grace, 1, states);
         return 0;
     }
     if (rm_bkey_read(path, &k, states, sizeof states, err, sizeof err) == 0) {
         hex(k.id, RM_ID_LEN, h);
-        printf("private key bundle %s (Remote v2)%s\n", h, k.prot ? " (locked with a passphrase)" : "");
+        printf("private key bundle %s (Remote v3)%s\n", h, k.prot ? " (locked with a passphrase)" : "");
         struct rm_id f;
         printf("for: %s\n", trusted(k.for_fp, &f) == 0 ? rm_shown(f.label, sl) : "(an identity no longer trusted)");
         grp_day_str(k.expires, day);
@@ -1513,6 +1512,10 @@ static int cmd_info(const char *path)
         printf("keys: %u, used and destroyed: %u, left: %u\n", k.count, n, k.count - n);
         return 0;
     }
+    if (strstr(err, "refused: ")) { /* a retired private bundle */
+        say("%s", err);
+        return 1;
+    }
     say("%s isn't a key bundle", path);
     return 1;
 }
@@ -1520,7 +1523,8 @@ static int cmd_info(const char *path)
 /* ---- signatures: a file (detached, .pnp-rsig) or a message in text; public identities as text ---- */
 
 static const char SIGN_NOTE[] = "PNP Remote signature: COMPUTATIONAL SECURITY only (it holds while SLH-DSA "
-                                "(SHAKE256) or Ed25519 (SHA-512) does), never part of the P = NP claim";
+                                "(SHAKE256), ML-DSA-87 or ECDSA P-384 (SHA-384) does), never part of the P = NP "
+                                "claim";
 
 /* writes n bytes to path (failure-atomic, mode 0644), or to standard output for "-": 0, or -1 after saying why */
 static int write_out(const char *path, const void *buf, size_t n, int force)
@@ -1560,7 +1564,7 @@ static int sign_text(const char *id_path, const char *text, size_t len, char **a
     if (!me)
         return 1;
     struct pnp_rng rng;
-    uint8_t digest[RM_DG], *sig = malloc(RS_LEN2);
+    uint8_t digest[RM_DG], *sig = malloc(RS_LEN);
     int ret = 1;
     if (!sig)
         return id_done(me, 1);
@@ -1638,7 +1642,7 @@ static int cmd_sign(const char *in, const struct ropts *o)
     if (!me)
         return 1;
     struct pnp_rng rng;
-    uint8_t digest[RM_DG], *sig = malloc(RS_LEN2);
+    uint8_t digest[RM_DG], *sig = malloc(RS_LEN);
     uint64_t len;
     size_t siglen;
     char *out = NULL;
@@ -1691,7 +1695,7 @@ static int report_signer(const struct rs_info *in, const char *what)
     uint8_t fp[RM_FP_LEN];
     char fps[RM_FP_STR], day[16], words[RS_WORDS_MAX];
     struct rm_id t;
-    rm_fingerprint2(in->pk, in->ed_pk, fp);
+    rm_fingerprint(&in->pub, fp);
     rm_fp_str(fp, fps);
     rs_fp_words(fp, words);
     if (in->created >= 0 && in->created <= 2932896)
@@ -1708,7 +1712,7 @@ static int report_signer(const struct rs_info *in, const char *what)
     }
     char label[RM_LABEL_MAX + 1];
     snprintf(label, sizeof label, "%s", t.label);
-    note("good signature on %s from %s (a trusted identity, fingerprint %s), made %s: PNP Remote v2, "
+    note("good signature on %s from %s (a trusted identity, fingerprint %s), made %s: PNP Remote v3, "
          "COMPUTATIONAL SECURITY", what, label, fps, day);
     if (strcmp(in->label, t.label))
         note("note: the signature names itself \"%s\"; you trusted this identity as \"%s\"", in->label, label);
@@ -1736,7 +1740,7 @@ static int verify_text(const char *text, size_t n)
 {
     char err[1024], *msg = NULL;
     size_t mlen, siglen;
-    uint8_t digest[RM_DG], *sig = malloc(RS_LEN2);
+    uint8_t digest[RM_DG], *sig = malloc(RS_LEN);
     struct rs_info in;
     int ret = 1;
     if (!sig)
@@ -1782,8 +1786,9 @@ static int cmd_verify(const char *sigpath, const char *file)
         if (read(fd, m, sizeof m) < 0)
             memset(m, 0, sizeof m);
     }
-    /* a signed message in text, unless it starts like a signature block (or a retired v1 file, refused by rs_parse) */
-    if (memcmp(m, RS_MAGIC2, RM_MAGIC_LEN) && !rm_retired(m, sizeof m)) {
+    /* a signed message in text, unless it starts like a signature block (or a retired file, refused by rs_parse) */
+    const char *why;
+    if (memcmp(m, RS_MAGIC, RM_MAGIC_LEN) && !rm_retired(m, sizeof m, &why)) {
         if (fd >= 0)
             close(fd);
         if (file) {
@@ -1801,12 +1806,12 @@ static int cmd_verify(const char *sigpath, const char *file)
         return r;
     }
     /* a detached signature, and its file (by default the signature's name without .pnp-rsig) */
-    uint8_t *sig = malloc(RS_LEN2 + 1), digest[RM_DG];
+    uint8_t *sig = malloc(RS_LEN + 1), digest[RM_DG];
     char *fname = NULL;
     struct rs_info in;
     uint64_t len;
     int ret = 1, ffd = -1;
-    ssize_t n = sig ? pread(fd, sig, RS_LEN2 + 1, 0) : -1;
+    ssize_t n = sig ? pread(fd, sig, RS_LEN + 1, 0) : -1;
     close(fd);
     if (n < 0 || rs_parse(sig, (size_t)n, &in, err, sizeof err) < 0) {
         say("%s: %s", sigpath, n < 0 ? "can't read it" : err);
@@ -1904,7 +1909,7 @@ int pnp_remote_trust_text(const char *text, size_t len, const char *expect)
     return r;
 }
 
-/* ---- decrypting (called by pnp_decrypt for a PNPRE002 file) ---- */
+/* ---- decrypting (called by pnp_decrypt for a PNPRE003 file) ---- */
 
 /* the private bundle for bundle ID id: given, or found beside the package or in the current folder */
 static char *find_bkey(const char *pkg, const uint8_t id[RM_ID_LEN], char *const *keys, int nkeys)
@@ -2020,7 +2025,7 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
     }
     const char *paths[] = {pkg, bkey, out};
     fence(paths, 3);
-    note("opening the sealed header%s, checking the tag and the signature, then decrypting (PNP Remote v2: "
+    note("opening the sealed header%s, checking the tag and the signature, then decrypting (PNP Remote v3: "
          "COMPUTATIONAL SECURITY)...", drop ? "" : " (it must name the identity the bundle was made for)");
     char *files = NULL;
     if (rm_env_decrypt(pkg, bkey, k.prot ? key : NULL, out, force, verify, &files, &di, err, sizeof err) < 0) {
@@ -2057,15 +2062,15 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
     else if (verify)
         note("%s checks out: signed by %s, intact (nothing written; the key was kept)", pkg, sender.label);
     else if (drop && files)
-        note("wrote the folder %s with %d files: from %s (signature checked), PNP Remote v2, COMPUTATIONAL "
+        note("wrote the folder %s with %d files: from %s (signature checked), PNP Remote v3, COMPUTATIONAL "
              "SECURITY", out, nf, who);
     else if (drop)
-        note("wrote %s: from %s (signature checked), PNP Remote v2, COMPUTATIONAL SECURITY", out, who);
+        note("wrote %s: from %s (signature checked), PNP Remote v3, COMPUTATIONAL SECURITY", out, who);
     else if (files)
-        note("wrote the folder %s with %d files: from %s (signature checked), PNP Remote v2, COMPUTATIONAL "
+        note("wrote the folder %s with %d files: from %s (signature checked), PNP Remote v3, COMPUTATIONAL "
              "SECURITY; key %u destroyed", out, nf, sender.label, (unsigned)p.idx + 1);
     else
-        note("wrote %s: from %s (signature checked), PNP Remote v2, COMPUTATIONAL SECURITY; key %u destroyed", out,
+        note("wrote %s: from %s (signature checked), PNP Remote v3, COMPUTATIONAL SECURITY; key %u destroyed", out,
              sender.label, (unsigned)p.idx + 1);
     for (char *f = files, *nl; f && (nl = strchr(f, '\n')); f = nl + 1) {
         *nl = 0;
@@ -2099,10 +2104,10 @@ int pnp_is_remote_package(const char *path)
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return 0;
-    /* a retired v1 package too: pnp_remote_decrypt then says why it's refused */
-    const char *old = NULL;
+    /* a retired package too: pnp_remote_decrypt then says why it's refused */
+    const char *old = NULL, *why;
     int r = read(fd, m, sizeof m) == (ssize_t)sizeof m &&
-            (!memcmp(m, RM_MAGIC_ENV, RM_MAGIC_LEN) || ((old = rm_retired(m, sizeof m)) && strstr(old, "package")));
+            (!memcmp(m, RM_MAGIC_ENV, RM_MAGIC_LEN) || ((old = rm_retired(m, sizeof m, &why)) && strstr(old, "package")));
     close(fd);
     return r;
 }
@@ -2206,7 +2211,7 @@ int pnp_remote_cli(int argc, char **argv)
         }
         case O_FORGET: o.forget = 1; break;
         case O_FORMAT: /* retired with Remote v1: refused with the reason rather than as an unknown option */
-            say("--remote-format was retired with Remote v1: pnp writes Remote v2 only. %s", RM_RETIRED_NOTE);
+            say("--remote-format was retired with Remote v1: pnp writes Remote v3 only. %s", RM_RETIRED_V1);
             return 2;
         case O_EXPECT:
             if (o.nexpect == (int)(sizeof o.expect / sizeof *o.expect)) {
@@ -2355,7 +2360,7 @@ int pnp_remote_cli(int argc, char **argv)
         return cmd_drop(count, &o);
     case O_UPGRADE: /* retired with Remote v1 (it made a v2 identity from a v1 one) */
         say("--upgrade-identity was retired with Remote v1: make a new identity with pnp --remote-identity NAME and "
-            "have each correspondent check its fingerprint. %s", RM_RETIRED_NOTE);
+            "have each correspondent check its fingerprint. %s", RM_RETIRED_V1);
         return 2;
     case O_DNOTICE:
         if (nargs > 1) {

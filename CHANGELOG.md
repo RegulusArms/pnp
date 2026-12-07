@@ -2,6 +2,58 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.2-alpha.0
+
+HQC-256 joins Remote v3's inner layer, beside FrodoKEM and ML-KEM. Bundles, drop bundles and packages change layout
+(their magics stay the same): those made by 0.1.1-alpha.17 are refused with a message saying so, and only
+0.1.1-alpha.17 reads them. Identities, fingerprints and signatures are unchanged. Correspondents make new bundles.
+
+- **HQC-256** (Hamming Quasi-Cyclic, NIST's fifth post-quantum KEM, its security resting on decoding random
+  quasi-cyclic codes): the inner layer no longer rests on lattices alone. Against a quantum attacker a package now
+  needs lattices, Goppa codes and quasi-cyclic codes all broken. Written to the HQC team's specification of
+  2026-10-12 (FIPS 207 isn't published yet; if it differs, the layout changes again) and checked against their
+  reference implementation's 100 known-answer vectors and its Reed-Solomon vectors, including words with more errors
+  than the code corrects. Its private key is the specification's 32-byte seed. Every HQC key in a bundle is checked
+  to have its unused padding bits zero (the specification defines no key check; this one is pnp's own).
+- **Sizes:** each key in a bundle is 1,390,265 bytes (+7,237), each slot in a private bundle 67,227 (+64), and a
+  package's overhead 77,143 bytes (+14,421: HQC's ciphertext). Encrypting and decrypting take about 0.1 s more.
+- For developers: `tests/hqc_vectors.py` turns the HQC team's vector files into `tests/hqc_vectors.h` (run by hand
+  with the reference repository's path). The cross-check build takes HQC's secret from pnp's own code, as it does
+  sntrup1277's: liboqs 0.16.0 has the specification's older 2025-08-22 version.
+
+## 0.1.1-alpha.17
+
+Remote v3 replaces Remote v2. Every Remote file changes: identities, bundles, drop bundles, packages and signatures
+made by 0.1.1-alpha.16 and earlier are refused, with a message saying v2 was retired and that 0.1.1-alpha.16 reads
+them. Make a new identity (`pnp --remote-identity`), have each correspondent check its fingerprint again, and make
+new bundles.
+
+- **sntrup1277 in the outer layer,** beside Classic McEliece: Streamlined NTRU Prime, a lattice over a field with no
+  cyclotomic structure, hashing with SHA-512 only. Against a quantum attacker the outer layer now needs Goppa codes
+  **and** NTRU Prime broken, and it is the first post-quantum KEM in pnp that doesn't use pnp's Keccak code, so a
+  flaw there no longer removes every post-quantum KEM. The tests check that the outer layer's own code refers to no
+  Keccak function, and test builds stop the outer layer if it calls Keccak anywhere but inside McEliece.
+- **ML-DSA-87 in every signature,** beside SLH-DSA: against a quantum attacker a forgery now needs a lattice break as
+  well as a hash-function break, and a bug in pnp's SLH-DSA alone is no longer enough.
+- **The classical leg moves to P-384:** ECDSA P-384 (RFC 6979 nonces, hedged with fresh random bytes; only low-s
+  signatures written or accepted) replaces Ed25519, and ECDH P-384 replaces X25519. The NSA's December 2026 advisory
+  flags EdDSA and curves other than P-384 and P-521, and OpenSSH has just made ECDSA P-384 its default key type;
+  neither gives a reason, and no attack on Curve25519 is known, but the classical leg is there to hold if a
+  post-quantum part fails early, so it shouldn't be one the field is leaving. Every P-384 key pnp reads is checked
+  to be a point on the curve in its one encoding.
+- **Each part of a signature signs its own input,** labelled with the profile and the part's name, and every part
+  signs the signer's fingerprint, so the signature itself binds all three public keys. All three parts must verify.
+- **Sizes:** a public identity is 2,782 bytes (about 4.5 KB as text), a signature 34,515, each key in a bundle
+  1,383,028, and a package's overhead 62,722 bytes. A short signed message is about 51 KB of text.
+- **The interactive mode** lists retired Remote files (v1 and v2) as "Remote (retired)", and Enter on one names the
+  last pnp that reads it.
+- **Docs:** docs/remote.md and docs/remote-format.md describe v3; v2's design and layouts moved to docs/old/. A new
+  example drop page for v3; the v2 one is kept, marked retired. HQC-256, the last part of the v3 design, waits on its
+  final standard (TODO.md).
+- For developers: `tests/run.sh build` checks the outer layer's object files with `nm`; `PNP_TEST_KECCAK_MUTATE`
+  (test builds) puts a Keccak call on the outer path, which must stop the run; the cross-check build compares P-384,
+  ML-DSA-87 and sntrup761 (pnp's sntrup code with the smaller parameters, which liboqs has) with OpenSSL and liboqs.
+
 ## 0.1.1-alpha.16
 
 - **Fixed: in 0.1.1-alpha.15 both layer processes started with copies of the slot's private keys,** and of a locked

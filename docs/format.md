@@ -361,8 +361,9 @@ signing file (groups) or emergency pool (pairs), with only its own half of the e
 
 ## PNP Remote
 
-PNP Remote's files (identities, bundles, drop bundles, packages, signatures, drop notices), and those of the
-retired Remote v1, are in [remote-format.md](remote-format.md).
+PNP Remote's files (identities, bundles, drop bundles, packages, signatures, drop notices) are in
+[remote-format.md](remote-format.md); those of the retired Remote v1 are in
+[old/remote-v1-format.md](old/remote-v1-format.md).
 
 ## Version 001
 

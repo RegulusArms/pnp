@@ -1,5 +1,5 @@
 # PNP Remote, signatures (tests/remote/common.sh has the set-up): a file (detached .pnp-rsig) and a message in text
-# (to paste anywhere), each a composite of Ed25519 and SLH-DSA that must verify in both halves, accepted only from a
+# (to paste anywhere), each a composite of ECDSA P-384, ML-DSA-87 and SLH-DSA that must verify in all three parts, accepted only from a
 # trusted identity. Alice signs; Bob trusts her, Carol doesn't (until the end).
 source "$R/tests/remote/common.sh"
 people
@@ -7,11 +7,11 @@ trust b Alice
 
 head -c 70000 /dev/urandom >"$RD/a/doc"
 check 'as a -q --remote-sign doc --identity Alice.pnp-id 2>"$T/err" && grep -q "COMPUTATIONAL SECURITY only" "$T/err" &&
-       [[ $(head -c 8 "$RD/a/doc.pnp-rsig") == PNPRG002 && $(size_of "$RD/a/doc.pnp-rsig") == $RSIG ]] &&
+       [[ $(head -c 8 "$RD/a/doc.pnp-rsig") == PNPRG003 && $(size_of "$RD/a/doc.pnp-rsig") == $RSIG ]] &&
        [[ $(stat -c %a "$RD/a/doc.pnp-rsig") == 644 ]]' \
-    "--remote-sign FILE: a detached signature (PNPRG002, 30038 bytes), with its computational note even under -q"
+    "--remote-sign FILE: a detached signature (PNPRG003, 37306 bytes), with its computational note even under -q"
 cp "$RD/a/doc" "$RD/a/doc.pnp-rsig" "$RD/b/" && cp "$RD/a/doc" "$RD/a/doc.pnp-rsig" "$RD/c/"
-check 'as b --remote-verify doc.pnp-rsig 2>"$T/err" && grep -q "good signature on doc from Alice .* PNP Remote v2" "$T/err" &&
+check 'as b --remote-verify doc.pnp-rsig 2>"$T/err" && grep -q "good signature on doc from Alice .* PNP Remote v3" "$T/err" &&
        grep -q "$(cat "$RD/a/fp")" "$T/err"' \
     "--remote-verify: a good signature from a trusted identity, with its fingerprint"
 check '! as c --remote-verify doc.pnp-rsig 2>"$T/err" && grep -q "isn.t one you trust" "$T/err" && grep -q "$(cat "$RD/a/fp")" "$T/err"' \
@@ -21,20 +21,24 @@ check '! as b -q --remote-verify doc.pnp-rsig doc2 2>"$T/err" && grep -q "doesn.
     "a changed byte in the file fails the signature"
 check 'printf x >>"$RD/b/doc2" && ! as b -q --remote-verify doc.pnp-rsig doc2 2>"$T/err" && grep -q "isn.t the file that was signed" "$T/err"' \
     "a file of another length isn't the signed file"
-for h in ed:$((182 + 40)) slh:$((182 + 64 + 1000)); do
+for h in ec:$((2791 + 40)) ml:$((2791 + 96 + 2000)) slh:$((2791 + 96 + 4627 + 1000)); do
     cp "$RD/b/doc.pnp-rsig" "$RD/b/${h%%:*}.pnp-rsig" && cp "$RD/b/doc" "$RD/b/${h%%:*}" && flip_byte "$RD/b/${h%%:*}.pnp-rsig" "${h#*:}"
 done
-check '! as b -q --remote-verify ed.pnp-rsig 2>/dev/null && ! as b -q --remote-verify slh.pnp-rsig 2>/dev/null' \
-    "the composite: a changed byte in either half (Ed25519 or SLH-DSA) refuses the signature"
+check '! as b -q --remote-verify ec.pnp-rsig 2>/dev/null && ! as b -q --remote-verify ml.pnp-rsig 2>/dev/null &&
+       ! as b -q --remote-verify slh.pnp-rsig 2>/dev/null' \
+    "the composite: a changed byte in any part (ECDSA P-384, ML-DSA-87 or SLH-DSA) refuses the signature"
 check 'cp "$RD/b/doc.pnp-rsig" "$RD/b/v1.pnp-rsig" && printf 1 | dd of="$RD/b/v1.pnp-rsig" bs=1 seek=7 conv=notrunc 2>/dev/null &&
        ! as b -q --remote-verify v1.pnp-rsig doc 2>"$T/err" && retired "a Remote v1 signature"' \
     "a trusted signer's signature relabelled as Remote v1 (PNPRG001) is refused: no v1 signature is accepted"
+check 'cp "$RD/b/doc.pnp-rsig" "$RD/b/v2.pnp-rsig" && printf 2 | dd of="$RD/b/v2.pnp-rsig" bs=1 seek=7 conv=notrunc 2>/dev/null &&
+       ! as b -q --remote-verify v2.pnp-rsig doc 2>"$T/err" && retired2 "a Remote v2 signature"' \
+    "relabelled as Remote v2 (PNPRG002): refused as retired too"
 
 # ---- signed messages in text
 printf 'Meet at the usual place.\n-----BEGIN PNP SIGNATURE-----\n- a dash line\n  indented  \n\n\n' >"$RD/a/note"
 check 'as a -q --remote-sign note --text --identity Alice.pnp-id 2>/dev/null && T1="$RD/a/note.pnp-rsig.txt" &&
        [[ $(head -1 "$T1") == "-----BEGIN PNP SIGNED MESSAGE-----" ]] && grep -qx -- "- -----BEGIN PNP SIGNATURE-----" "$T1" &&
-       grep -qx "Signature: PNP Remote v2, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s + Ed25519)" "$T1" &&
+       grep -qx "Signature: PNP Remote v3, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s + ML-DSA-87 + ECDSA-P384)" "$T1" &&
        grep -qx "Signer: Alice" "$T1" && grep -qx "Fingerprint: $(cat "$RD/a/fp")" "$T1" && grep -qx "Words: $(cat "$RD/a/words")" "$T1" &&
        [[ $(tail -1 "$T1") == "-----END PNP SIGNATURE-----" ]]' \
     "--remote-sign --text: the message as text (lines starting with - escaped), the algorithm, signer, fingerprint and words lines, base64"

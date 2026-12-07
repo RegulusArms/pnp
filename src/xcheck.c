@@ -13,7 +13,9 @@
 
 #include <oqs/oqs.h>
 #include <openssl/core_names.h>
+#include <openssl/bn.h>
 #include <openssl/crypto.h>
+#include <openssl/ec.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
 #include <stdarg.h>
@@ -22,14 +24,16 @@
 #include <string.h>
 #include <unistd.h>
 
-_Static_assert(sizeof(((struct xc_layer *)0)->sealed) >= RM2_SEALED, "xc_layer.sealed holds a sealed header");
-_Static_assert(sizeof(((struct xc_layer *)0)->hdr) >= RM2_PKG_HDR, "xc_layer.hdr holds a clear header");
+_Static_assert(sizeof(((struct xc_layer *)0)->sealed) >= RM_SEALED, "xc_layer.sealed holds a sealed header");
+_Static_assert(sizeof(((struct xc_layer *)0)->hdr) >= RM_PKG_HDR, "xc_layer.hdr holds a clear header");
+_Static_assert(sizeof(((struct xc_layer *)0)->keys) == RL_BIND_LEN - RM_PKH, "xc_layer.keys: sntrup1277's and P-384's");
 
 __extension__ typedef unsigned __int128 u128;
 static const char *const ROLE[2] = {"inner", "outer"};
 static EVP_MAC *blake2bmac;
-static EVP_SIGNATURE *slh_sig;
-static const char SLH[] = "SLH-DSA-SHAKE-256s";
+static EVP_SIGNATURE *slh_sig, *mldsa_sig;
+static EC_GROUP *p384;
+static const char SLH[] = "SLH-DSA-SHAKE-256s", MLDSA[] = "ML-DSA-87";
 
 /* pnp's value against the reference; test builds can make pnp's look different (PNP_TEST_XCHECK_BREAK=what) */
 static int differs(const char *what, const void *pnp, const void *ref, size_t n)
@@ -92,24 +96,23 @@ void xc_init(void)
     OQS_randombytes_custom_algorithm(oqs_replay);
     blake2bmac = EVP_MAC_fetch(NULL, "BLAKE2BMAC", NULL);
     slh_sig = EVP_SIGNATURE_fetch(NULL, SLH, NULL);
+    mldsa_sig = EVP_SIGNATURE_fetch(NULL, MLDSA, NULL);
+    p384 = EC_GROUP_new_by_curve_name(NID_secp384r1);
     /* everything used later, fetched now: the sandbox may refuse to load anything from disk afterwards */
     EVP_MD *md[] = {EVP_MD_fetch(NULL, "SHA3-256", NULL), EVP_MD_fetch(NULL, "SHA3-512", NULL),
-                    EVP_MD_fetch(NULL, "SHA512", NULL), EVP_MD_fetch(NULL, "SHAKE256", NULL),
-                    EVP_MD_fetch(NULL, "BLAKE2B-512", NULL)};
+                    EVP_MD_fetch(NULL, "SHA512", NULL), EVP_MD_fetch(NULL, "SHA384", NULL),
+                    EVP_MD_fetch(NULL, "SHAKE256", NULL), EVP_MD_fetch(NULL, "BLAKE2B-512", NULL)};
     EVP_CIPHER *cc = EVP_CIPHER_fetch(NULL, "ChaCha20", NULL);
-    int ok = blake2bmac && slh_sig && cc;
+    EVP_KEYMGMT *km[] = {EVP_KEYMGMT_fetch(NULL, "EC", NULL), EVP_KEYMGMT_fetch(NULL, MLDSA, NULL),
+                         EVP_KEYMGMT_fetch(NULL, SLH, NULL)};
+    int ok = blake2bmac && slh_sig && mldsa_sig && p384 && cc;
     for (size_t i = 0; i < sizeof md / sizeof *md; i++)
         ok &= md[i] != NULL; /* kept: fetched algorithms stay cached for the process (and its children) */
-    uint8_t k[32] = {1}, p[32];
-    size_t pl = sizeof p;
-    EVP_PKEY *x = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, k, 32),
-             *e = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL, k, 32);
-    ok &= x && e && EVP_PKEY_get_raw_public_key(x, p, &pl) == 1;
-    EVP_PKEY_free(x);
-    EVP_PKEY_free(e);
+    for (size_t i = 0; i < sizeof km / sizeof *km; i++)
+        ok &= km[i] != NULL;
     if (!ok || !OQS_KEM_alg_is_enabled(OQS_KEM_alg_classic_mceliece_8192128) ||
         !OQS_KEM_alg_is_enabled(OQS_KEM_alg_frodokem_1344_shake) || !OQS_KEM_alg_is_enabled(OQS_KEM_alg_ml_kem_1024)) {
-        fprintf(stderr, "pnp-xcheck: OpenSSL 3.5 or newer (BLAKE2BMAC, SLH-DSA, ChaCha20, X25519, Ed25519) and liboqs "
+        fprintf(stderr, "pnp-xcheck: OpenSSL 3.5 or newer (BLAKE2BMAC, SLH-DSA, ML-DSA-87, P-384, ChaCha20) and liboqs "
                 "with Classic McEliece 8192128, FrodoKEM-1344-SHAKE and ML-KEM-1024 are needed\n");
         exit(1);
     }
@@ -156,26 +159,32 @@ static void b2mac(uint8_t *out, size_t outlen, const uint8_t *key, size_t keylen
     EVP_MAC_CTX_free(c);
 }
 
-static int x25519_pub(uint8_t pub[32], const uint8_t sk[32])
+/* P-384 by OpenSSL's EC_POINT functions (OpenSSL's EVP import doesn't derive a public key from a private one):
+ * q = sk x base (base NULL: the generator), as a compressed point, or its x-coordinate (ECDH). -1 if base doesn't
+ * decode to a point on the curve, sk isn't in [1, n-1], or the result is the point at infinity. */
+static int p384_mul(uint8_t *out, int xonly, const uint8_t sk[PNP_P384_SK], const uint8_t *base)
 {
-    EVP_PKEY *k = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, sk, 32);
-    size_t l = 32;
-    int ok = k && EVP_PKEY_get_raw_public_key(k, pub, &l) == 1;
-    EVP_PKEY_free(k);
+    BN_CTX *bc = BN_CTX_new();
+    BIGNUM *d = BN_bin2bn(sk, PNP_P384_SK, NULL), *x = BN_new();
+    EC_POINT *b = base ? EC_POINT_new(p384) : NULL, *q = EC_POINT_new(p384);
+    int ok = bc && d && x && q && (!base || b) && !BN_is_zero(d) && BN_cmp(d, EC_GROUP_get0_order(p384)) < 0 &&
+             (!base || EC_POINT_oct2point(p384, b, base, PNP_P384_PK, bc) == 1) &&
+             EC_POINT_mul(p384, q, base ? NULL : d, b, base ? d : NULL, bc) == 1 && !EC_POINT_is_at_infinity(p384, q);
+    if (ok && xonly)
+        ok = EC_POINT_get_affine_coordinates(p384, q, x, NULL, bc) == 1 && BN_bn2binpad(x, out, PNP_P384_SS) == 48;
+    else if (ok)
+        ok = EC_POINT_point2oct(p384, q, POINT_CONVERSION_COMPRESSED, out, PNP_P384_PK, bc) == PNP_P384_PK;
+    BN_clear_free(d);
+    BN_free(x);
+    EC_POINT_free(b);
+    EC_POINT_clear_free(q);
+    BN_CTX_free(bc);
     return ok ? 0 : -1;
 }
-static int x25519(uint8_t ss[32], const uint8_t sk[32], const uint8_t pk[32])
+static int p384_pub(uint8_t pk[PNP_P384_PK], const uint8_t sk[PNP_P384_SK]) { return p384_mul(pk, 0, sk, NULL); }
+static int p384_ecdh(uint8_t ss[PNP_P384_SS], const uint8_t sk[PNP_P384_SK], const uint8_t pk[PNP_P384_PK])
 {
-    EVP_PKEY *k = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, sk, 32);
-    EVP_PKEY *peer = EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, NULL, pk, 32);
-    EVP_PKEY_CTX *c = k ? EVP_PKEY_CTX_new(k, NULL) : NULL;
-    size_t l = 32;
-    int ok = c && peer && EVP_PKEY_derive_init(c) == 1 && EVP_PKEY_derive_set_peer(c, peer) == 1 &&
-             EVP_PKEY_derive(c, ss, &l) == 1;
-    EVP_PKEY_CTX_free(c);
-    EVP_PKEY_free(peer);
-    EVP_PKEY_free(k);
-    return ok ? 0 : -1;
+    return p384_mul(ss, 1, sk, pk);
 }
 
 /* ---------------------------------------------------------------- the one-time MAC by double-and-add */
@@ -252,11 +261,6 @@ void xc_rec_add(struct xc_rec *r, const uint8_t *b, size_t n)
 void xc_rec_wipe(struct xc_rec *r) { OPENSSL_cleanse(r, sizeof *r); }
 
 
-#define H_MCE 28
-#define H_FR (H_MCE + PNP_MCE_CT)
-#define H_ML (H_FR + PNP_FRODO_CT)
-#define H_EPK (H_ML + PNP_MLKEM_CT)
-
 int xc_encaps(struct xc_layer *x, int role, const uint8_t *pks, const struct xc_rec *rec, const uint8_t *cts,
               const uint8_t *ss, char *err, size_t errlen)
 {
@@ -269,25 +273,30 @@ int xc_encaps(struct xc_layer *x, int role, const uint8_t *pks, const struct xc_
             differs("encaps-frodo", cts, ct, PNP_FRODO_CT) || differs("encaps-frodo", ss, x->ss[0], 32))
             return disagree(err, errlen, "FrodoKEM encapsulation", role);
         if (OQS_KEM_ml_kem_1024_encaps(ct, x->ss[1], pks + PNP_FRODO_PK) != OQS_SUCCESS ||
-            differs("encaps-mlkem", cts + PNP_FRODO_CT, ct, PNP_MLKEM_CT) || differs("encaps-mlkem", ss + 32, x->ss[1], 32))
+            differs("encaps-mlkem", cts + PNP_FRODO_CT, ct, PNP_MLKEM_CT) || differs("encaps-mlkem", ss + 48, x->ss[1], 32))
             return disagree(err, errlen, "ML-KEM encapsulation", role);
-        if (!replay_done())
+        if (replay_short || replay_n - replay_at != PNP_HQC_ENCAPS_RND) /* what's left: HQC's m || salt */
             return disagree(err, errlen, "random bytes used", role);
+        memcpy(x->ss[2], ss + 96, 32); /* HQC: pnp's own (xcheck.h) */
         digest("SHA3-256", x->pkh[1], 32, pks, PNP_FRODO_PK, NULL, 0);
         digest("SHA3-256", x->pkh[2], 32, pks + PNP_FRODO_PK, PNP_MLKEM_PK, NULL, 0);
+        digest("SHA3-256", x->pkh[3], 32, pks + PNP_FRODO_PK + PNP_MLKEM_PK, PNP_HQC_PK, NULL, 0);
     } else {
         if (OQS_KEM_classic_mceliece_8192128_encaps(ct, x->ss[0], pks) != OQS_SUCCESS ||
             differs("encaps-mceliece", cts, ct, PNP_MCE_CT) || differs("encaps-mceliece", ss, x->ss[0], 32))
             return disagree(err, errlen, "Classic McEliece encapsulation", role);
-        if (replay_short || replay_n - replay_at != 32)
+        if (replay_short || replay_n - replay_at != PNP_P384_SK)
             return disagree(err, errlen, "random bytes used", role);
-        const uint8_t *esk = rec->b + replay_at;
-        uint8_t epk[32];
-        memcpy(x->xpk, pks + PNP_MCE_PK, 32);
-        if (x25519_pub(epk, esk) < 0 || x25519(x->ss[1], esk, x->xpk) < 0 ||
-            differs("encaps-x25519", cts + PNP_MCE_CT, epk, 32) || differs("encaps-x25519", ss + 32, x->ss[1], 32))
-            return disagree(err, errlen, "X25519 exchange", role);
+        const uint8_t *esk = rec->b + replay_at, *ppk = pks + PNP_MCE_PK + PNP_SNTRUP1277_PK;
+        uint8_t epk[PNP_P384_PK];
+        memcpy(x->keys, pks + PNP_MCE_PK, sizeof x->keys);
+        if (p384_pub(epk, esk) < 0 || p384_ecdh(x->ss[2], esk, ppk) < 0 ||
+            differs("encaps-p384", cts + PNP_MCE_CT + PNP_SNTRUP1277_CT, epk, PNP_P384_PK) ||
+            differs("encaps-p384", ss + 96, x->ss[2], PNP_P384_SS))
+            return disagree(err, errlen, "ECDH P-384 exchange", role);
+        memcpy(x->ss[1], ss + 48, 32); /* sntrup1277: pnp's own (xcheck.h) */
         digest("SHA3-256", x->pkh[0], 32, pks, PNP_MCE_PK, NULL, 0);
+        x->have_keys = 1;
     }
     x->have_ss = x->have_pkh = 1;
     return 0;
@@ -306,12 +315,14 @@ int xc_decaps(struct xc_layer *x, int role, const uint8_t *sks, const uint8_t *h
         digest("SHA3-256", h, 32, sks + PNP_FRODO_SK + 1536, PNP_MLKEM_PK, NULL, 0);
         if (differs("pkh-mlkem", pkh + 64, h, 32))
             return disagree(err, errlen, "ML-KEM public key hash", role);
-        if (OQS_KEM_frodokem_1344_shake_decaps(x->ss[0], hdr + H_FR, sks) != OQS_SUCCESS ||
+        if (OQS_KEM_frodokem_1344_shake_decaps(x->ss[0], hdr + RM_H_FR, sks) != OQS_SUCCESS ||
             differs("decaps-frodo", ss, x->ss[0], 32))
             return disagree(err, errlen, "FrodoKEM decapsulation", role);
-        if (OQS_KEM_ml_kem_1024_decaps(x->ss[1], hdr + H_ML, sks + PNP_FRODO_SK) != OQS_SUCCESS ||
-            differs("decaps-mlkem", ss + 32, x->ss[1], 32))
+        if (OQS_KEM_ml_kem_1024_decaps(x->ss[1], hdr + RM_H_ML, sks + PNP_FRODO_SK) != OQS_SUCCESS ||
+            differs("decaps-mlkem", ss + 48, x->ss[1], 32))
             return disagree(err, errlen, "ML-KEM decapsulation", role);
+        memcpy(x->ss[2], ss + 96, 32); /* HQC: pnp's own (xcheck.h); its private key is a seed, so its pkh has no
+                                        * public key to be checked against here */
     } else {
         /* pnp's McEliece private key keeps the support, liboqs's keeps control bits: liboqs makes its own from the
          * delta pnp stored (the seed of the attempt that succeeded), and its public key must hash to the slot's */
@@ -324,7 +335,7 @@ int xc_decaps(struct xc_layer *x, int role, const uint8_t *sks, const uint8_t *h
         if (ok) {
             digest("SHA3-256", h, 32, pk, PNP_MCE_PK, NULL, 0);
             ok = !differs("pkh-mceliece", pkh, h, 32) &&
-                 OQS_KEM_classic_mceliece_8192128_decaps(x->ss[0], hdr + H_MCE, sk) == OQS_SUCCESS &&
+                 OQS_KEM_classic_mceliece_8192128_decaps(x->ss[0], hdr + RM_H_MCE, sk) == OQS_SUCCESS &&
                  !differs("decaps-mceliece", ss, x->ss[0], 32);
         }
         if (sk)
@@ -333,49 +344,57 @@ int xc_decaps(struct xc_layer *x, int role, const uint8_t *sks, const uint8_t *h
         free(sk);
         if (!ok)
             return disagree(err, errlen, "Classic McEliece decapsulation", role);
-        const uint8_t *xsk = sks + PNP_MCE_SK;
-        if (x25519(x->ss[1], xsk, hdr + H_EPK) < 0 || x25519_pub(x->xpk, xsk) < 0 ||
-            differs("decaps-x25519", ss + 32, x->ss[1], 32))
-            return disagree(err, errlen, "X25519 exchange", role);
+        /* the private keys after McEliece's: sntrup1277's (its public key at 2 x 320: after f and 1/g), then the
+         * P-384 scalar */
+        const uint8_t *nsk = sks + PNP_MCE_SK, *psk = nsk + PNP_SNTRUP1277_SK;
+        if (p384_ecdh(x->ss[2], psk, hdr + RM_H_EPK) < 0 || p384_pub(x->keys + PNP_SNTRUP1277_PK, psk) < 0 ||
+            differs("decaps-p384", ss + 96, x->ss[2], PNP_P384_SS))
+            return disagree(err, errlen, "ECDH P-384 exchange", role);
+        memcpy(x->keys, nsk + 640, PNP_SNTRUP1277_PK);
+        memcpy(x->ss[1], ss + 48, 32); /* sntrup1277: pnp's own (xcheck.h) */
+        x->have_keys = 1;
     }
     x->have_ss = 1;
     return 0;
 }
 
-int xc_keys(struct xc_layer *x, int role, const uint8_t *hdr, const uint8_t *pkh, const uint8_t *xpk,
-            const uint8_t *k, char *err, size_t errlen)
+int xc_keys(struct xc_layer *x, int role, const uint8_t *hdr, const uint8_t *bind, const uint8_t *k, char *err,
+            size_t errlen)
 {
+    const uint8_t *pkh = bind; /* SHA3-256 of McEliece's, FrodoKEM's, ML-KEM's and HQC's keys */
     if (!x->have_ss)
         return disagree(err, errlen, "secrets (none to check)", role);
-    if (x->have_pkh && (role == RL_INNER ? differs("pkh", pkh + 32, x->pkh[1], 64) : differs("pkh", pkh, x->pkh[0], 32)))
+    if (x->have_pkh && (role == RL_INNER ? differs("pkh", pkh + 32, x->pkh[1], 96) : differs("pkh", pkh, x->pkh[0], 32)))
         return disagree(err, errlen, "public key hashes", role);
     if (role == RL_INNER) {
-        static uint8_t in[19 + 64 + RM2_PKG_HDR + 64];
+        static uint8_t in[19 + 96 + RM_PKG_HDR + 96];
         size_t n = 0;
-        memcpy(in, "PNP Remote v2 inner", 19), n = 19;
+        memcpy(in, "PNP Remote v3 inner", 19), n = 19;
         memcpy(in + n, x->ss[0], 32), n += 32;
         memcpy(in + n, x->ss[1], 32), n += 32;
-        memcpy(in + n, hdr, RM2_PKG_HDR), n += RM2_PKG_HDR;
-        memcpy(in + n, pkh + 32, 64), n += 64;
+        memcpy(in + n, x->ss[2], 32), n += 32;
+        memcpy(in + n, hdr, RM_PKG_HDR), n += RM_PKG_HDR;
+        memcpy(in + n, pkh + 32, 96), n += 96;
         digest("SHAKE256", x->k, 128, in, n, NULL, 0);
-        OPENSSL_cleanse(in, 19 + 64);
+        OPENSSL_cleanse(in, 19 + 96);
         x->k[47] &= 0x7f, x->k[63] &= 0x7f, x->k[95] &= 0x7f, x->k[111] &= 0x7f; /* mac_key_fix: k, s below 2^127 */
         if (differs("keys-inner", k, x->k, RL_IKEYS))
             return disagree(err, errlen, "keys (SHAKE256 combiner)", role);
     } else {
-        if (differs("xpk", xpk, x->xpk, 32))
-            return disagree(err, errlen, "X25519 public key", role);
-        static uint8_t in[19 + 64 + RM2_PKG_HDR + 64];
+        if (!x->have_keys || differs("keys-bind", bind + RM_PKH, x->keys, sizeof x->keys))
+            return disagree(err, errlen, "recipient's sntrup1277 and P-384 keys", role);
+        static uint8_t in[19 + 112 + RM_PKG_HDR + 32 + sizeof x->keys];
         uint8_t prk[64];
         size_t n = 0;
-        memcpy(in, "PNP Remote v2 outer", 19), n = 19;
+        memcpy(in, "PNP Remote v3 outer", 19), n = 19;
         memcpy(in + n, x->ss[0], 32), n += 32;
         memcpy(in + n, x->ss[1], 32), n += 32;
-        memcpy(in + n, hdr, RM2_PKG_HDR), n += RM2_PKG_HDR;
+        memcpy(in + n, x->ss[2], 48), n += 48;
+        memcpy(in + n, hdr, RM_PKG_HDR), n += RM_PKG_HDR;
         memcpy(in + n, pkh, 32), n += 32;
-        memcpy(in + n, x->xpk, 32), n += 32;
+        memcpy(in + n, x->keys, sizeof x->keys), n += sizeof x->keys;
         digest("BLAKE2B-512", prk, 64, in, n, NULL, 0);
-        OPENSSL_cleanse(in, 19 + 64);
+        OPENSSL_cleanse(in, 19 + 112);
         static const char *const name[3] = {"stream", "tag", "sealed tag"};
         for (int i = 0; i < 3; i++)
             b2mac(x->k + 32 * i, 32, prk, 64, name[i], strlen(name[i]));
@@ -383,7 +402,7 @@ int xc_keys(struct xc_layer *x, int role, const uint8_t *hdr, const uint8_t *pkh
         if (differs("keys-outer", k, x->k, RL_OKEYS))
             return disagree(err, errlen, "keys (BLAKE2b combiner)", role);
     }
-    memcpy(x->hdr, hdr, RM2_PKG_HDR);
+    memcpy(x->hdr, hdr, RM_PKG_HDR);
     OPENSSL_cleanse(x->ss, sizeof x->ss);
     x->have_ss = 0, x->keyed = 1;
     return 0;
@@ -455,7 +474,7 @@ void xc_begin(struct xc_layer *x, int role)
             EVP_MAC_CTX_free(x->tag);
         x->tag = b2mac_new(x->k + 32, 32, RL_TAG);
     }
-    tag_feed(x, role, x->hdr, RM2_PKG_HDR);
+    tag_feed(x, role, x->hdr, RM_PKG_HDR);
 }
 
 static uint8_t *scratch(size_t n)
@@ -493,16 +512,16 @@ static void sealed_tag(struct xc_layer *x, int role, const uint8_t *enc, uint8_t
     if (role == RL_INNER) {
         struct dmac m;
         dmac_init(&m, x->k + 80);
-        dmac_feed(&m, enc, RM2_SEALED);
+        dmac_feed(&m, enc, RM_SEALED);
         dmac_final(&m, x->k + 80, x->k + 112, t);
     } else {
-        b2mac(t, 16, x->k + 64, 32, enc, RM2_SEALED);
+        b2mac(t, 16, x->k + 64, 32, enc, RM_SEALED);
     }
 }
 
 int xc_seal(struct xc_layer *x, int role, int op, const uint8_t *in, const uint8_t *out, char *err, size_t errlen)
 {
-    uint8_t *ref = scratch(RM2_SEALED), t[16];
+    uint8_t *ref = scratch(RM_SEALED), t[16];
     if (!ref || !x->keyed)
         return disagree(err, errlen, "state", role);
     /* the container's stream is set aside: the sealed header has its own, nonce 1 */
@@ -513,19 +532,19 @@ int xc_seal(struct xc_layer *x, int role, int op, const uint8_t *in, const uint8
     memcpy(blk, x->blk, 64);
     x->cc = NULL;
     ks_begin(x, role, 1);
-    ks_xor(x, role, in, ref, RM2_SEALED);
+    ks_xor(x, role, in, ref, RM_SEALED);
     if (x->cc)
         EVP_CIPHER_CTX_free(x->cc);
     x->cc = cc, x->ctr = ctr, x->used = used, x->nonce = n0;
     memcpy(x->blk, blk, 64);
-    if (differs(role == RL_INNER ? "seal-inner" : "seal-outer", out, ref, RM2_SEALED))
+    if (differs(role == RL_INNER ? "seal-inner" : "seal-outer", out, ref, RM_SEALED))
         return disagree(err, errlen, "sealed-header encryption", role);
     const uint8_t *enc = op == RL_SEAL ? ref : in;
     sealed_tag(x, role, enc, t);
-    if (differs(role == RL_INNER ? "stag-inner" : "stag-outer", op == RL_SEAL ? out + RM2_SEALED : in + RM2_SEALED,
+    if (differs(role == RL_INNER ? "stag-inner" : "stag-outer", op == RL_SEAL ? out + RM_SEALED : in + RM_SEALED,
                 t, 16))
         return disagree(err, errlen, "sealed-header tag", role);
-    memcpy(x->sealed, enc, RM2_SEALED);
+    memcpy(x->sealed, enc, RM_SEALED);
     x->have_sealed = 1;
     return 0;
 }
@@ -536,7 +555,7 @@ int xc_final(struct xc_layer *x, int role, const uint8_t *tag, char *err, size_t
     size_t got;
     if (!x->have_sealed)
         return disagree(err, errlen, "state", role);
-    tag_feed(x, role, x->sealed, RM2_SEALED);
+    tag_feed(x, role, x->sealed, RM_SEALED);
     if (role == RL_INNER) {
         dmac_final(&imac, x->k + 32, x->k + 64, t);
     } else {
@@ -583,41 +602,114 @@ void xc_dg_final(void *p, const uint8_t d[128])
         xc_die("the digests D (SHA3-512 || SHA-512)");
 }
 
-static int verify_both(const uint8_t *sig, const uint8_t *m, size_t ml, const char *ctx, const uint8_t d[128],
-                       const uint8_t *slh_pk, const uint8_t *ed_pk)
+/* The fingerprint F (rm_fingerprint): SHAKE256(I, 32) || SHA-512(I)[:32], I = "PNP identity v3" || the keys */
+static void fingerprint(uint8_t fp[64], const uint8_t *slh_pk, const uint8_t *ec_pk, const uint8_t *ml_pk)
 {
-    EVP_PKEY *e = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, ed_pk, 32);
-    EVP_MD_CTX *mc = EVP_MD_CTX_new();
-    int ok = e && mc && EVP_DigestVerifyInit(mc, NULL, NULL, NULL, e) == 1 && EVP_DigestVerify(mc, sig, 64, m, ml) == 1;
-    EVP_MD_CTX_free(mc);
-    EVP_PKEY_free(e);
-    EVP_PKEY *s = EVP_PKEY_new_raw_public_key_ex(NULL, SLH, NULL, slh_pk, 64);
-    EVP_PKEY_CTX *c = s ? EVP_PKEY_CTX_new_from_pkey(NULL, s, NULL) : NULL;
-    OSSL_PARAM p[] = {OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING, (void *)ctx, strlen(ctx)),
+    static const char dom[] = "PNP identity v3";
+    uint8_t i[sizeof dom - 1 + PNP_SLH_PK + PNP_P384_PK + PNP_MLDSA_PK], h[64];
+    size_t n = sizeof dom - 1;
+    memcpy(i, dom, n);
+    memcpy(i + n, slh_pk, PNP_SLH_PK), n += PNP_SLH_PK;
+    memcpy(i + n, ec_pk, PNP_P384_PK), n += PNP_P384_PK;
+    memcpy(i + n, ml_pk, PNP_MLDSA_PK), n += PNP_MLDSA_PK;
+    digest("SHAKE256", fp, 32, i, n, NULL, 0);
+    digest("SHA512", h, 64, i, n, NULL, 0);
+    memcpy(fp + 32, h, 32);
+}
+
+/* part p's message: LEN8(label) || label || LEN8(ctx) || ctx || F || d (the whole of D for ECDSA and ML-DSA, its
+ * SHA3-512 half for SLH-DSA), labels as docs/remote-format.md spells them */
+static size_t part_input(uint8_t *x, int p, const char *ctx, const uint8_t fp[64], const uint8_t d[128])
+{
+    static const char *const label[3] = {
+        "PNP composite v3 (ECDSA-P384 + ML-DSA-87 + SLH-DSA-SHAKE-256s): ECDSA-P384",
+        "PNP composite v3 (ECDSA-P384 + ML-DSA-87 + SLH-DSA-SHAKE-256s): ML-DSA-87",
+        "PNP composite v3 (ECDSA-P384 + ML-DSA-87 + SLH-DSA-SHAKE-256s): SLH-DSA-SHAKE-256s"};
+    size_t ll = strlen(label[p]), cl = strlen(ctx), n = 0;
+    x[n++] = (uint8_t)ll;
+    memcpy(x + n, label[p], ll), n += ll;
+    x[n++] = (uint8_t)cl;
+    memcpy(x + n, ctx, cl), n += cl;
+    memcpy(x + n, fp, 64), n += 64;
+    memcpy(x + n, d, p == 2 ? 64 : 128);
+    return n + (p == 2 ? 64 : 128);
+}
+
+/* ECDSA P-384 with SHA-384 by OpenSSL, and pnp's own rule on top: s at most n/2 (OpenSSL takes either) */
+static int ecdsa_ok(const uint8_t sig[PNP_P384_SIG], const uint8_t pk[PNP_P384_PK], const uint8_t *m, size_t ml)
+{
+    OSSL_PARAM p[] = {OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME, (char *)"P-384", 0),
+                      OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY, (void *)pk, PNP_P384_PK),
                       OSSL_PARAM_construct_end()};
-    ok = ok && c && EVP_PKEY_verify_message_init(c, slh_sig, p) == 1 &&
-         EVP_PKEY_verify(c, sig + 64, PNP_SLH_SIG, d, 64) == 1;
-    EVP_PKEY_CTX_free(c);
-    EVP_PKEY_free(s);
+    EVP_PKEY_CTX *kc = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
+    EVP_PKEY *k = NULL;
+    BIGNUM *r = BN_bin2bn(sig, 48, NULL), *s = BN_bin2bn(sig + 48, 48, NULL), *half = BN_new();
+    ECDSA_SIG *es = ECDSA_SIG_new();
+    unsigned char *der = NULL;
+    int dl = -1, ok = kc && r && s && half && es && EVP_PKEY_fromdata_init(kc) == 1 &&
+                      EVP_PKEY_fromdata(kc, &k, EVP_PKEY_PUBLIC_KEY, p) == 1 &&
+                      BN_rshift1(half, EC_GROUP_get0_order(p384)) == 1 && BN_cmp(s, half) <= 0;
+    if (ok && ECDSA_SIG_set0(es, r, s) == 1)
+        r = s = NULL, dl = i2d_ECDSA_SIG(es, &der);
+    EVP_MD_CTX *mc = EVP_MD_CTX_new();
+    ok = ok && dl > 0 && mc && EVP_DigestVerifyInit_ex(mc, NULL, "SHA384", NULL, NULL, k, NULL) == 1 &&
+         EVP_DigestVerify(mc, der, (size_t)dl, m, ml) == 1;
+    EVP_MD_CTX_free(mc);
+    OPENSSL_free(der);
+    ECDSA_SIG_free(es);
+    BN_free(r), BN_free(s), BN_free(half);
+    EVP_PKEY_free(k);
+    EVP_PKEY_CTX_free(kc);
     return ok;
 }
 
-void xc_csign(const uint8_t *sig, const uint8_t *m, size_t ml, const char *ctx, const uint8_t d[128],
-              const uint8_t *slh_pk, const uint8_t *ed_pk)
+/* ML-DSA-87 and SLH-DSA by OpenSSL, the context string as FIPS 204's and 205's ctx */
+static int fips_sig_ok(EVP_SIGNATURE *alg, const char *name, const uint8_t *pk, size_t pkl, const uint8_t *sig,
+                       size_t sl, const char *ctx, const uint8_t *m, size_t ml)
 {
-    int ok = verify_both(sig, m, ml, ctx, d, slh_pk, ed_pk);
+    EVP_PKEY *k = EVP_PKEY_new_raw_public_key_ex(NULL, name, NULL, pk, pkl);
+    EVP_PKEY_CTX *c = k ? EVP_PKEY_CTX_new_from_pkey(NULL, k, NULL) : NULL;
+    OSSL_PARAM p[] = {OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING, (void *)ctx, strlen(ctx)),
+                      OSSL_PARAM_construct_end()};
+    int ok = c && EVP_PKEY_verify_message_init(c, alg, p) == 1 && EVP_PKEY_verify(c, sig, sl, m, ml) == 1;
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(k);
+    return ok;
+}
+
+static int verify_all(const uint8_t *sig, const char *ctx, const uint8_t d[128], const uint8_t *slh_pk,
+                      const uint8_t *ec_pk, const uint8_t *ml_pk)
+{
+    uint8_t fp[64], x[1 + 128 + 1 + 255 + 64 + 128];
+    size_t xl;
+    if (strlen(ctx) > 255)
+        return 0;
+    fingerprint(fp, slh_pk, ec_pk, ml_pk);
+    xl = part_input(x, 0, ctx, fp, d);
+    int ok = ecdsa_ok(sig, ec_pk, x, xl);
+    xl = part_input(x, 1, ctx, fp, d);
+    ok &= fips_sig_ok(mldsa_sig, MLDSA, ml_pk, PNP_MLDSA_PK, sig + PNP_P384_SIG, PNP_MLDSA_SIG, ctx, x, xl);
+    xl = part_input(x, 2, ctx, fp, d);
+    ok &= fips_sig_ok(slh_sig, SLH, slh_pk, PNP_SLH_PK, sig + PNP_P384_SIG + PNP_MLDSA_SIG, PNP_SLH_SIG, ctx, x, xl);
+    return ok;
+}
+
+void xc_csign(const uint8_t *sig, const char *ctx, const uint8_t d[128], const uint8_t *slh_pk, const uint8_t *ec_pk,
+              const uint8_t *ml_pk)
+{
+    int ok = verify_all(sig, ctx, d, slh_pk, ec_pk, ml_pk);
 #ifdef PNP_TEST
     const char *b = getenv("PNP_TEST_XCHECK_BREAK");
     ok &= !(b && !strcmp(b, "sign"));
 #endif
     if (!ok)
-        xc_die("a composite signature pnp made doesn't verify with OpenSSL (Ed25519 and SLH-DSA)");
+        xc_die("a composite signature pnp made doesn't verify with OpenSSL (ECDSA P-384, ML-DSA-87 and SLH-DSA)");
 }
 
-int xc_cverify(const uint8_t *sig, const uint8_t *m, size_t ml, const char *ctx, const uint8_t d[128],
-               const uint8_t *slh_pk, const uint8_t *ed_pk)
+int xc_cverify(const uint8_t *sig, const char *ctx, const uint8_t d[128], const uint8_t *slh_pk, const uint8_t *ec_pk,
+               const uint8_t *ml_pk)
 {
-    int ok = verify_both(sig, m, ml, ctx, d, slh_pk, ed_pk);
+    int ok = verify_all(sig, ctx, d, slh_pk, ec_pk, ml_pk);
 #ifdef PNP_TEST
     const char *b = getenv("PNP_TEST_XCHECK_BREAK");
     if (b && !strcmp(b, "verify"))
@@ -626,27 +718,33 @@ int xc_cverify(const uint8_t *sig, const uint8_t *m, size_t ml, const char *ctx,
     return ok;
 }
 
-void xc_identity(const uint8_t *seeds, const uint8_t *slh_pk, const uint8_t *ed_seed, const uint8_t *ed_pk)
+void xc_identity(const uint8_t *seeds, const uint8_t *slh_pk, const uint8_t *ec_sk, const uint8_t *ec_pk,
+                 const uint8_t *ml_seed, const uint8_t *ml_pk)
 {
-    uint8_t pub[64];
-    size_t l = 32;
-    EVP_PKEY *e = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL, ed_seed, 32);
-    int ok = e && EVP_PKEY_get_raw_public_key(e, pub, &l) == 1 && !differs("identity", ed_pk, pub, 32);
-    EVP_PKEY_free(e);
-    if (!ok)
-        xc_die("an Ed25519 public key");
-    EVP_PKEY_CTX *c = EVP_PKEY_CTX_new_from_name(NULL, SLH, NULL);
-    EVP_PKEY *s = NULL;
-    OSSL_PARAM p[] = {OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_SLH_DSA_SEED, (void *)seeds, 96),
-                      OSSL_PARAM_construct_end()};
-    l = 64;
-    ok = c && EVP_PKEY_keygen_init(c) == 1 && EVP_PKEY_CTX_set_params(c, p) == 1 && EVP_PKEY_generate(c, &s) == 1 &&
-         EVP_PKEY_get_octet_string_param(s, OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof pub, &l) == 1 && l == 64 &&
-         !differs("identity", slh_pk, pub, 64);
-    EVP_PKEY_free(s);
-    EVP_PKEY_CTX_free(c);
-    if (!ok)
-        xc_die("an SLH-DSA public key made from its seeds");
+    static uint8_t pub[PNP_MLDSA_PK];
+    size_t l;
+    if (p384_pub(pub, ec_sk) < 0 || differs("identity", ec_pk, pub, PNP_P384_PK))
+        xc_die("a P-384 public key");
+    /* SLH-DSA from its three seeds, ML-DSA-87 from its one */
+    static const struct {
+        const char *alg, *param;
+        size_t seedlen, pklen;
+    } k[2] = {{SLH, OSSL_PKEY_PARAM_SLH_DSA_SEED, 96, PNP_SLH_PK}, {MLDSA, OSSL_PKEY_PARAM_ML_DSA_SEED, 32, PNP_MLDSA_PK}};
+    for (int i = 0; i < 2; i++) {
+        EVP_PKEY_CTX *c = EVP_PKEY_CTX_new_from_name(NULL, k[i].alg, NULL);
+        EVP_PKEY *s = NULL;
+        OSSL_PARAM p[] = {OSSL_PARAM_construct_octet_string(k[i].param, (void *)(i ? ml_seed : seeds), k[i].seedlen),
+                          OSSL_PARAM_construct_end()};
+        l = 0;
+        int ok = c && EVP_PKEY_keygen_init(c) == 1 && EVP_PKEY_CTX_set_params(c, p) == 1 &&
+                 EVP_PKEY_generate(c, &s) == 1 &&
+                 EVP_PKEY_get_octet_string_param(s, OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof pub, &l) == 1 &&
+                 l == k[i].pklen && !differs("identity", i ? ml_pk : slh_pk, pub, l);
+        EVP_PKEY_free(s);
+        EVP_PKEY_CTX_free(c);
+        if (!ok)
+            xc_die(i ? "an ML-DSA-87 public key made from its seed" : "an SLH-DSA public key made from its seeds");
+    }
 }
 
 void xc_keyset(int which, const uint8_t *seed, size_t seedlen, const uint8_t *pk, const uint8_t *sk)
@@ -669,16 +767,16 @@ void xc_keyset(int which, const uint8_t *seed, size_t seedlen, const uint8_t *pk
         ok = OQS_KEM_ml_kem_1024_keypair(opk, osk) == OQS_SUCCESS && !differs("keygen", pk, opk, PNP_MLKEM_PK) &&
              !memcmp(sk, osk, PNP_MLKEM_SK);
         break;
-    case XC_X25519:
+    case XC_P384:
         replay_n = replay_at = 0;
-        ok = x25519_pub(opk, seed) == 0 && !differs("keygen", pk, opk, 32);
+        ok = seedlen == PNP_P384_SK && p384_pub(opk, seed) == 0 && !differs("keygen", pk, opk, PNP_P384_PK);
         break;
     }
-    ok &= which == XC_X25519 || replay_done();
+    ok &= which == XC_P384 || replay_done();
     OPENSSL_cleanse(osk, sizeof osk);
     if (!ok)
         xc_die("a key pair made from the same random bytes (%s)",
-               which == XC_MCE ? "Classic McEliece" : which == XC_FRODO ? "FrodoKEM" : which == XC_MLKEM ? "ML-KEM" : "X25519");
+               which == XC_MCE ? "Classic McEliece" : which == XC_FRODO ? "FrodoKEM" : which == XC_MLKEM ? "ML-KEM" : "P-384");
 }
 
 void xc_sha3_256(const uint8_t h[32], const uint8_t *in, size_t n)

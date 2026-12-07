@@ -6,6 +6,18 @@
 #include "keccak.h"
 
 #include <string.h>
+#ifdef PNP_TEST
+#include <unistd.h>
+
+volatile int pnp_keccak_trap;
+#define TRAPPED()                                                                                                      \
+    do {                                                                                                               \
+        if (pnp_keccak_trap)                                                                                           \
+            _exit(12);                                                                                                 \
+    } while (0)
+#else
+#define TRAPPED() ((void)0)
+#endif
 
 static const uint64_t round_const[24] = {
     0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL, 0x8000000080008000ULL,
@@ -42,6 +54,7 @@ static const unsigned pi_dst[25] = {
 
 void pnp_keccak_f1600(uint64_t a[25])
 {
+    TRAPPED();
     for (int r = 0; r < 24; r++) {
         uint64_t c[5], d[5], b[25];
         /* theta: each lane gets the parity of two neighbouring columns */
@@ -73,6 +86,7 @@ void pnp_keccak_f1600(uint64_t a[25])
 
 void pnp_keccak_init(struct pnp_keccak *s, size_t rate, uint8_t pad)
 {
+    TRAPPED();
     memset(s, 0, sizeof *s);
     s->rate = rate;
     s->pad = pad;

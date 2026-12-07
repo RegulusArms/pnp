@@ -229,7 +229,7 @@ if want apt && ((!FAILED)) && ls "$DEBS"/*.deb >/dev/null 2>&1; then
         mkdir -p repo/conf
         sed "s/^SignWith: .*/SignWith: $fpr/" .github/apt/distributions > repo/conf/distributions
         gpg --armor --export "$fpr" > repo/pnp.asc
-        for page in index.html p-np.html drop-example.html drop-example-v1.html; do cp ".github/apt/$page" "repo/$page"; done
+        for page in index.html p-np.html drop-example.html drop-example-v2.html drop-example-v1.html; do cp ".github/apt/$page" "repo/$page"; done
         echo pnp.regulusarms.com > repo/CNAME
         touch repo/.nojekyll
         reprepro -b repo includedeb dev debs/*.deb

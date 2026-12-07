@@ -11,6 +11,8 @@ trap 'rm -rf "$W"' EXIT
 mkdir -p "$OUT"/{header,keys,passfile,verify,group,kill,courier,remote}
 head -c $((4 << 20)) /dev/urandom >"$W/rng"
 export PNP_TEST_HWRNG="$W/rng" PNP_TEST_NO_RDSEED=1 PNP_TEST_VM=
+# pnp's own state (trusted identities, the drop bundles it sweeps) kept in here, never the caller's
+export XDG_STATE_HOME="$W/state"
 printf 'pw\n' >"$W/pass"
 P8=(--protect --kdf-memory 8 --passphrase-file "$W/pass")
 
@@ -101,39 +103,45 @@ head -c 64 "$W/p/courier.1" >"$OUT/courier/empty"
 
 # remote: the first byte picks the reader (0 identity, 1 bundle, 2 private bundle, 3 package, 4 signature block,
 # 5 signed message as text, 6 identity as text, 7 a multi-file package's list of files, 8 and 9 a retired Remote v1
-# file, refused by every reader, 10 a fingerprint typed or pasted), the rest is the file. Real identities (plain and
-# locked); bundle, private bundle and package headers made by hand (the real files are a megabyte or more, past
-# fuzz-run's -max_len), and retired v1 files made by hand from their layouts (docs/remote-format.md)
+# or v2 file, refused by every reader, 10 a fingerprint typed or pasted), the rest is the file. Real identities (plain
+# and locked); the starts of a real bundle, private bundle, drop bundle and package (the whole files are a megabyte or
+# more, past fuzz-run's -max_len); retired v1 and v2 files made by hand from their magics (docs/old/)
 mkdir -p "$W/r" && (cd "$W/r" && XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-identity Seed >/dev/null &&
     XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-identity Locked "${P8[@]}" >/dev/null)
 { printf '\x0a'; sed -n 2p <(cd "$W/r" && XDG_STATE_HOME="$W/r/st" "$PNP" --fingerprint Seed.pnp-id.pub) | sed "s/^in words: //"; } \
     >"$OUT/remote/fp-words"
 { printf '\x0a'; head -1 <(cd "$W/r" && XDG_STATE_HOME="$W/r/st" "$PNP" --fingerprint Seed.pnp-id.pub) | sed "s/.*: //"; } \
     >"$OUT/remote/fp-hex"
-{ printf '\x01PNPRB002'; head -c 280 /dev/zero; } >"$OUT/remote/bundle2-header"
-{ printf '\x02PNPRS002'; head -c 16 /dev/urandom; printf '\x01\x00\x00\x00'; head -c 68 /dev/zero; printf '\x00'; } \
-    >"$OUT/remote/bkey2-header"
-{ printf '\x03PNPRE002'; head -c 4000 /dev/zero; } >"$OUT/remote/package2-start"
+(cd "$W/r" && export XDG_STATE_HOME="$W/r/st" && echo yes | "$PNP" -q --trust Locked.pnp-id.pub >/dev/null 2>&1 &&
+    "$PNP" -q --remote-keygen 1 --identity Seed.pnp-id --for Locked.pnp-id.pub -o . 2>/dev/null &&
+    "$PNP" -q --remote-drop 1 --identity Locked.pnp-id --passphrase-file "$W/pass" -o . 2>/dev/null && echo hi >pm &&
+    "$PNP" -q --to "$(ls Locked-drop-*.pnp-drop)" --identity Seed.pnp-id -o pm.pnp pm 2>/dev/null)
+{ printf '\x01'; head -c 4000 "$W/r"/Seed-for-Locked-*.pnp-bundle; } >"$OUT/remote/bundle-start"
+{ printf '\x02'; head -c 4000 "$W/r"/Seed-for-Locked-*.pnp-bundle.key; } >"$OUT/remote/bkey-start"
+{ printf '\x01'; head -c 4000 "$W/r"/Locked-drop-*.pnp-drop; } >"$OUT/remote/drop-start"
+{ printf '\x02'; head -c 4000 "$W/r"/Locked-drop-*.pnp-drop.key; } >"$OUT/remote/dkey-start"
+{ printf '\x03'; head -c 4000 "$W/r/pm.pnp"; } >"$OUT/remote/package-start"
 # a v1 public identity (magic, created, name length, name padded to 64, SLH-DSA key) and v1 headers, to each reader
 { printf 'PNPIK001\x00\x50\x00\x00\x03Old'; head -c 125 /dev/zero; } >"$W/r/v1id"
 for c in 00 08 09; do { printf "\\x$c"; cat "$W/r/v1id"; } >"$OUT/remote/v1-id-$c"; done
 for m in PNPRB001 PNPRS001 PNPRD001 PNPRK001 PNPRC001 PNPRC002 PNPRA001 PNPRA002 PNPRG001 PNPIU002 PNPIS001; do
     { printf '\x08%s' "$m"; head -c 300 /dev/zero; } >"$OUT/remote/v1-$m"
 done
+for m in PNPIK002 PNPIS002 PNPIP002 PNPRB002 PNPRS002 PNPRP002 PNPRD002 PNPRK002 PNPRL002 PNPRE002 PNPRG002; do
+    { printf '\x09%s' "$m"; head -c 300 /dev/zero; } >"$OUT/remote/v2-$m"
+done
 for f in Seed.pnp-id Seed.pnp-id.pub Locked.pnp-id; do
     { printf '\x00'; cat "$W/r/$f"; } >"$OUT/remote/id-$f"
 done
 { printf '\x00'; head -c 100 "$W/r/Seed.pnp-id.pub"; } >"$OUT/remote/id-short"
-# drop bundles (public: start, days 7, count 1, a label; private: count 1, days 7, grace 7)
-{ printf '\x01PNPRD002'; head -c 20 /dev/zero; printf '\x00\x50\x00\x00\x07\x00\x00\x00\x01\x00\x00\x00';
-  head -c 96 /dev/zero; printf '\x04Seed'; head -c 60 /dev/zero; printf '\x07'; head -c 86 /dev/zero; } >"$OUT/remote/drop2-header"
-{ printf '\x02PNPRK002'; head -c 16 /dev/urandom; printf '\x01\x00\x00\x00\x00\x50\x00\x00\x07\x00\x00\x00';
-  printf '\x07\x00\x00\x00'; head -c 56 /dev/zero; printf '\x00'; } >"$OUT/remote/dkey2-header"
 (cd "$W/r" && printf 'a seed message\n-dash\n' >msg && XDG_STATE_HOME="$W/r/st" "$PNP" -q --remote-sign msg --text \
     --identity Seed.pnp-id 2>/dev/null && XDG_STATE_HOME="$W/r/st" "$PNP" -q --export-identity Seed.pnp-id.pub >id.txt)
 # v1 text forms (retired): the first readable line names v1's algorithm
 { printf '\x06-----BEGIN PNP PUBLIC IDENTITY-----\nIdentity: PNP Remote, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s)\n';
   printf 'Name: Old\n\nAAAA\n-----END PNP PUBLIC IDENTITY-----\n'; } >"$OUT/remote/id-text-v1"
+{ printf '\x06-----BEGIN PNP PUBLIC IDENTITY-----\n';
+  printf 'Identity: PNP Remote v2, COMPUTATIONAL SECURITY (SLH-DSA-SHAKE-256s + Ed25519)\n';
+  printf 'Name: Old\n\nAAAA\n-----END PNP PUBLIC IDENTITY-----\n'; } >"$OUT/remote/id-text-v2"
 { printf '\x04'; sed -n "/^\$/,/^-----END/p" "$W/r/msg.pnp-rsig.txt" | grep -v -- "-----END" | base64 -d; } >"$OUT/remote/rsig"
 { printf '\x05'; cat "$W/r/msg.pnp-rsig.txt"; } >"$OUT/remote/signed-message"
 { printf '\x05'; head -c 4000 "$W/r/msg.pnp-rsig.txt"; } >"$OUT/remote/signed-message-start"

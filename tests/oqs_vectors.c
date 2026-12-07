@@ -2,11 +2,12 @@
  * pnp's C code). Run by hand, never by make or CI (liboqs isn't a dependency of pnp or its tests):
  *
  *   git clone --depth 1 https://github.com/open-quantum-safe/liboqs.git && cd liboqs
- *   cmake -S . -B build -DOQS_ENABLE_KEM_CLASSIC_MCELIECE=ON -DOQS_MINIMAL_BUILD="KEM_frodokem_1344_shake;KEM_classic_mceliece_8192128;KEM_ml_kem_1024" \
+ *   cmake -S . -B build -DOQS_ENABLE_KEM_CLASSIC_MCELIECE=ON -DOQS_MINIMAL_BUILD="KEM_frodokem_1344_shake;KEM_classic_mceliece_8192128;KEM_ml_kem_1024;KEM_ntruprime_sntrup761" \
  *         -DOQS_USE_OPENSSL=OFF -DOQS_BUILD_ONLY_LIB=ON -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
  *   cc -O2 -I build/include -I src/common/sha3 PNP/tests/oqs_vectors.c build/lib/liboqs.a \
  *      build/lib/liboqs-internal.a -o oqs_vectors && ./oqs_vectors > PNP/tests/oqs_vectors.h
- * (PNP: this repository. SHA3 comes from liboqs's internal library, as the public one no longer exports it.)
+ * (PNP: this repository. SHA3 comes from liboqs's internal library, as the public one no longer exports it.
+ * tests/xcheck/liboqs.sh builds the same liboqs into .oqs: -I .oqs/build/include -I .oqs/src/src/common/sha3.)
  *
  * liboqs draws its randomness through OQS_randombytes; a custom source hands it fixed bytes, which go into the
  * header too, so pnp's functions can be called with the same bytes. Each case records: the key generation and
@@ -18,7 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uint8_t stream[16384];
+static uint8_t stream[65536];
 static size_t stream_pos, stream_used;
 
 static void fixed_bytes(uint8_t *out, size_t n)
@@ -147,6 +148,54 @@ static void mce_case(unsigned seed)
     OQS_KEM_free(k);
 }
 
+/* sntrup761 (sntrup1277 isn't in liboqs; pnp's sntrup.c runs both from one parametrised code): the stream is SHAKE256
+ * of the seed number, as for McEliece. A random g is practically always invertible mod 3 (x^p - x - 1 has no small
+ * factors mod 3), so with zero_g the stream starts with 4p bytes that make g = 0 instead (each word 0x20000000:
+ * ((0x20000000 x 3) >> 30) - 1 = 0): key generation must throw that g away and read the next 4p bytes, so key generation
+ * reads 4p bytes more. The stream is recorded as its seed and the byte counts each step read (a test regenerates it
+ * with pnp's SHAKE256, checked on its own against hashlib); the bytes themselves would run past C's string limits. */
+static void sntrup_case(unsigned seed, int zero_g)
+{
+    OQS_KEM *k = OQS_KEM_new(OQS_KEM_alg_ntruprime_sntrup761);
+    if (!k) {
+        fprintf(stderr, "sntrup761 not built\n");
+        exit(1);
+    }
+    uint8_t pk[1158], sk[1763], ct[1039], ss[32], ss2[32], ssr[32];
+    uint8_t sb[2] = {'s', (uint8_t)seed};
+    OQS_SHA3_shake256(stream, sizeof stream, sb, 2);
+    for (size_t i = 0; zero_g && i < 4 * 761; i++)
+        stream[i] = i % 4 == 3 ? 0x20 : 0;
+    stream_pos = 0;
+    if (k->length_public_key != sizeof pk || k->length_secret_key != sizeof sk || k->length_ciphertext != sizeof ct ||
+        OQS_KEM_keypair(k, pk, sk) != OQS_SUCCESS) {
+        fprintf(stderr, "sntrup761 keypair failed\n");
+        exit(1);
+    }
+    size_t kg = stream_pos;
+    if (OQS_KEM_encaps(k, ct, ss, pk) != OQS_SUCCESS || OQS_KEM_decaps(k, ss2, ct, sk) != OQS_SUCCESS ||
+        memcmp(ss, ss2, 32)) {
+        fprintf(stderr, "sntrup761 encaps/decaps failed\n");
+        exit(1);
+    }
+    size_t en = stream_pos - kg;
+    ct[100] ^= 0x04;
+    OQS_KEM_decaps(k, ssr, ct, sk);
+    ct[100] ^= 0x04;
+    OQS_KEM_free(k);
+    printf("    {%u, %d, %zu, %zu,\n     \"", seed, zero_g, kg, en);
+    sha3hex(pk, sizeof pk);
+    printf("\", \"");
+    sha3hex(sk, sizeof sk);
+    printf("\",\n     \"");
+    sha3hex(ct, sizeof ct);
+    printf("\", \"");
+    hex(ss, 32);
+    printf("\",\n     \"");
+    hex(ssr, 32);
+    printf("\"},\n");
+}
+
 int main(void)
 {
     OQS_randombytes_custom_algorithm(fixed_bytes);
@@ -166,6 +215,13 @@ int main(void)
     printf("static const struct mcev mce_vectors[] = {\n");
     for (unsigned s = 1; s <= 3; s++) /* encapsulation draws 3, 1 and 2 blocks */
         mce_case(s);
+    printf("};\n");
+    printf("struct sntrupv { unsigned seed; int zero_g; size_t keygen_len, encaps_len; const char *pk_sha3, *sk_sha3, "
+           "*ct_sha3, *ss, *ss_reject; };\n");
+    printf("static const struct sntrupv sntrup761_vectors[] = {\n");
+    for (unsigned s = 1; s <= 3; s++)
+        sntrup_case(s, 0);
+    sntrup_case(4, 1);
     printf("};\n");
     (void)stream_used;
     return 0;

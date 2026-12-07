@@ -8,27 +8,27 @@ trust a Bob && trust c Bob && trust b Alice
 
 check '! as b -q --remote-drop 2 2>"$T/err" && grep -q "needs --identity" "$T/err"' "--remote-drop needs the owner's identity"
 check 'as b --remote-drop 2 --identity Bob.pnp-id 2>"$T/err" && DB=$(ls "$RD/b"/Bob-drop-$NOW-*.pnp-drop) &&
-       [[ $(head -c 8 "$DB") == PNPRD002 && $(head -c 8 "$DB.key") == PNPRK002 && $(stat -c %a "$DB.key") == 600 ]] &&
-       [[ $(size_of "$DB") == $((288 + 2 * SET + SIG)) && $(size_of "$DB.key") == $((96 + 2 + 2 * SLOT)) ]] &&
+       [[ $(head -c 8 "$DB") == PNPRD003 && $(head -c 8 "$DB.key") == PNPRK003 && $(stat -c %a "$DB.key") == 600 ]] &&
+       [[ $(size_of "$DB") == $((BHDR + 2 * SET + SIG)) && $(size_of "$DB.key") == $((96 + 2 + 2 * SLOT)) ]] &&
        grep -q "no forward secrecy within a key.s lifetime" "$T/err" && grep -qxF "$DB.key" "$RD/b/state/pnp/drops"' \
-    "--remote-drop 2: a public drop bundle (PNPRD002) and a private one (PNPRK002, 600), recorded for expiry, with the reuse note"
+    "--remote-drop 2: a public drop bundle (PNPRD003) and a private one (PNPRK003, 600), recorded for expiry, with the reuse note"
 DB=$(ls "$RD/b"/Bob-drop-*.pnp-drop) && DBN=$(basename "$DB")
 cp "$DB" "$RD/a/" && cp "$DB" "$RD/c/"
 check 'as c --bundle-info "$DBN" >"$T/out" && grep -q "public drop bundle" "$T/out" && grep -q "owner: Bob" "$T/out" &&
-       grep -q "owner.s fingerprint (v2): $(cat "$RD/b/fp")" "$T/out" && grep -q "keys: 2, 7 days each" "$T/out" &&
+       grep -q "owner.s fingerprint (v3): $(cat "$RD/b/fp")" "$T/out" && grep -q "keys: 2, 7 days each" "$T/out" &&
        grep -q "today: key 1 ($NOW to $(date -u -d "+6 days" +%Y-%m-%d))" "$T/out" &&
        as b --bundle-info "$DB.key" | grep -q "live: 2, destroyed or retired: 0"' \
     "--bundle-info on a drop bundle: owner, fingerprint, keys, today's key; the owner's view counts live keys"
 echo "from someone Bob doesn't know" >"$RD/c/tip" && echo "from Alice, who wants an answer" >"$RD/a/tip2"
 check 'as c --to "$DBN" tip 2>"$T/err" && grep -q "drop key 1 of 2" "$T/err" && grep -q "signing as anonymous" "$T/err" &&
        grep -q "no drop notice beside the bundle" "$T/err" &&
-       [[ $(head -c 8 "$RD/c/tip.pnp") == PNPRE002 && $(size_of "$RD/c/tip.pnp") == $(((1 << 20) + ENV)) ]] &&
-       [[ $(head -c 8 "$RD/c/tip.pnp.sender.pnp-id") == PNPIS002 && $(stat -c %a "$RD/c/tip.pnp.sender.pnp-id") == 600 ]] &&
+       [[ $(head -c 8 "$RD/c/tip.pnp") == PNPRE003 && $(size_of "$RD/c/tip.pnp") == $(((1 << 20) + ENV)) ]] &&
+       [[ $(head -c 8 "$RD/c/tip.pnp.sender.pnp-id") == PNPIS003 && $(stat -c %a "$RD/c/tip.pnp.sender.pnp-id") == 600 ]] &&
        ! grep -qa anonymous "$RD/c/tip.pnp"' \
     "--to a drop bundle without --identity: the same package layout and size, signed by a new identity kept beside it (600), its name not in the clear; no notice is noted"
 check 'as a -q --to "$DBN" --identity Alice.pnp-id --reply 1 tip2 2>/dev/null &&
-       [[ $(head -c 8 "$RD/a/tip2.pnp") == PNPRE002 && $(size_of "$RD/a/tip2.pnp") == $(((2 << 20) + ENV)) ]] &&
-       [[ $(head -c 8 "$RD/a/tip2.pnp.reply.pnp-bundle.key") == PNPRS002 && ! -e "$RD/a/tip2.pnp.reply.pnp-bundle" ]] &&
+       [[ $(head -c 8 "$RD/a/tip2.pnp") == PNPRE003 && $(size_of "$RD/a/tip2.pnp") == $(((2 << 20) + ENV)) ]] &&
+       [[ $(head -c 8 "$RD/a/tip2.pnp.reply.pnp-bundle.key") == PNPRS003 && ! -e "$RD/a/tip2.pnp.reply.pnp-bundle" ]] &&
        [[ ! -e "$RD/a/tip2.pnp.sender.pnp-id" ]] && ! grep -qa Alice "$RD/a/tip2.pnp"' \
     "--to a drop bundle with --identity and --reply 1: the reply bundle inside (its private half kept), Alice's name not in the clear"
 check '! as c -q --to "$DBN" --identity Carol.pnp-id --forget-identity tip 2>"$T/err" && grep -q "forget-identity is for" "$T/err"' \
@@ -41,12 +41,12 @@ check 'as b --verify tip.pnp 2>"$T/err" && grep -q "checks out" "$T/err" && [[ !
 check 'as b -d tip.pnp 2>"$T/err" && cmp -s "$RD/b/tip" "$RD/c/tip" &&
        grep -q "signed by an identity you don.t trust, named \"anonymous\"" "$T/err" && grep -q "in words: " "$T/err" &&
        grep -q "$(as c --fingerprint tip.pnp.sender.pnp-id | head -1 | sed "s/.*: //")" "$T/err" &&
-       [[ $(head -c 8 "$RD/b/tip.from.pnp-id.pub") == PNPIK002 ]] &&
+       [[ $(head -c 8 "$RD/b/tip.from.pnp-id.pub") == PNPIK003 ]] &&
        [[ $(as b --fingerprint tip.from.pnp-id.pub | head -1 | sed "s/.*: //") == $(as c --fingerprint tip.pnp.sender.pnp-id | head -1 | sed "s/.*: //") ]] &&
        as b --bundle-info "$DB.key" | grep -q "live: 2"' \
     "-d on a drop package: decrypted, the signer shown as an untrusted identity (hex and words), its public identity written; the key stays"
 check 'as b -d tip2.pnp 2>"$T/err" && cmp -s "$RD/b/tip2" "$RD/a/tip2" && grep -q "signed by Alice, a trusted identity" "$T/err" &&
-       [[ $(head -c 8 "$RD/b/tip2.reply.pnp-bundle") == PNPRB002 ]] && as b --bundle-info tip2.reply.pnp-bundle | grep -q "owner: Alice"' \
+       [[ $(head -c 8 "$RD/b/tip2.reply.pnp-bundle") == PNPRB003 ]] && as b --bundle-info tip2.reply.pnp-bundle | grep -q "owner: Alice"' \
     "a second sender, the same drop key: decrypted too; a trusted signer is named, and the reply bundle written"
 echo "Thanks, Alice" >"$RD/b/answer"
 check 'as b -q --to tip2.reply.pnp-bundle --identity Bob.pnp-id answer 2>/dev/null && cp "$RD/b/answer.pnp" "$RD/a/" &&

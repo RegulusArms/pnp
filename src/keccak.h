@@ -21,6 +21,12 @@ struct pnp_keccak {
 
 void pnp_keccak_f1600(uint64_t a[25]);
 
+#ifdef PNP_TEST
+/* test builds only: while set, every Keccak call ends the process (_exit(12)). The outer layer's worker sets it, and
+ * lifts it only around Classic McEliece's calls, to show nothing else there uses Keccak (rlayer.c TRAP). */
+extern volatile int pnp_keccak_trap;
+#endif
+
 /* Incremental use: init, absorb any number of times, then squeeze any number of times (absorbing after
  * squeezing isn't allowed). pnp_keccak_wipe clears the state. */
 void pnp_keccak_init(struct pnp_keccak *s, size_t rate, uint8_t pad);

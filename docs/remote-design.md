@@ -25,11 +25,13 @@ should be its own expensive problem, with no shared shortcut and no single point
 How to use Remote is in [remote.md](remote.md); the byte layouts are in [remote-format.md](remote-format.md); sources are in
 [research.md](research.md).
 
-This document describes Remote v1's layers, on which v2 is built (v1 itself was retired in 0.1.1-alpha.13: pnp
-no longer makes or reads its files). Remote v2 adds a fourth key encapsulation (X25519, a third family of
-hard problem) to the first layer and an Ed25519 signature beside every SLH-DSA one to the fourth, and seals the
-sender inside every package; [remote.md](remote.md#remote-v2-hard-to-trace-hard-to-fake-hard-to-break) gives what
-that changes in each tier of degradation below (nothing, in tier D4, practical P = NP).
+This document describes Remote v1's layers, on which v2 and then v3 were built (v1 was retired in 0.1.1-alpha.13 and
+v2 in 0.1.1-alpha.17: pnp no longer makes or reads their files). Remote v3 adds sntrup1277 and ECDH P-384 beside
+Classic McEliece (in an outer layer of its own, since 0.1.1-alpha.15 the KEMs run in two layers) and ECDSA P-384 and
+ML-DSA-87 beside every SLH-DSA signature, and seals the sender inside every package;
+[remote.md](remote.md#remote-v3-hard-to-trace-hard-to-fake-hard-to-break) gives what that changes in each tier of
+degradation below (nothing, in tier D4, practical P = NP). v2 (X25519 and Ed25519 as the classical parts) is in
+[old/remote-v2.md](old/remote-v2.md).
 
 ## 1. Threat model: four tiers of degradation
 
@@ -135,7 +137,8 @@ formula above for illustration, not the submission's own security estimate.
 
 **Against degradation:** for decades cryptanalysis shaved the exponent only gradually (D1), and quantum gives a
 square root at best (D2). That changed in 2026. Until then the one known structural distinguisher for Goppa codes
-worked only on high-rate codes, far from these parameters (ref 4); Ghoshal, Ishai, Jain and Sun then gave a
+worked only on high-rate codes, far from these parameters (ref 4: for n = 8192 only Goppa polynomials of degree
+below 20, a rate above 0.968, against degree 128 and a rate of 0.797 here); Ghoshal, Ishai, Jain and Sun then gave a
 classical quasipolynomial distinguisher that, by their abstract, applies to every Classic McEliece parameter set
 considered by NIST, with improved but not yet practical concrete estimates. Key-recovery attacks built on it
 followed. Their estimates are heuristic and disputed: one abstract (Vedenev) gives about 2^90 to 2^101 bit

@@ -460,13 +460,13 @@ time.
    ```
    In the interactive mode, `R`, **Write a message and sign it**, then `c` copies the signed message.
 
-**Why it's built this way:** each key combines four key encapsulations from unrelated kinds of hard problem
-(Classic McEliece, FrodoKEM, ML-KEM, X25519), so one mathematical breakthrough isn't enough. Each key opens one file
-and is destroyed, so breaking one key opens one file. Every package is signed twice (SLH-DSA, hash-based, and
-Ed25519), with the signature sealed inside, so nobody watching can tell the package is Rae's. The aim is to make
+**Why it's built this way:** each key combines five key encapsulations from unrelated kinds of hard problem
+(Classic McEliece, FrodoKEM, ML-KEM, sntrup1277, ECDH P-384), so one mathematical breakthrough isn't enough. Each key
+opens one file and is destroyed, so breaking one key opens one file. Every package is signed three times (SLH-DSA,
+hash-based; ML-DSA-87, lattice-based; and ECDSA P-384), with the signature sealed inside, so nobody watching can tell the package is Rae's. The aim is to make
 each file expensive to recover, not impossible.
 
-**What it can't do:** an adversary may keep a package and decrypt it in the future, if all four schemes fall or
+**What it can't do:** an adversary may keep a package and decrypt it in the future, if all five schemes fall or
 P = NP comes with a practical algorithm. A `.pub` file trusted without comparing its fingerprint lets whoever
 swapped it read and forge everything. If Sam and Rae ever do meet, they should switch to Part 2, or at least carry
 each other's `.pub` files home on a pad from that meeting ([remote.md](remote.md)). If Sam's identity is an old v1

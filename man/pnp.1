@@ -489,18 +489,17 @@ flashing screen whose default choice is
 .BR "No, go back" .
 An adversary may keep a remote package indefinitely and decrypt it in the future.
 .PP
-Remote v2 (the default) combines four key encapsulations in each key: Classic McEliece 8192128,
-FrodoKEM\-1344\-SHAKE, ML\-KEM\-1024 and X25519 (codes, two kinds of lattice, and an elliptic curve: one mathematical
-breakthrough, or one flaw shared by the three post\-quantum implementations, is not enough); each key opens one
-package and is destroyed afterwards. Every signature is made twice, with SLH\-DSA\-SHAKE\-256s (hash\-based) and with
-Ed25519, and both must verify. The sender's identity and signature travel encrypted inside every package (the sealed
+Remote v3 combines six key encapsulations in each key: Classic McEliece 8192128, FrodoKEM\-1344\-SHAKE,
+ML\-KEM\-1024, HQC\-256, sntrup1277 (Streamlined NTRU Prime) and ECDH P\-384 (Goppa codes, quasi\-cyclic codes, three
+kinds of lattice, and an elliptic curve: one mathematical breakthrough is not enough); each key opens one package and is destroyed afterwards. Every
+signature is made three times, with ECDSA P\-384, ML\-DSA\-87 and SLH\-DSA\-SHAKE\-256s, and all three must verify. The sender's identity and signature travel encrypted inside every package (the sealed
 signature header), so an observer can't tell from a package who sent it, or whether it was sent with a bundle made
-for one person or with a drop bundle: both have the same layout and size. X25519 and Ed25519 fall to a quantum
+for one person or with a drop bundle: both have the same layout and size. ECDH and ECDSA P\-384 fall to a quantum
 computer; they hedge the post\-quantum schemes against a classical attack, not against that.
-Every package is in two layers, each run in a process of its own: FrodoKEM and ML\-KEM key the inner one (SHAKE256,
-ChaCha20, a one\-time MAC), Classic McEliece and X25519 the outer one (keyed BLAKE2b throughout), so a coding mistake
-in one layer's combiner, cipher or tag exposes that layer only. Packages made by 0.1.1\-alpha.14 and earlier (one
-layer) are refused. The layer processes are started at the beginning of a run (and of an interactive session),
+Every package is in two layers, each run in a process of its own: FrodoKEM, ML\-KEM and HQC key the inner one (SHAKE256,
+ChaCha20, a one\-time MAC), Classic McEliece, sntrup1277 and ECDH P\-384 the outer one (keyed BLAKE2b for its own steps, and no Keccak outside
+McEliece, so a flaw in pnp's Keccak leaves the package on sntrup1277), so a coding mistake
+in one layer's combiner, cipher or tag exposes that layer only. The layer processes are started at the beginning of a run (and of an interactive session),
 before any key, passphrase or identity is read, and each package is done in a fresh worker process per layer, which
 wipes its keys and exits; if one stops, or a random source fails its health test in one, pnp says to restart it.
 .B make xcheck
@@ -509,9 +508,11 @@ liboqs and OpenSSL and stops if they differ.
 Packages hide the file's size like format 003 (a power of two, at least 1 MiB, or
 .BR \-\-size ).
 .PP
-Remote v1 (three key encapsulations, SLH\-DSA alone, the sender's signature in the clear on a paired package) was
-retired in 0.1.1\-alpha.13: pnp refuses its files, and its upgrade statements, saying so (0.1.1\-alpha.12 and
-earlier read them); its formats stay described in docs/remote\-format.md.
+Remote v1 was retired in 0.1.1\-alpha.13 and Remote v2 (X25519 and Ed25519 as the classical parts, no sntrup1277 or
+ML\-DSA) in 0.1.1\-alpha.17: pnp refuses their files, saying so and naming the last version that reads them
+(0.1.1\-alpha.12 and 0.1.1\-alpha.16); their formats stay described in docs/old/.
+Remote v3 took HQC\-256 into its inner layer in 0.1.2\-alpha.0, changing the layout of bundles and packages in
+place: those made by 0.1.1\-alpha.17 are refused with that reason (identities and signatures didn't change).
 .B \-\-remote\-format
 and
 .B \-\-upgrade\-identity
@@ -571,11 +572,11 @@ to
 .IR FILE .pnp
 with the next unused key of a bundle made for you by someone you trust, and signs it. The key is recorded as used
 before anything is written, and never used again. A bundle made for someone else, expired, damaged or used up is
-refused. A v2 bundle needs a v2 identity, and
+refused, and
 .BI \-\-reply " N"
 puts a bundle of
 .I N
-keys for the bundle's owner inside the package so they can answer (v2 only for these bundles; you keep its
+keys for the bundle's owner inside the package so they can answer (you keep its
 private half,
 .IR FILE .pnp.reply.pnp\-bundle.key ).
 Several files (up to 1000, names all different) go into one package,
@@ -609,7 +610,7 @@ Signs
 .I FILE
 with your identity (a few seconds): a detached signature,
 .IR FILE .pnp\-rsig
-(30,038 bytes: Ed25519 and SLH\-DSA). With
+(37,306 bytes: ECDSA P\-384, ML\-DSA\-87 and SLH\-DSA). With
 .BR \-\-text ,
 .I FILE
 is a message (at most 1 MiB of text;
@@ -681,7 +682,7 @@ puts a bundle of
 keys for the drop's owner inside the package, so they can answer; you keep its private half,
 .IR FILE .pnp.reply.pnp\-bundle.key .
 Decrypting a drop package (\fB\-d\fR, with the private drop bundle) checks the tag and the signature of the
-identity inside (v2: both before decrypting anything); it writes the file,
+identity inside, both before decrypting anything; it writes the file,
 .IR FILE .from.pnp\-id.pub
 (the sender's public identity) and, if one came,
 .IR FILE .reply.pnp\-bundle .
@@ -701,14 +702,8 @@ a signed message naming your fingerprint, the drop bundle (its ID and SHA3\-256)
 early (read from the private drop bundle beside it). Publish it beside the drop bundle; make a new one whenever you
 retire keys or replace the bundle.
 .TP
-.BI \-\-remote\-format " 1" \fR|\fB2
-The version that
-.BR \-\-remote\-identity ,
-.BR \-\-remote\-keygen ,
-.B \-\-remote\-drop
-and
-.B \-\-remote\-sign
-write: 2 (the default), or 1 for comparison.
+.BR \-\-remote\-format ", " \-\-upgrade\-identity
+Retired with Remote v1: refused, with the reason.
 .PP
 In the interactive mode,
 .B R
@@ -721,7 +716,7 @@ a remote package decrypts it after the warning screen; Enter on a signature or s
 an identity or bundle shows its fingerprint or details. The remote screen also makes drop bundles and retires drop
 keys and makes a drop notice; trusting an identity can take the fingerprint from a second source to compare
 exactly; sending with a drop bundle asks whom to sign as, and sending asks whether to include a reply bundle. A
-retired Remote v1 file is listed as such, and Enter on it only says so.
+retired Remote v1 or v2 file is listed as such, and Enter on it only says so.
 .SH FILES
 .TP
 .I /dev/hwrng

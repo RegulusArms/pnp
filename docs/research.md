@@ -31,9 +31,15 @@ Computer and System Sciences* 22(3), pp. 265-279, 1981.
   file, its stored tag XOR the decoy's tag taken as the tag pad. That a decoy is distributed like a real key rests on
   the construction's one-time parts (s, the tag pad, the pad) being uniform and used once, not on any change to the
   MAC; the argument is in docs/hidden.md.
-- **Still to pin:** the exact source for mac.c's polynomial-evaluation forgery bound (L/p for L blocks mod
-  2^127 − 1) isn't recorded yet. It's a standard result for polynomial-evaluation hashing. Record the paper and
-  theorem once it has been checked.
+- **Secondary source for the bound:** MIT 6.1600 (Foundations of Computer Security), Fall 2022, lecture 4 notes,
+  "Message Authentication Codes" (course notes, which say they may contain errors). Read 2026-12-02. Used: the
+  Carter-Wegman polynomial MAC (the message's blocks as the coefficients of a polynomial over a prime field,
+  evaluated at a secret point, plus a mask) and its forging bound: two different messages of at most l blocks agree
+  at a random point with probability at most l/p, since their difference is a nonzero polynomial of degree at most
+  l with at most l roots. The notes mask the tag with a PRF of a nonce; pnp masks it with one-time pad bytes (s), so
+  no computational assumption enters, and counts the length block too, which gives its (L+1)/(2^127 − 1).
+- **Still to pin:** a primary, citable source (paper and theorem) for the polynomial-evaluation bound, beside the
+  course notes above.
 
 ### Carter and Wegman 1979: universal hashing
 
@@ -177,7 +183,9 @@ re-reading each against the code is listed in TODO.md.
   - Used: Keccak-f[1600] (theta, rho, pi, chi, iota), its 24 round constants and rho offsets; pad10*1 with the
     domain bytes 0x06 (SHA3) and 0x1F (SHAKE); rates 168 (SHAKE128), 136 (SHAKE256, SHA3-256), 72 (SHA3-512).
   - Checked: Python's hashlib on 52 vectors (every length around the rate boundaries, tests/pq_vectors.py) and
-    SHA3-256("abc"). Not yet re-read against the document.
+    SHA3-256("abc"). The document read 2026-12-02: the domain bytes, the rates and the security strengths of
+    Table 4 (SHAKE256 with a d-bit output: min(d/2, 256) bits against collisions, min(d, 256) against
+    preimages) agree with the above; keccak.c not yet compared with it line by line (TODO.md).
   - Where: src/keccak.c, and everything below. docs/remote-design.md: the combiner and fingerprint formulas, and
     about 2^128 quantum work against a 256-bit SHAKE256 output (from Grover, below).
 - **FIPS 205:** NIST, "Stateless Hash-Based Digital Signature Standard", FIPS PUB 205, August 2024.
@@ -186,12 +194,14 @@ re-reading each against the code is listed in TODO.md.
     bytes, public key 64, private key 128); the ADRS layout (4.2); the SHAKE256 instantiation (11.1); algorithms
     4-20 and pure signing and verifying with M' = 0 || |ctx| || ctx || M (22, 24). Pre-hash SLH-DSA isn't used.
   - Checked: OpenSSL 3.5.5's public keys and deterministic signatures, byte for byte (3 keys, messages and
-    contexts). Not yet re-read against the document.
+    contexts). The document read 2026-12-02: the parameters and sizes above (Table 2, which also gives security
+    category 5), M' for pure signing and the SHAKE256 instantiation (11.1) agree; slhdsa.c not yet compared with
+    it line by line (TODO.md).
   - Where: src/slhdsa.c (identities, bundle and package signatures), src/rsign.c (file and message signatures:
     pure signing with the context "PNP Remote signature v1" over a 150-byte header and SHA3-512 of the content; the
     context string separates them from bundle and package signatures, as the M' construction above makes it part
-    of what is signed). docs/remote-design.md section 6: the hypertree, FORS and WOTS+ outline, the 2^64-signature
-    bound and NIST category 5 (from knowledge of the standard, still to pin).
+    of what is signed). docs/remote-design.md section 6: the hypertree, FORS and WOTS+ outline and the
+    2^64-signature bound (from knowledge of the standard, still to pin), NIST category 5 (Table 2).
 - **RFC 4880:** J. Callas, L. Donnerhacke, H. Finney, D. Shaw, R. Thayer, "OpenPGP Message Format", RFC 4880,
   November 2007. https://www.rfc-editor.org/rfc/rfc4880.
   - Used: the shape of the cleartext signature framework (section 7): the message as readable text between marker
@@ -216,22 +226,38 @@ re-reading each against the code is listed in TODO.md.
     generation, encapsulation and decapsulation (13-18) with G(d || k); the encapsulation and decapsulation key
     checks (7.2, 7.3).
   - Checked: liboqs 0.16.0 (keys, ciphertexts, shared secrets, implicit rejection) and OpenSSL 3.5.5 (keys from
-    the same seed; its ciphertexts decapsulate). Not yet re-read against the document.
+    the same seed; its ciphertexts decapsulate). The document read 2026-12-02: ML-KEM-1024's parameters and sizes
+    (encapsulation key 1,568, decapsulation key 3,168, ciphertext 1,568, shared secret 32 bytes), the input checks
+    of 7.2 (the encapsulation key's modulus check) and 7.3 (the decapsulation key's hash check), both done in
+    mlkem.c, and the zeta tables of Appendix A agree; mlkem.c not yet compared with it line by line (TODO.md).
   - Where: src/mlkem.c. docs/remote-design.md section 3.3: the module-LWE equation, the parameters above and NIST
     category 5.
 - **FrodoKEM:** E. Alkim, J. W. Bos, L. Ducas, P. Longa, I. Mironov, M. Naehrig, V. Nikolaenko, C. Peikert,
   A. Raghunathan, D. Stebila, "FrodoKEM: Learning With Errors Key Encapsulation", preliminary standardization
   proposal, 2023. https://frodokem.org.
-  - Used: FrodoKEM-1344-SHAKE, the salted variant, as implemented in liboqs (below). The specification itself
-    hasn't been read yet.
+  - Used: FrodoKEM-1344-SHAKE, the salted variant, as implemented in liboqs (below). This 2023 proposal, which
+    defines the salted variant, hasn't been read yet (still to pin).
+  - Read instead (2026-12-02): E. Alkim et al., "FrodoKEM: Learning With Errors Key Encapsulation", algorithm
+    specifications and supporting documentation, NIST PQC round 3 submission, March 25, 2020. It describes the
+    earlier, unsalted FrodoKEM: for FrodoKEM-1344 the public key (21,520 bytes) and private key (43,088) agree with
+    pnp's, the ciphertext doesn't (21,632 there; pnp's 21,696 adds the 64-byte salt). So it pins the parameters
+    pnp shares with it (n = 1344, q = 2^16, the matrix A from SHAKE128, the error sampling), not the salted
+    encapsulation pnp runs.
   - Where: src/frodo.c. docs/remote-design.md section 3.2: B = AS + E with n = 1344, q = 2^16, and NIST
     category 5 (from knowledge of the proposal, still to pin).
 - **Classic McEliece:** M. R. Albrecht, D. J. Bernstein, T. Chou, C. Cid, J. Gilcher, T. Lange, V. Maram,
   I. von Maurich, R. Misoczki, R. Niederhagen, K. G. Paterson, E. Persichetti, C. Peters, P. Schwabe,
   N. Sendrier, J. Szefer, C. J. Tjhai, M. Tomlinson, W. Wang, "Classic McEliece: conservative code-based
   cryptography", NIST PQC round 4 submission, 2022. https://classic.mceliece.org.
-  - Used: mceliece8192128 (the non-f variant), as implemented in PQClean's clean reference (below). The
-    specification itself hasn't been read yet.
+  - Used: mceliece8192128 (the non-f variant), as implemented in PQClean's clean reference (below).
+  - Read 2026-12-02: D. J. Bernstein et al., "Classic McEliece: conservative code-based cryptography: cryptosystem
+    specification", 23 October 2022. Agrees with pnp: m = 13, n = 8192, t = 128, the field polynomial
+    z^13 + z^4 + z^3 + z + 1 and F(y) = y^128 + y^7 + y^2 + y + 1; the public key mt * ceil(k/8) = 1,357,824 bytes and
+    the ciphertext 208; H = SHAKE256 with a leading byte (0 or 1) and the seed expansion SHAKE256(64 || delta);
+    for this parameter set no padding is needed, so its plain and "narrowly decoded" forms are the same. Differs: the
+    specification's private key (14,120 bytes) stores Benes-network control bits for the support; pnp's (17,704)
+    stores the support itself (2 bytes per element, 2n), a private layout only pnp reads, which changes no public
+    key, ciphertext or shared secret (liboqs agrees on all three).
   - Where: src/mceliece.c. docs/remote-design.md section 3.1: n = 8192, k = 6528, t = 128, GF(2^13), the
     syndrome c = He^T, the 1,357,824-byte public key (from src/mceliece.h) and NIST category 5 (from knowledge of
     the submission, still to pin).
@@ -261,6 +287,26 @@ re-reading each against the code is listed in TODO.md.
   TODO.md). What pnp adds on top: a fresh encapsulation per package, so each package has its own ChaCha20 and MAC
   keys from the combiner; keys rotated per period and destroyed after it. Where: src/remote.c, src/rcli.c,
   docs/remote-design.md section 7.
+  - The game itself, from Boyen, Mei and Waters 2005 (below), section 2.2 and appendix B: one key pair; the
+    attacker asks for the decapsulation of any ciphertexts it likes, adaptively, before and after the challenge
+    (any except the challenge ciphertext C* afterwards), and must tell C*'s session key from a random one. So
+    packages that other senders send to the same key, even ones the attacker made and had decrypted, don't help it
+    with the package it targets. The game has one challenge: that several packages to one key stay secret together
+    follows by the usual hybrid argument, with an advantage growing at most in proportion to their number. That
+    step is from knowledge (the multi-challenge setting of Bellare, Boldyreva and Micali, EUROCRYPT 2000, not read:
+    still to pin).
+- **Boyen, Mei and Waters 2005:** X. Boyen, Q. Mei, B. Waters, "Direct Chosen Ciphertext Security from
+  Identity-Based Techniques", 12th ACM Conference on Computer and Communications Security (CCS 2005), Alexandria,
+  VA, November 2005 (proceedings pages and DOI still to pin). Read 2026-12-02 in the updated version of 2006-06-07,
+  IACR ePrint 2005/288.
+  - Used: the IND-CCA2 game for encryption (section 2.1) and the KEM-CCA2 game (section 2.2, spelled out in
+    appendix B), for what "IND-CCA2 secure" promises when a drop key is reused (above). Section 4.5's remark that a
+    CCA2-secure KEM with a chosen-ciphertext-secure symmetric mode gives full encryption is stated there without
+    proof; pnp doesn't cite it for its KEM + ChaCha20 + MAC construction.
+  - Not used: the schemes themselves (Waters- and Boneh-Boyen-based encryption and KEM, Theorems 3.1 and 4.1,
+    threshold decryption). They rest on the Decision Bilinear Diffie-Hellman assumption in pairing groups, which a
+    quantum computer breaks (Shor, above), so they have no place in PNP Remote.
+  - Where: docs/remote.md ("Drop keys, reused within a period").
 - **RFC 7748:** A. Langley, M. Hamburg, S. Turner, "Elliptic Curves for Security", RFC 7748, IETF, January 2016.
   https://www.rfc-editor.org/rfc/rfc7748.
   - Used (Remote v2): X25519 (section 5): the scalar's clamping (clear bits 0-2 and 255, set bit 254), the u
@@ -269,7 +315,12 @@ re-reading each against the code is listed in TODO.md.
   - Checked: the two vectors of section 5.2, the 1,000-iteration test, and section 6.1's two key pairs and shared
     secret, in tests/test_pq.c; and the `cryptography` package (below) on 8 random key pairs. The vectors were
     written from knowledge of the RFC; the second one of section 5.2 was copied wrongly at first and corrected from
-    the `cryptography` package's output, so the RFC's text is still to be re-read against them (still to pin).
+    the `cryptography` package's output.
+  - Read 2026-12-02: every vector tests/test_pq.c takes from the RFC (both of 5.2, the 1,000-iteration result, and
+    6.1's Alice key pair, Bob's public key and the shared secret) is byte for byte the RFC's. Not used: 6.1's Bob
+    private key (only Alice's side is computed) and the one-iteration result. c25519.c agrees with section 5: the
+    clamping (k[0] &= 248, k[31] &= 127, k[31] |= 64), the u coordinate's top bit masked and non-canonical values
+    taken mod p, a24 = 121665, the ladder with constant-time swaps. Not yet compared line by line (TODO.md).
   - pnp's changes: X25519 used as a KEM with a fresh ephemeral key per package, its two public keys put raw into
     the combiner (see X-Wing below); a bundle with any key set's X25519 key of low order is refused as a whole.
   - Where: src/c25519.c, src/remote.c (bundles, packages).
@@ -281,7 +332,13 @@ re-reading each against the code is listed in TODO.md.
     coordinates and the addition formula of 5.1.4; L = 2^252 + 27742317777372353535851937790883648493. Pure Ed25519
     only (no Ed25519ph or Ed25519ctx).
   - Checked: section 7.1's tests 1 and 2 (keys and signatures) and the `cryptography` package on 6 random keys and
-    messages, in tests/test_pq.c. Written from knowledge of the RFC; not yet re-read against it.
+    messages, in tests/test_pq.c. Written from knowledge of the RFC.
+  - Read 2026-12-02: tests 1 and 2 in tests/test_pq.c are byte for byte the RFC's; c25519.c's point decoding
+    follows 5.1.3 (y >= p refused, x from u v^3 (u v^7)^((p-5)/8), the -u case times sqrt(-1), x = 0 with the sign
+    bit set refused). The RFC allows checking [S]B = R + [k]A' instead of the cofactored equation (5.1.7 step 3) and
+    notes that implementations choosing differently disagree on some signatures (8.8). pnp takes the cofactorless
+    equation with the strict rules above, so it may refuse a signature a cofactored verifier accepts, never the
+    reverse. Not yet compared line by line (TODO.md).
   - pnp's changes: strict verification (S < L, A and R canonical, A not of small order, the cofactorless equation
     compared by encoding), the rules surveyed by Chalkias, Garillot and Nikolaenko (below), so that a signature has
     one valid form; signing recomputes the public key from the seed instead of taking it from the caller.
@@ -290,33 +347,123 @@ re-reading each against the code is listed in TODO.md.
   - Used: SHA-512 (sections 4.1.3, 4.2.3: the 80 round constants, 5.1.2: padding with a 128-bit length, 5.3.5:
     the initial value, 6.4.2: the computation).
   - Checked: Python's hashlib on 13 lengths around the 128-byte block, whole and fed in pieces, and the "abc"
-    example, in tests/test_pq.c. Written from knowledge of the standard; not yet re-read against it.
+    example, in tests/test_pq.c. Written from knowledge of the standard.
+  - Read 2026-12-02: sha512.c's initial value (5.3.5) and its 80 round constants (4.2.3) compared mechanically with
+    the standard's tables: all 88 identical. The four functions of 4.1.3 (rotations 28/34/39, 14/18/41, 1/8 and
+    shift 7, 19/61 and shift 6), Ch and Maj, and the padding of 5.1.2 (a 1 bit, zeros to 896 mod 1024, the 128-bit
+    length) agree.
   - Where: src/sha512.c (Ed25519's hash; and since 0.1.1-alpha.14 the second half of every v2 fingerprint and of
     every composite signature's digests, src/remote.c).
-- **TweetNaCl:** D. J. Bernstein, W. Janssen, T. Lange, P. Schwabe, "TweetNaCl: a crypto library in 100 tweets",
-  LATINCRYPT 2014, LNCS 8895 (pages and DOI from memory: still to pin).
-  - Used: the field representation mod 2^255 - 19 (16 signed 64-bit limbs of 16 bits), its carry (a floor division
-    by 2^16, the top carry folded back as 38), the reduction to canonical bytes by subtracting p twice with a
-    masked select, the inversion and square-root exponent chains, the Ed25519 scalar multiplication as an addition
-    and a doubling per bit with masked swaps. From knowledge of the library, not re-read for this.
-  - pnp's changes: carries written as exact floor divisions (no shift of a negative number), the scalar reduction
-    mod L done a bit at a time with a masked subtraction instead of TweetNaCl's modL, its own code throughout.
-  - Where: src/c25519.c. That three carries before packing are enough for every input pnp packs is argued in the
-    code's comments; Schoolderman, Moerman, Smetsers and van Eekelen machine-checked TweetNaCl's X25519 (CSF 2021),
-    which is still to read and pin.
+- **TweetNaCl:** D. J. Bernstein, B. van Gastel, W. Janssen, T. Lange, P. Schwabe, S. Smetsers, "TweetNaCl: A crypto
+  library in 100 tweets", version of 2014-09-17 (document ID c74b5bbf605ba02ad8d9e49f04aca9a2),
+  https://tweetnacl.cr.yp.to/tweetnacl-20140917.pdf. Published in Progress in Cryptology - LATINCRYPT 2014, LNCS 8895,
+  Springer 2015, pp. 64-83 (as cited by Schwabe et al. 2021, below; the DOI still to pin). Read 2026-12-02: section 5
+  (the field and curve arithmetic) and the code listing.
+  - Used (section 5 and the listing, checked against src/c25519.c): an element of F_(2^255 - 19) as 16 signed 64-bit
+    limbs in radix 2^16; schoolbook multiplication reduced mod 2^256 - 38 (`t[i] += 38 * t[i + 16]`) and carried twice;
+    packing to canonical bytes by three carries, then p subtracted twice (`m[0] = t[0] - 0xffed`), each result kept by a
+    masked swap; inversion as exponentiation by 2^255 - 21 (loop from bit 253 down, skipping bits 4 and 2) and the
+    square root's exponent 2^252 - 3 (loop from bit 250, skipping bit 1); the X25519 ladder's constant 121665 as
+    {0xdb41, 1}; the constant-time swap (`c = ~(b - 1)`, XOR under the mask); Ed25519's scalar multiplication as 256
+    steps of one addition and one doubling, both through the complete addition law in extended coordinates, between two
+    masked swaps. All match. TweetNaCl stores d, 2d, sqrt(-1) and the base point's y as constants; pnp computes d, 2d
+    and sqrt(-1) at start-up (-121665/121666, twice that, 2^((p - 1)/4)) and stores the base point's encoding: all four
+    agree with TweetNaCl's values (checked with Python integers).
+  - pnp's changes: the carry. TweetNaCl's published car25519 adds 2^16 to each limb, shifts right by 16 and subtracts 1
+    from the next limb, which brings every limb into [0, 2^16) but right-shifts negative numbers (implementation-defined
+    in C) and left-shifts a negative carry (c << 16, undefined; Schwabe et al. 2021 credit Wu and Donenfeld with
+    pointing this out). pnp divides exactly by 2^16 (a floor division written out), keeps the low 16 bits and folds the
+    top carry as 38c: the same integer function as the corrected car25519 that Schwabe et al. verified (o[i] &= 0xffff),
+    checked to agree on 2,000,000 random inputs with limbs up to 2^40 in size. Scalars mod L a bit at a time with a
+    masked subtraction instead of TweetNaCl's radix-2^8 modL. Point decoding stricter than TweetNaCl's unpackneg, which
+    accepts y >= p and doesn't check the signature's scalar against L: pnp refuses non-canonical encodings, S >= L and
+    small-order keys (RFC 8032 and Chalkias et al., below). Its own code throughout.
+  - Not used: the rest of the library (Salsa20, Poly1305, secretbox), and section 6 (bounds and uninitialised-data
+    checks through C++ overloading, with ctgrind for constant-time data flow), which is about TweetNaCl's own code.
+  - Where: src/c25519.c. The bounds behind three carries before packing: Schwabe et al. 2021 (below) for the X25519
+    path; the Ed25519 paths rest on the code's comments.
+- **Schoolderman et al. 2021:** M. Schoolderman, J. Moerman, S. Smetsers, M. van Eekelen, "Efficient Verification of
+  Optimized Code: Correct High-speed X25519", arXiv:2012.09919v2 (29 March 2021), https://arxiv.org/abs/2012.09919;
+  code and proofs at https://doi.org/10.5281/zenodo.4640377. Where it was published isn't in the PDF (still to pin).
+  Read in full 2026-12-02. It verifies (Why3) an X25519 for 8-bit AVR microcontrollers, not TweetNaCl, and not pnp's
+  code.
+  - Used: section 5.1. The ladder computes [s]P by Montgomery's formulas exactly only if s is even (otherwise a final
+    swap is still owed) and has bit 254 set (otherwise the ladder doubles the point at infinity); X25519's clamping,
+    s in {2^254 + 8k : 0 <= k < 2^251}, gives both. pnp's pnp_x25519 clamps the same way (bits 0-2 cleared, bit 255
+    cleared, bit 254 set) and runs its ladder from bit 254 down, so both conditions hold for every input. Section 5.2's
+    specification: the u-coordinate's top bit masked (RFC 7748), and a zero output when [s]P is the point at infinity,
+    indistinguishable from x = 0; pnp refuses an all-zero shared secret, as RFC 7748 section 6.1 allows.
+  - Not used: the AVR model and assembly proofs (sections 4 and 6); section 6's finding that one subtraction of p
+    suffices in that library's freeze applies to its reduction, not to pnp's packing, which still subtracts p twice.
+  - Where: src/c25519.c (pnp_x25519). Its reference [32] (which misspells two authors) is Schwabe et al. 2021, below.
+- **Schwabe et al. 2021:** P. Schwabe, B. Viguier, T. Weerwag, F. Wiedijk, "A Coq proof of the correctness of X25519 in
+  TweetNaCl", IEEE Computer Security Foundations Symposium (CSF) 2021 (pages and DOI not in the PDF: still to pin); IACR
+  ePrint 2021/428, https://eprint.iacr.org/2021/428; proofs at https://doi.org/10.5281/zenodo.4439686. Read in full
+  2026-12-02. A Coq/VST proof that TweetNaCl's crypto_scalarmult (slightly modified, appendix A) computes RFC 7748's
+  X25519 without undefined behaviour, and that X25519 computes the x-coordinate of n P on Curve25519 over F_(p^2)
+  (Theorem 5.20, for every u-coordinate, curve or twist).
+  - Used: appendix A's verified code, compared with src/c25519.c: unpack (top bit masked), the multiplication
+    (schoolbook, 38 t[i + 16], two carries), the masked swap, packing (three carries, p subtracted twice), the inversion
+    loop, clamping and a ladder from bit 254 down all match pnp's; the carry matches the verified one, not TweetNaCl's
+    published one (TweetNaCl, above). Lemma 4.2: with every input limb strictly between -2^26 and 2^26, the
+    multiplication's output limbs lie in [-38, 2^16 + 38]. pnp's fe_mul computes the same integer function as the
+    verified M and its comment asks for limbs below 2^18, inside that range; X25519 packs only fe_mul's outputs, the
+    inputs the proof covers.
+  - Not covered for pnp: the proof is about TweetNaCl's code compiled by CompCert, not pnp's, which has its own ladder
+    (one swap per bit with a carried swap flag, as RFC 7748 writes it, where the verified code swaps twice) and its own
+    instruction order; the agreement is by comparison, not by proof. Nor does it cover Ed25519 (the paper says so in its
+    conclusion): pt_decode packs sums and differences of fe_mul outputs (y^2 - 1, v x^2 + u), whose bounds are argued
+    only in c25519.c's comments.
+  - Where: src/c25519.c (fe_carry, fe_mul, fe_pack, pnp_x25519).
 - **X-Wing:** M. Barbosa, D. Connolly, J. D. Duarte, A. Kaiser, P. Schwabe, K. Varner, B. Westerbaan, "X-Wing: The
-  Hybrid KEM You've Been Looking For", IACR Communications in Cryptology, 2024 (also IACR ePrint 2024/039; details
-  from memory: still to pin).
-  - Used: the idea that a Diffie-Hellman shared secret should go into the combiner together with the ciphertext
-    (the ephemeral public key) and the recipient's public key, raw. From knowledge of the paper; not re-read
-    (still to pin, with a comparison of the two combiners).
-  - Where: src/remote.c (combine2).
-- **Chalkias, Garillot, Nikolaenko 2020:** K. Chalkias, F. Garillot, V. Nikolaenko, "Taming the many EdDSAs",
-  Security Standardisation Research (SSR) 2020, LNCS 12529 (pages and DOI from memory: still to pin).
-  - Used: the list of verification choices that make Ed25519 implementations disagree (canonical S, canonical A and
-    R, small-order A and R, cofactored or cofactorless equation), from knowledge of the paper; not re-read (still
-    to pin).
-  - Where: src/c25519.c (pnp_ed25519_verify), tests/test_pq.c's strictness cases.
+  Hybrid KEM You've Been Looking For", IACR Communications in Cryptology, vol. 1, no. 1, 22 pages, 2024.
+  doi:10.62056/a3qj89n4e. Open copy: https://eprint.iacr.org/2024/039.
+  - Read 2026-12-02. Used: section 2's reasons for putting X25519's two public keys into the key derivation: the
+    recipient's key "as a measure of security against multi-target attacks", and the ciphertext (the ephemeral key)
+    because "X25519, if seen as a KEM, is not ciphertext second preimage resistant", so it can't be left out. X-Wing's
+    key is SHA3-256("\.//^\" || ss_ML-KEM || ss_X25519 || ct_X25519 || pk_X25519); the ML-KEM ciphertext is left out
+    because ML-KEM is ciphertext second-preimage resistant (C2PRI, Definition 7: hard to find another ciphertext
+    that decapsulates to the same key even with the private key; Theorem 3 bounds it by (q_G + q_J + 2)/2^256 for
+    ML-KEM-768 in the random-oracle model). Theorem 1 (random-oracle model): IND-CCA from strong Diffie-Hellman in
+    X25519 plus C2PRI of the KEM; Theorem 2 (standard model, following GHP18's Theorem 1): IND-CCA from the KEM's
+    IND-CCA security with SHA3-256 a PRF keyed on the KEM's secret. Section 7.2 adds that FO-transform KEMs with
+    explicit rejection and independent random oracles are also C2PRI.
+  - Compared with pnp's combiners (src/rlayer.c): both are the generic GHP18 kind, not X-Wing's shortcut. Every
+    ciphertext goes in (the whole clear header), so neither relies on any KEM being C2PRI; that matters because
+    FrodoKEM and Classic McEliece use implicit rejection, which the paper's closing remark doesn't cover, and only
+    ML-KEM-768, not ML-KEM-1024, is proved C2PRI there. The outer combiner includes X25519's ephemeral key (in the
+    header) and the recipient's X25519 key, the two inputs X-Wing says X25519 needs. X-Wing's theorems don't
+    carry over as they stand: pnp pairs X25519 with McEliece, not ML-KEM; the inner layer has no Diffie-Hellman
+    part; and the hashes are SHAKE256 and BLAKE2b (then keyed BLAKE2b per key), not SHA3-256. pnp's argument rests
+    on GHP18 (above); X-Wing only confirms what the X25519 half must include.
+  - Where: src/rlayer.c (rl_combine_outer), docs/remote-format.md.
+- **Chalkias, Garillot, Nikolaenko 2020:** K. Chalkias, F. Garillot, V. Nikolaenko, "Taming the many EdDSAs", Security
+  Standardisation Research (SSR) 2020, LNCS 12529 (pages and DOI not in the PDF: still to pin); IACR ePrint 2020/1244,
+  https://eprint.iacr.org/2020/1244, version with changes up to 2021-12-02 (its appendix D). Read in full 2026-12-02.
+  - Used: section 3.1, Algorithm 2 (single verification): reject S outside {0, ..., L - 1} (strong unforgeability,
+    SUF-CMA), reject a public key A of small order (strongly binding signatures, SBS: Theorem 1, in the random-oracle
+    model; small-order R needn't be rejected for this), reject non-canonical A and R, reduce SHA-512(R || A || M) mod L
+    before multiplying (a must for a cofactorless verifier, or verifiers disagree on keys of mixed order), then the
+    cofactored equation 8(S B) - 8R - 8(h A) = 0. Section 3's Table 1 / appendix B: the 8 small-order points and their 6
+    non-canonical encodings, including (-0, 1) and (-0, 2^255 - 20) with the sign bit set on x = 0. Section 5: the
+    twelve edge-case vectors (appendix C) and appendix A's vector, a small-order key whose one signature verifies for
+    "Send 100 USD to Alice" and "Send 100000 USD to Alice".
+  - Checked against pnp_ed25519_verify on 2026-12-02 (a scratch harness linking src/c25519.c and src/sha512.c, nothing
+    added to the tests): pnp rejects vectors 0, 1 and 4-11 and accepts 2 and 3, and rejects both messages of appendix A.
+    That is the paper's Algorithm 2 row in Table 5 except vectors 4 and 5, which only a cofactored verifier accepts: pnp
+    gives SUF-CMA and SBS in the paper's terms, with the cofactorless equation. The same vectors through the
+    `cryptography` package 3.4.8 (OpenSSL 1.1.1n) gave the paper's PyCA row exactly (0-3 and 11 accepted), and it
+    accepted both messages of appendix A, which confirms the vectors were copied correctly. Vector 7's signature is
+    printed with 129 hex digits (one too many); it was tested with the last digit dropped, and any 64-byte reading of it
+    has S >= L, which pnp refuses before anything else.
+  - pnp's changes: the cofactorless equation instead of Algorithm 2's cofactored one (as RFC 8032 permits; Ed25519 as
+    pnp uses it has no batch verification, the paper's main reason for cofactored), so a signature with a mixed-order R
+    or A may be refused where Algorithm 2 accepts it, never the reverse (the paper's footnote 1). Small-order keys
+    detected by checking [8]A against the identity rather than a list of encodings; non-canonical encodings refused in
+    decoding, x = 0 with the sign bit set included.
+  - Not used: batch verification (section 3.2), the speed-ups of section 4, the security proofs of section 6 beyond
+    Theorem 1.
+  - Where: src/c25519.c (pt_decode, pnp_ed25519_verify).
 - **The `cryptography` package** (Python Cryptographic Authority), version 3.4.8 on the development machine, over
   OpenSSL: the source of the X25519 and Ed25519 vectors in tests/c25519_vectors.h (tests/c25519_vectors.py, with
   hashlib for SHA-512, and for the fingerprint and composite-digest vectors).
@@ -342,8 +489,10 @@ Used for Remote v2's fingerprints and composite digests (0.1.1-alpha.14): two ha
 weakness in one family (SHA-3 or SHA-2) isn't enough.
 
 - **Fischlin, Lehmann and Pietrzak 2008:** M. Fischlin, A. Lehmann, K. Pietrzak, "Robust Multi-Property Combiners
-  for Hash Functions Revisited", ICALP 2008, LNCS 5126 (DOI 10.1007/978-3-540-70583-3_53 from a search result;
-  pages still to pin). Read: the authors' version, https://ir.cwi.nl/pub/13783/13783A.pdf, abstract and section 1.
+  for Hash Functions Revisited", Automata, Languages and Programming (ICALP 2008), Part II, LNCS 5126, pp. 655-666,
+  Springer, 2008. doi:10.1007/978-3-540-70583-3_53. Read: the authors' version,
+  https://ir.cwi.nl/pub/13783/13783A.pdf, abstract and section 1; the published pages 655-656 (Springer's preview,
+  2026-12-02), whose abstract and section 1 say the same, including the passage quoted below.
   The full version: "Robust Multi-Property Combiners for Hash Functions", Journal of Cryptology 27(3), 2014
   (DOI 10.1007/s00145-013-9148-7 from a search result; pages still to pin), IACR ePrint 2016/723 (abstract page
   read, not the paper).
@@ -411,10 +560,137 @@ weakness in one family (SHA-3 or SHA-2) isn't enough.
   - Where: src/rlayer.c, docs/remote.md ("Two layers"), docs/threat-model.md (section 9).
 - **liboqs 0.16.0** (Open Quantum Safe, https://github.com/open-quantum-safe/liboqs, tag 0.16.0) and **OpenSSL 3.5**
   (libcrypto): the second implementations the cross-check build compares with at run time. liboqs is built with
-  only the three KEMs (tests/xcheck/liboqs.sh); its `OQS_randombytes_custom_algorithm` hook hands it the random
+  only the KEMs pnp compares (tests/xcheck/liboqs.sh: the three, and since 0.1.1-alpha.17 sntrup761 for pnp's
+  sntrup code); its `OQS_randombytes_custom_algorithm` hook hands it the random
   bytes pnp drew, as tests/oqs_vectors.c does. Classic McEliece private keys differ in layout (pnp keeps the support,
   liboqs control bits), so the cross-check regenerates liboqs's from the delta stored in pnp's key.
   - Where: src/xcheck.c, tests/xcheck/.
+
+### Remote v3 (0.1.1-alpha.17)
+
+- **NSA PP-26-4956:** National Security Agency, "Immediate Actions to Push Toward Post-Quantum", Cybersecurity
+  Advisory PP-26-4956, version 1.0, December 2026, 7 pages. Read in full (nsa.gov refuses automated fetches; read
+  from a copy).
+  - Used: section 1's list of algorithms to flag in an inventory as not approved in CNSA 2.0 or 1.0, which includes
+    "elliptic curves other than P-384 or P-521 for ECDH or ECDSA, EdDSA"; appendix table II (CNSA 1.0: ECDH and ECDSA
+    on P-384, SHA-384); table I (CNSA 2.0: ML-KEM-1024, ML-DSA-87, SHA-384 or SHA-512). The advisory doesn't say why
+    EdDSA or other curves are flagged, or that they are broken.
+  - Where: the move of Remote's classical leg from Curve25519 to P-384 (docs/remote.md, "What v3 changes"); the
+    choice of ML-DSA-87's parameter set.
+- **OpenSSH commit 5b63da2:** D. Miller, "upstream: switch default key type generated to ECDSA NISTP384; ok markus@",
+  openssh-portable (OpenBSD ssh-keygen.c 1.513, 2026-12-03), https://github.com/openssh/openssh-portable/commit/5b63da2.
+  Read in full: DEFAULT_KEY_TYPE_NAME "ed25519" -> "ecdsa", DEFAULT_BITS_ECDSA 256 -> 384. No reason given; Ed25519
+  is still supported, only the default changed. Where: as the advisory above.
+- **Anthropic and OpenAI, joint statement,** "Joint statement from Anthropic and OpenAI on recent advances in
+  cryptography", 2026-12-05, https://www.anthropic.com/news/joint-statement-cryptography. Read in full. It says
+  weaknesses were found "in the underlying mathematics" of some cryptography in use, reported to the US government,
+  and that they "do not affect NIST's post-quantum standards". It names no algorithm or curve, so it says nothing
+  about P-384 against Curve25519. Used only as context for the advisory's timing; nothing in pnp depends on it. Its
+  NSA and CISA links weren't read (still to pin).
+- **Renes, Costello and Batina 2016:** J. Renes, C. Costello, L. Batina, "Complete addition formulas for prime order
+  elliptic curves", EUROCRYPT 2016, LNCS 9665, pp. 403-428, https://eprint.iacr.org/2015/1060. Read in full.
+  - Used: Algorithm 4 (complete projective addition for a = -3) and Algorithm 6 (doubling for a = -3), transcribed
+    step by step with the paper's step numbers; the identity (0 : 1 : 0) needs no special case, so scalar
+    multiplication has no branch on secret data.
+  - Where: src/p384.c.
+- **NTRU Prime round 3:** D. J. Bernstein, B. B. Brumley, M.-S. Chen, C. Chuengsatiansup, T. Lange, A. Marotzke,
+  B.-Y. Peng, N. Tuveri, C. van Vredendaal, B.-Y. Yang, "NTRU Prime: round 3", NIST PQC round-3 submission,
+  2020-10-07, https://ntruprime.cr.yp.to/nist/ntruprime-20201007.pdf. Read in part.
+  - Used: section 2.3 (Streamlined NTRU Prime: key generation retries g until invertible in R/3; encapsulation C =
+    (c, HashConfirm(r, K)); decapsulation re-encrypts and chooses, in secret, between HashSession(1, r, C) and
+    HashSession(0, ρ, C)); section 3.1 (Hash = the first 32 bytes of SHA-512, with a prefix byte; Encode and Decode,
+    Figures 1-2); section 3.2 (HashConfirm, HashSession, Hash_4(K) cached in the private key); section 3.9
+    (sntrup1277: p = 1,277, q = 7,879, w = 492); section 4.1 (the field (Z/q)[x]/(x^p - x - 1)); Table 1 (sntrup1277:
+    private key 3,059, public key 2,067, ciphertext 1,847; sntrup761: 1,763, 1,158, 1,039), checked by running
+    Figure 1's Encode; section 7.2 (pre-quantum Core-SVP 2^270 for sntrup1277) and 8.6 (category 5).
+  - pnp's change: none to the scheme. Its own rule on top: a public key must re-encode to its own bytes (Decode
+    reduces each value mod its range, so strings Encode never makes would decode).
+  - Not read: the security sections (the IND-CCA2 claim is the designers', still to pin), NTRU LPRime. From memory,
+    still to pin: NIST didn't select NTRU Prime after round 3.
+  - Where: src/sntrup.c, src/rlayer_outer.c, docs/remote-format.md.
+- **OpenSSH's sntrup761.c** (public domain; Bernstein, Chuengsatiansup, Lange, van Vredendaal), `$OpenBSD:
+  sntrup761.c,v 1.9 2026/01/20`, read in liboqs 0.16.0's copy (src/kem/ntruprime/sntrup761_openssh/): the sampling,
+  key generation and encapsulation.
+  - Used: Small_random (4p bytes as p 32-bit words, g_i = (((L_i & 0x3fffffff) x 3) >> 30) - 1); Short_random (bit 0
+    cleared in the first w words, the others set to (L_i & ~2) | 1, a constant-time sort of the p words, out = (L_i &
+    3) - 1); the order of random reads (g until invertible, then f, then ρ's 320 bytes; encapsulation reads r only);
+    the private key's layout (f, 1/g, the public key, ρ, Hash_4 of the public key). pnp's code makes the same key
+    pairs and ciphertexts from the same random bytes, which the cross-check build compares at sntrup761.
+  - pnp's change: words read little-endian explicitly (the reference reads machine order: the same on x86-64).
+  - Not read: its arithmetic and decapsulation. Which sntrup1277 reference (SUPERCOP or libntruprime) has known
+    answers, and whether it samples the same way, still to pin; until then sntrup1277 itself is checked by pnp's
+    own tests and the cross-check's sntrup761 run of the same code.
+  - Where: src/sntrup.c, src/xcheck.c, tests/test_pq.c.
+- **draft-josefsson-mceliece-05:** S. Josefsson (ed.), the Classic McEliece team, "Classic McEliece", IETF
+  Internet-Draft, 2026-06-23, work in progress, https://datatracker.ietf.org/doc/draft-josefsson-mceliece/. Read in
+  full. Used: clause 3 (SHAKE256 is Classic McEliece's only symmetric primitive) and 9.1 (PRG and Hash are
+  SHAKE256). That puts McEliece on pnp's Keccak code, which is why the outer worker's Keccak trap is lifted around
+  McEliece's calls and no others. Where: src/rlayer.c, docs/remote.md.
+- **Standards the new code follows, not read for pnp (still to pin):** NIST FIPS 204 (ML-DSA), FIPS 186-5 (ECDSA),
+  SP 800-186 (P-384's domain parameters), SP 800-56A Rev. 3 (ECDH: the shared secret as the x-coordinate), SEC 1 v2.0
+  (compressed points), RFC 6979 (deterministic nonces, section 3.6's additional data for the hedged form). The code
+  was written from what these are generally known to say, and each result is checked against implementations that
+  follow them: ML-DSA-87 key generation from a seed, signing with a context (deterministic and hedged) and
+  verification against the openssl 3.5 command line; P-384 keys, ECDH, ECDSA and RFC 6979's deterministic nonces
+  (pnp's hedge left empty) against the `cryptography` package (OpenSSL); SHA-384 and HMAC-SHA-384 against hashlib
+  (tests/p384_mldsa_vectors.py, tests/test_pq.c), and every step again at run time by the cross-check build.
+  pnp's P-384 constants (p, n, b, G) are checked only through that: its keys, shared secrets and signatures match
+  the `cryptography` package's.
+- **Giacon-Heuer-Poettering and X-Wing again:** the outer combiner now has three components (McEliece, sntrup1277,
+  ECDH P-384), each secret at a fixed length and every ciphertext in the clear header it hashes, so it is of the same
+  GHP18 kind as before; X-Wing's reason for hashing the Diffie-Hellman public keys carries over from X25519 to
+  P-384. A written argument for the two layers together, and for ECDH on a prime-order curve as a KEM inside it, is
+  still to do.
+
+### HQC-256 (0.1.2-alpha.0)
+
+- **HQC specification, 2026-10-12:** P. Gaborit, C. Aguilar-Melchor, N. Aragon, S. Bettaieb, L. Bidoux,
+  O. Blazy, J.-C. Deneuville, E. Persichetti, G. Zémor et al. (23 submitters), "Hamming Quasi-Cyclic (HQC)",
+  specification dated 2026-10-12, 72 pages, https://pqc-hqc.org. Read in full (sections 3 and 4 again while writing
+  the code). It is the submitters' document, not NIST's standard: FIPS 207 isn't published yet, and if it differs,
+  pnp's layout changes with it.
+  - Used: section 2.1 (R = F_2[X]/(X^n - 1); F_2^8 with p(X) = X^8 + X^4 + X^3 + X + 1, alpha = 0x03; little-endian
+    byte arrays); section 3.1, Table 3 (XOF = SHAKE256; G, I = SHA3-512 and H, J = SHA3-256 of the input followed by
+    domain bytes 0, 2, 1, 3); section 3.3 (SampleVect with mask_n = 0x1F; SampleSupport1, rejection at
+    rejection_threshold_n = 16,772,367, Table 4; SampleSupport2, support[i] = i + floor(r_i (n - i) / 2^32), then
+    duplicates replaced by i from the second-to-last down; ComputeVectorFromSupport; the sampling order r2, e, r1);
+    section 3.4 (multiplication without using sparsity, to avoid leaking it; pnp uses Karatsuba over a bit-by-bit
+    64 x 64 carry-less product rather than its Toom-Cook); section 3.5 (concatenated code: shortened Reed-Solomon
+    [90, 32, 59] over F_2^8, t = 29, the generator polynomial g5 listed, RS.Encode's LFSR, RS.Decode's syndromes,
+    Berlekamp's algorithm, error positions at code positions 58-89 and Forney's formula z(b)/sigma_odd(b); the
+    RM(1, 7) generator matrix as 8 rows of 16 bytes, duplicated 5 times; dRM.Decode's ExpandAndSum, 7-stage Hadamard
+    transform, coefficient 0 corrected by 64 x 5, FindPeaks taking the first largest magnitude); section 3.6
+    (HQC-PKE: Keygen, Encrypt, Decrypt); section 3.7 (HQC-KEM: Keygen, Encaps, Decaps with implicit rejection
+    J(H(ek) || sigma || c)); Table 8 (HQC-5: n = 57,637, omega = 132, omega_r = omega_e = 150); Table 9 (|ek| = 7,237,
+    |dk| = 32, |c| = 14,421, |K| = 32, recomputed); section 4.2 (seed_KEM as the default decapsulation key, and no
+    check of an encapsulation key); section 5 (only the AVX2 implementation is claimed constant-time; Table 10, HQC-5
+    reference cycles: 37.5M key generation, 74.1M encapsulation, 148.9M decapsulation, which already includes
+    rebuilding the key pair from seed_KEM).
+  - pnp changed: nothing in the scheme. Its own rule on top: a public key whose 3 padding bits (above bit n - 1) are
+    set is refused; SampleVect never makes one, and pnp's multiplication, like the reference's, assumes them zero.
+    Every branch the pseudocode takes on secret data (Berlekamp's "if d_mu != 0", the degree comparison, FindPeaks'
+    comparisons, the error-position test) is a mask in pnp's code; the reference implementation does the same.
+  - Not read: reference [41] (Sendrier, on sampling constant-weight words, whose Algorithm 5 SampleSupport2 follows)
+    and reference [24] (Guo et al., TCHES 2022(3), the rejection-sampling timing attack): cited as the specification
+    gives them, still to pin. The security analysis (section 6) was read, not checked.
+  - Where: src/hqc.c, src/hqc.h, docs/remote-format.md.
+- **HQC reference implementation v5.1.0:** the HQC team's repository, https://gitlab.com/pqc-hqc/hqc, main branch
+  (files dated 2026-10-26; public domain, its SHA-3 from PQClean); CHANGELOG v5.1.0 lists the 2026-10-12
+  specification's changes. Read: src/common/hqc-kem.c, symmetric.c, code.c; src/ref/hqc.c, parsing.c, vector.c,
+  gf.c, gf2x.c, reed_muller.c, reed_solomon.c; src/ref/hqc-5/parameters.h; lib/nist-rng/rng.c; tests/kats/test_kat.c.
+  pnp's code was written from the specification and compared with this; nothing was copied.
+  - Used: the known-answer vectors (kats/ref/hqc-5/PQCkemKAT_32.rsp, 100 vectors; their random bytes come from
+    NIST's AES-256 CTR DRBG, which tests/hqc_vectors.py rebuilds to recover each encapsulation's m and salt) and the
+    Reed-Solomon vectors (kats/rs/hqc-5/rs.tv: 8 scenarios of 100, clean words, errors in either part, exactly t, more
+    than t and the whole word corrupted; 12 of each in tests/hqc_vectors.h). All 800 match pnp's decoder, those beyond
+    the code's capacity included, where a decoder differing in any step would give another answer.
+  - One difference from the specification's text: the reference derives seed_PKE and sigma from
+    SHAKE256(seed_KEM || 0x20), a domain byte (PARAM_K = 32 for HQC-5) that the specification writes as plain
+    XOF.Init(seed_KEM). pnp follows the reference, whose vectors it matches; FIPS 207 will settle it.
+  - Where: src/hqc.c, tests/hqc_vectors.py, tests/hqc_vectors.h, tests/test_pq.c.
+- **liboqs 0.16.0's HQC** (docs/algorithms/kem/hqc.yml: spec-version 2025-08-22) implements the older
+  specification, whose weights, F_2^8 polynomial and private-key form differ: it can't cross-check pnp's HQC-256,
+  so the cross-check build takes HQC's secret from pnp's own code (src/xcheck.c).
 
 ### Background for remote-design.md
 
@@ -439,10 +715,18 @@ where an entry says so; the rest is from knowledge of the paper and still to pin
 - **Faugère, Gauthier-Umaña, Otmani, Perret and Tillich 2011:** "A distinguisher for high rate McEliece
   cryptosystems", IEEE Information Theory Workshop (ITW 2011), pp. 282-286, 2011. Journal version: "A Distinguisher
   for High-Rate McEliece Cryptosystems", IEEE Transactions on Information Theory 59(10), pp. 6830-6844, October
-  2013. doi:10.1109/TIT.2013.2272036. Open copy: https://eprint.iacr.org/2010/331.
-  - Used: Goppa codes can be told apart from random codes only at rates close to 1, far from mceliece8192128's. The
-    title supports "high rate"; the exact range is still to pin. Superseded for this question in 2026 (below,
-    "Classic McEliece in 2026"): it is kept as the state of knowledge before then.
+  2013. doi:10.1109/TIT.2013.2272036. Open copy: https://eprint.iacr.org/2010/331. Read 2026-12-02 in the
+  authors' copy of the journal paper, HAL hal-00776068v1 (deposited 2013-01-14; it may differ in detail from the
+  printed version); the ITW 2011 paper wasn't read.
+  - Used: the Goppa code distinguishing (GD) problem (Definition 4) and the distinguisher of section IX: the
+    dimension of the kernel of a linear system built from the public matrix differs for Goppa and random codes
+    only while the rate is close to 1. Table I, for binary Goppa codes of length n = 2^m: degree r < r_max is
+    distinguishable, r_max = 20 for m = 13 (asymptotically r_crit = sqrt(2 q^m log q / (m log m)) (1 + o(1)),
+    Theorem 3). mceliece8192128 is m = 13, n = 8192, r = t = 128, rate 6528/8192 = 0.797; r_max = 20 is a rate
+    of 0.968. Recomputed from Proposition 4's T_Goppa and Table I's criterion (smallest r with N - T_Goppa >=
+    2^m - mr): r_max = 20, as printed. The authors' own verdict (section IX): the distinguisher "does not
+    undermine the security" of McEliece, only the use of GD as an assumption in security proofs. Superseded for
+    this question in 2026 (below, "Classic McEliece in 2026"): kept as the state of knowledge before then.
   - Where: docs/remote-design.md section 3.1.
 - **Classic McEliece in 2026.** Read on 2026-12-01: the IACR ePrint abstract pages only (each PDF refused the
   fetch with HTTP 403), so every figure below is the abstract's, and none of the papers' methods were checked.
@@ -492,9 +776,19 @@ where an entry says so; the rest is from knowledge of the paper and still to pin
 - **Giacon, Heuer and Poettering 2018:** F. Giacon, F. Heuer, B. Poettering, "KEM combiners", Public-Key
   Cryptography (PKC 2018), LNCS 10769, pp. 190-218, Springer, 2018. doi:10.1007/978-3-319-76578-5_7. Open copy:
   https://eprint.iacr.org/2018/024.
-  - Used: XOR of the component keys alone doesn't keep a combined KEM secure against chosen-ciphertext attack;
-    hashing every component's key together with its ciphertext does, while any one component is secure. Not yet
-    read: still to pin, including the theorem, its model (random oracle or standard) and its bound.
-  - pnp's changes: its combiner also hashes SHA3-256 of each public key, the whole package header and a domain
-    string ("PNP Remote v1"), and takes 80 bytes of SHAKE256 output for three keys.
-  - Where: src/remote.c (combine), docs/remote.md, docs/remote-design.md section 4.
+  - Read 2026-12-02 (the full version, ePrint 2018/024). Used: the XOR of the component keys isn't secure against
+    chosen-ciphertext attack even when every component is (Lemma 2), nor is XOR followed by a PRF (Lemma 3).
+    Theorem 1: if the core function is a split-key PRF (one that stays a PRF while any one of its key inputs is
+    secret), the combined KEM is IND-CCA secure while any one component is, with Adv <= 2(Adv_KEMi + Adv_skPRF).
+    Lemma 6, in the random-oracle model: H(g(k_1, ..., k_n), c) with g epsilon-almost uniform in the key that is
+    secret is a split-key PRF, with advantage at most q_H * epsilon for q_H oracle queries; Example 3:
+    concatenating the keys is such a g, with epsilon = 1/|K|. The ciphertext c has to include every component's
+    ciphertext. Standard-model alternatives (PRF-then-XOR, Lemma 8 and Theorem 3) aren't used.
+  - pnp's changes: each layer has its own combiner, of the concatenation kind above, in the random-oracle model:
+    the inner one SHAKE256 over a domain string, FrodoKEM's and ML-KEM's secrets, the whole clear header (every
+    ciphertext) and SHA3-256 of both public keys; the outer one BLAKE2b-512 over a domain string, McEliece's and
+    X25519's secrets, the same header (X25519's ephemeral key among them), SHA3-256 of McEliece's public key and the
+    recipient's X25519 key, then keyed BLAKE2b for each key. The public keys and domain strings are extra binding
+    the theorem doesn't need. The inner layer takes 128 bytes of keys, the outer 96.
+  - Where: src/rlayer.c (rl_combine_inner, rl_combine_outer), docs/remote.md, docs/remote-format.md,
+    docs/remote-design.md section 4.

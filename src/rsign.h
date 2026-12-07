@@ -1,8 +1,8 @@
 /* PNP Remote signatures and text forms (rsign.c; docs/remote.md, docs/remote-format.md): a remote
  * identity signing a file (a detached .pnp-rsig) or a typed message (a signed message in text, to paste anywhere),
  * and a public identity written as text to share. Computationally secure only, like everything in PNP Remote: a
- * signature holds while either of its halves does (SLH-DSA-SHAKE-256s, FIPS 205, and Ed25519, RFC 8032), never part
- * of the P = NP claim. */
+ * signature holds while any of its three parts does (SLH-DSA-SHAKE-256s, FIPS 205; ML-DSA-87, FIPS 204; ECDSA P-384,
+ * FIPS 186-5), never part of the P = NP claim. */
 #ifndef PNP_RSIGN_H
 #define PNP_RSIGN_H
 
@@ -12,24 +12,23 @@
 #include <stddef.h>
 #include <stdint.h>
 
-static const char RS_MAGIC2[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'G', '0', '0', '2'};
+static const char RS_MAGIC[RM_MAGIC_LEN] = {'P', 'N', 'P', 'R', 'G', '0', '0', '3'};
 #define RS_KIND_FILE 1 /* a detached signature of a file */
 #define RS_KIND_TEXT 2 /* the signature inside a signed message */
 
 /* the signature block: magic, kind (1), made (LE32 days since 1970), signer's name length (1) and name (64,
- * zero-padded), signer's SLH-DSA public key (64) and Ed25519 public key (32), the signed content's length (LE64);
- * then a composite signature (RM_CSIG) of the digests (rm_dg) of that header || the content's digests, context "PNP
- * Remote signature v2" */
-#define RS_HDR2 (RM_MAGIC_LEN + 1 + 4 + 1 + RM_LABEL_MAX + PNP_SLH_PK + PNP_ED_PK + 8)
-#define RS_LEN2 (RS_HDR2 + RM_CSIG)
+ * zero-padded), signer's public keys (RM_PUB_LEN: SLH-DSA, P-384, ML-DSA), the signed content's length (LE64); then
+ * a composite signature (RM_CSIG) of the digests (rm_dg) of that header || the content's digests, context "PNP Remote
+ * signature v3" */
+#define RS_HDR (RM_MAGIC_LEN + 1 + 4 + 1 + RM_LABEL_MAX + RM_PUB_LEN + 8) /* 2,791 */
+#define RS_LEN (RS_HDR + RM_CSIG)                                        /* 37,306 */
 #define RS_TEXT_MAX ((size_t)1 << 20) /* a signed message's text: at most 1 MiB */
 
 struct rs_info {
     int kind;
     int32_t created;
     char label[RM_LABEL_MAX + 1];
-    uint8_t pk[PNP_SLH_PK];
-    uint8_t ed_pk[PNP_ED_PK];
+    struct rm_pub pub;
     uint64_t len;
 };
 
@@ -38,7 +37,7 @@ void rs_hash_buf(const void *b, size_t n, uint8_t digest[RM_DG]);
 int rs_hash_fd(int fd, uint8_t digest[RM_DG], uint64_t *len);
 
 /* Signs content (its digests and length) as signer (a private identity); hedged with fresh bytes from rng.
- * Several seconds. *outlen: RS_LEN2. 0, or -1 with err. */
+ * Several seconds. *outlen: RS_LEN. 0, or -1 with err. */
 int rs_sign(uint8_t *out, size_t *outlen, int kind, const uint8_t digest[RM_DG], uint64_t len,
             const struct rm_id *signer, struct pnp_rng *rng, char *err, size_t errlen);
 /* Reads a signature block's header (checks magic, kind, name, length). 0, or -1 with err. */
@@ -58,7 +57,7 @@ char *rs_armor_message(const char *canon, size_t len, const uint8_t *sig, size_t
 /* Finds a signed message in text (anything before its first line and after its last is ignored) and takes it
  * apart: the canonical message (malloc'd, NUL-terminated) and the signature block. The signature itself isn't
  * checked here. 0, or -1 with err. */
-int rs_dearmor_message(const char *text, size_t n, char **msg, size_t *mlen, uint8_t sig[RS_LEN2], size_t *siglen,
+int rs_dearmor_message(const char *text, size_t n, char **msg, size_t *mlen, uint8_t sig[RS_LEN], size_t *siglen,
                        char *err, size_t errlen);
 
 /* A public identity as text (malloc'd), and reading one back from text (it must match its readable lines). */
