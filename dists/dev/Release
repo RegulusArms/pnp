@@ -1,0 +1,19 @@
+Origin: pnp
+Label: pnp
+Codename: dev
+Date: Sat, 12 Dec 2026 00:23:24 UTC
+Architectures: amd64
+Components: main
+Description: pnp development builds (the DEV branch), for Debian 12+, Ubuntu 22.04+ and systems based on them
+MD5Sum:
+ ddb820f0bc36d27891bd6aac480754b6 2445 main/binary-amd64/Packages
+ 88e12c0e33e5a6afbc96f7d493530923 1359 main/binary-amd64/Packages.gz
+ 76ad04c097bb0abb5ec0b2016fcb0a6e 169 main/binary-amd64/Release
+SHA1:
+ c927a796f5317713f0beb3e74647937753f50a73 2445 main/binary-amd64/Packages
+ b434d506b4c65f4ed33e45d35ad732957e2a8eed 1359 main/binary-amd64/Packages.gz
+ 56cb1291c89e409d2beda2c33dfda191b7c901a9 169 main/binary-amd64/Release
+SHA256:
+ e1a3607b33f4534d5624818392330693d3d210a89f357c1804c6b8fb0c12a2c5 2445 main/binary-amd64/Packages
+ 3160e4f3d898b11fa49f1784f14a560318f0e4f15c3c8104cca04c63c7f83f27 1359 main/binary-amd64/Packages.gz
+ de0e9048347b56f4c93f4cfe1522835dd2f7ccca38640a1e5bd90d7234edbb3e 169 main/binary-amd64/Release

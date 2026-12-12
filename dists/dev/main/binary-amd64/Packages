@@ -1,0 +1,51 @@
+Package: pnp
+Version: 0.1.2~alpha.2+dev58.gbbfd3bd
+Architecture: amd64
+Maintainer: RegulusArms <ross@regulusarms.com>
+Installed-Size: 1247
+Depends: libc6 (>= 2.34), passwd
+Suggests: gdisk
+Homepage: https://pnp.regulusarms.com
+Priority: optional
+Section: utils
+Filename: pool/main/p/pnp/pnp_0.1.2~alpha.2+dev58.gbbfd3bd_amd64.deb
+Size: 355504
+SHA256: 7a7d409f6ed525e7e78eaab5896344197475e7f1e91bfe2e1cc376664d6bc18c
+SHA1: 22c1076bece36caa14447b20aa95e3f3281364f7
+MD5sum: 054a6f4d2a945ab4f0fa06cf5d94f973
+Description: experimental crypto suites for P = NP and for degrading security
+ pnp holds two experimental cryptography and communications suites, one for
+ each of two futures. PNP Native, for a world where P = NP, is
+ information-theoretic: its schemes' security is a probability bound that no
+ amount of computing changes. PNP Remote, for a world where computational
+ security is degrading over time, makes recovering a file as expensive as
+ possible for people who cannot meet.
+ .
+ At its core PNP Native encrypts any file with a one-time pad: a key of
+ random bytes as long as the file, read from the machine's hardware random
+ number generators (/dev/hwrng and the CPU's RDSEED instruction),
+ health-checked as they're read, and combined with XOR.
+ .
+ pnp FILE writes FILE.pnp and its key FILE.pnp.key; pnp -d FILE.pnp
+ decrypts it; pnp alone opens an interactive file browser that shows what
+ will be written, and which key on the key drive will be used. Keys can be
+ split into shares, and optionally locked with a passphrase (a
+ computationally secure extra, not part of the P = NP claim).
+ .
+ People who meet in person can also seal files (pairs) and sign them
+ (groups of 3 or more), with forgery bounded by a small probability rather
+ than by hard problems, and send each other one-time-pad messages. Key
+ material travels on raw courier drives (pnp-courier-setup, which needs
+ gdisk; external spinning disks preferred), and compromised keys are
+ reported with kill notices.
+ .
+ For people who cannot meet, PNP Remote is a separate, explicitly weaker,
+ computationally secure suite (never part of the P = NP claim): identities,
+ single-use key bundles combining Classic McEliece, FrodoKEM, ML-KEM,
+ sntrup1277 and ECDH P-384, and packages signed with SLH-DSA, ML-DSA-87
+ and ECDSA P-384.
+ .
+ Experimental alpha software, not yet independently audited.
+ .
+ Members of the pnp group may read /dev/hwrng and use pnp's courier drives.
+

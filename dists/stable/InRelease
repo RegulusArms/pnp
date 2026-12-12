@@ -1,0 +1,38 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: pnp
+Label: pnp
+Codename: stable
+Date: Mon, 07 Dec 2026 18:06:25 UTC
+Architectures: amd64
+Components: main
+Description: pnp releases (merges to main), for Debian 12+, Ubuntu 22.04+ and systems based on them
+MD5Sum:
+ 47e4256ad51c58ef891fcfe1802187d3 2415 main/binary-amd64/Packages
+ 1a10a7874805e5b3af8a4be626a02421 1346 main/binary-amd64/Packages.gz
+ 9439f026546ec7906f55917b5bfcf443 159 main/binary-amd64/Release
+SHA1:
+ b5be8b6a067b1075e02d1d29f657116124d05d2a 2415 main/binary-amd64/Packages
+ dfc305e20088a5a246ea2a662fd66a5f41a93605 1346 main/binary-amd64/Packages.gz
+ f212f9806e87089c77073482960ac2c98d684d25 159 main/binary-amd64/Release
+SHA256:
+ 22fc1d54db59b92b672facd0211c0cea400009bc8f451e7093cb80db1cefb6b6 2415 main/binary-amd64/Packages
+ d99916ec7a2cf7e676e872a6cc5882167ccbfd59a38cd768d05917fe0c453bc6 1346 main/binary-amd64/Packages.gz
+ 527eacb5c6d3e1f361840f66742ff48e353eac1493ff4cce12c524864d0fb5d1 159 main/binary-amd64/Release
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEtgXCSwtovvExBNEEiikXNxnEQ2UFAmsW9aEACgkQiikXNxnE
+Q2XfyRAAoLaI0KfVeIsX+RJXjcd5QwnIsT17tcdfo4X2VOGGyP2NrO8kHix5pKzO
+Ggj9Xd3q03GuzPhta+m5jOsx2j4BgH/EDczc83yuZEo9QvnlixD26O60nETbHd+1
+k1n61+nTVDLI/XKQiq6Ss6HhAcfXN0Hya9zZSfxdEpoqdqNrW8lDPNKF8Pj0V5tG
+GTLUaVcmg7ip4O167CJhktXXabC6GXfpV5U6VqsfX018WELvDZhrN4PVr+KELkgP
+2vY7TJsQl1vTHVjK1avg8uyO0jrNlspobTdJVUoI6GnMVw7O+ljfweuoc5xkT8dv
+V4mn3d8en/3k04gThtsOuklhLS0q+0SAuDT/SEhMUOrkfZE1aPIOgC7jlMGRfwVg
+D6sitPZ2FWHz0ev2fxFZrAzA9gW687/heTR5UdnAKjpS3Za1cP9TwFTZtllR6pgg
++NHY8JM8N8CjZl9n/SMdpj79JPYBowzJFcybocnlxvFQE8zggXU+tmdbNObVl4n2
+1cbpnWJe7phpfd0Ssht9bhfBENMUkfqfst4ZiWsLSM2PIuQIVWNW9olj56jPSOlY
+lPdmXnQkBPi7OXwsHCy9FxJc2WJFCIbSBSn1xZUpuH2scMnKyeejsu4l2xEz0Uh6
+V2B6atm3H4YD+Lybs3PNFkUtRLZCerZJH4LO6IuNUMARE2Ab8+g=
+=+L03
+-----END PGP SIGNATURE-----
