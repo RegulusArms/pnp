@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -1209,21 +1210,74 @@ int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen)
     return 0;
 }
 
+/* The private bundle's lock (flock(2)). Every pnp process holds it from reading a key's state byte until it has
+ * finished with the key: exclusive when the key may be destroyed (a paired decrypt, retiring, the sweep), shared when
+ * it only reads (--verify, a drop key, which opens many packages). Without it, two pnp processes could both read
+ * "unused", both decrypt a package with the same paired key and only then destroy it, so single use would hold only
+ * for runs one after another. The lock binds pnp processes using this file (flock is advisory); a copy of the bundle
+ * file is beyond its reach (docs/remote.md "Single use"). waiting: told once if another process holds it. */
+static int bkey_lock(int fd, int op, const char *path, void (*waiting)(const char *), char *err, size_t errlen)
+{
+    if (flock(fd, op | LOCK_NB) == 0)
+        return 0;
+    if (errno == EWOULDBLOCK) {
+        if (waiting)
+            waiting(path);
+        if (flock(fd, op) == 0)
+            return 0;
+    }
+    if (errno == EINTR)
+        snprintf(err, errlen, "stopped while waiting for another pnp to finish with %s; the key was kept", path);
+    else
+        fail(err, errlen, "can't lock", path);
+    return -1;
+}
+
+/* rm_bkey_destroy's steps on an open, locked file: the slot zeroed and fsynced first, then the state byte set and
+ * fsynced. Stopped between the two, the slot is zeros under an "unused" byte: the key is gone either way, and
+ * rm_env_decrypt recognises such a slot. This order never leaves a key behind a "destroyed" byte. 0, -1 (slot not
+ * zeroed: the key is still there) or -2 (zeroed, byte not set). */
+static int bkey_destroy_fd(int fd, const struct rm_bkey *k, uint32_t idx)
+{
+    const size_t sl = RM_SLOT;
+    uint8_t one = 1;
+    uint64_t base = bkey_slots_at(k->count, k->prot);
+    const char *tf = NULL;
+#ifdef PNP_TEST
+    tf = getenv("PNP_TEST_DESTROY_FAIL"); /* test hook: "slot" fails before the slot is zeroed, "state" after it */
+#endif
+    uint8_t *z = calloc(1, sl);
+    int ok = z && !(tf && !strcmp(tf, "slot")) &&
+             pwrite(fd, z, sl, (off_t)(base + (uint64_t)idx * sl)) == (ssize_t)sl && fsync(fd) == 0;
+    free(z);
+    if (!ok)
+        return -1;
+    if ((tf && !strcmp(tf, "state")) || pwrite(fd, &one, 1, (off_t)(base - k->count + idx)) != 1 || fsync(fd) != 0)
+        return -2;
+    return 0;
+}
+
 int rm_bkey_destroy(const char *path, const struct rm_bkey *k, uint32_t idx, char *err, size_t errlen)
 {
     int fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0)
         return fail(err, errlen, "the key couldn't be destroyed: can't open", path);
-    const size_t sl = RM_SLOT;
-    uint8_t *z = calloc(1, sl), one = 1;
-    uint64_t base = bkey_slots_at(k->count, k->prot);
-    int ok = z && pwrite(fd, z, sl, (off_t)(base + (uint64_t)idx * sl)) == (ssize_t)sl &&
-             fsync(fd) == 0 && pwrite(fd, &one, 1, (off_t)(base - k->count + idx)) == 1 && fsync(fd) == 0;
-    free(z);
-    close(fd);
-    if (!ok)
+    char e2[512];
+    if (bkey_lock(fd, LOCK_EX, path, NULL, e2, sizeof e2) < 0) {
+        close(fd);
+        snprintf(err, errlen, "the key couldn't be destroyed: %s", e2);
+        return -1;
+    }
+    int r = bkey_destroy_fd(fd, k, idx);
+    int e = errno;
+    close(fd); /* the lock goes with it */
+    errno = e;
+    if (r == -1)
         return fail(err, errlen, "the key couldn't be destroyed in", path);
-    return 0;
+    if (r == -2)
+        snprintf(err, errlen, "key %u in %s was overwritten with zeros, but its state byte couldn't be set: the key "
+                 "is gone, and a later run that reads it says so", (unsigned)idx + 1, path);
+    return r;
 }
 
 int rm_drop_sweep(const char *path, int32_t today, char *err, size_t errlen)
@@ -1871,11 +1925,43 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
         goto out;
     }
     uint64_t base = bkey_slots_at(k.count, k.prot);
-    kfd = open(bkey_path, O_RDONLY | O_CLOEXEC);
+    /* a paired key is destroyed after use, through this same file and under its lock, held from reading the state
+     * byte to destroying the slot (bkey_lock): so a pnp that can't write the bundle refuses now, before decrypting,
+     * rather than finding out afterwards that the key stays */
+    int destroy = !verify && !k.drop;
+    kfd = open(bkey_path, (destroy ? O_RDWR : O_RDONLY) | O_CLOEXEC);
+    if (kfd < 0 && destroy) {
+        int e = errno;
+        snprintf(err, errlen, "%s can't be opened for writing (%s), so key %u couldn't be destroyed after use: "
+                 "refused, nothing was decrypted and the key was kept (each key opens one package)", bkey_path,
+                 strerror(e), (unsigned)p.idx + 1);
+        goto out;
+    }
+    if (kfd < 0) {
+        fail(err, errlen, "can't read", bkey_path);
+        goto out;
+    }
+    if (bkey_lock(kfd, destroy ? LOCK_EX : LOCK_SH, bkey_path, ei->waiting, err, errlen) < 0)
+        goto out;
     fd = open(pkg_path, O_RDONLY | O_CLOEXEC);
-    if (kfd < 0 || pread_full(kfd, &state, 1, base - k.count + p.idx) < 0 ||
+    if (pread_full(kfd, &state, 1, base - k.count + p.idx) < 0 ||
         pread_full(kfd, slot, RM_SLOT, base + (uint64_t)p.idx * RM_SLOT) < 0) {
         fail(err, errlen, "can't read", bkey_path);
+        goto out;
+    }
+    /* a slot of zeros under an "unused" byte: a run that destroyed this key stopped before setting the byte
+     * (bkey_destroy_fd's order). Such a slot is no key (a real one is all zeros with chance 2^(-8 x RM_SLOT)), so it is
+     * refused with what happened, not taken for a damaged key, and the byte is set now when the file is writable */
+    uint8_t any = 0;
+    for (size_t i = 0; i < RM_SLOT; i++)
+        any |= slot[i];
+    if (state == 0 && !any) {
+        uint8_t one = 1;
+        if (destroy && pwrite(kfd, &one, 1, (off_t)(base - k.count + p.idx)) == 1)
+            fsync(kfd);
+        snprintf(err, errlen, "%s %u of this bundle was destroyed (its slot is all zeros: the run that destroyed it "
+                 "stopped before marking it%s): the package can't be read", k.drop ? "drop key" : "key",
+                 (unsigned)p.idx + 1, destroy ? ", which has now been done" : "");
         goto out;
     }
     if (fd < 0 || pread_full(fd, hdr, RM_PKG_HDR, 0) < 0 || pread_full(fd, sealed_enc, RM_SEALED, RM_PKG_HDR) < 0 ||
@@ -2084,8 +2170,12 @@ int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *k
     }
     ret = 0;
     snprintf(err, errlen, "%s", warn);
-    if (!verify && !k.drop && rm_bkey_destroy(bkey_path, &k, p.idx, err, errlen) < 0)
-        ret = 0; /* decrypted; err says the key couldn't be destroyed */
+    /* the output is in place: a key that can't be destroyed now doesn't undo that (the plaintext is kept), but the
+     * caller is told, as a security warning, through key_kept */
+    if (destroy) {
+        int dr = bkey_destroy_fd(kfd, &k, p.idx);
+        ei->key_kept = dr == -1 ? 1 : dr == -2 ? 2 : 0;
+    }
 out:
     rl_end(lp); /* every package ends its workers, whatever happened: each wipes its keys and exits */
     if (out_open)

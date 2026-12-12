@@ -2123,6 +2123,12 @@ static char *find_bkey(const char *pkg, const uint8_t id[RM_ID_LEN], char *const
     return found;
 }
 
+/* told by rm_env_decrypt when another pnp holds the private bundle's lock (remote.c bkey_lock) */
+static void lock_waiting(const char *bkey)
+{
+    note("waiting for another pnp to finish with %s (one process at a time reads and destroys its keys)...", bkey);
+}
+
 int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char *out_opt, int force,
                        const char *passfile, int verify)
 {
@@ -2175,6 +2181,7 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
     }
     struct rm_env_info di;
     memset(&di, 0, sizeof di);
+    di.waiting = lock_waiting;
     /* side files: a drop sender's public identity, and a reply bundle if there is one */
     if (out) {
         if ((drop && asprintf(&sender_path, "%s.from.pnp-id.pub", out) < 0) ||
@@ -2213,6 +2220,17 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
     }
     if (err[0])
         say("warning: %s", err);
+    /* the plaintext is kept, but a paired key that is still there breaks single use: said loudly, -q or not */
+    if (di.key_kept == 1)
+        say("SECURITY WARNING: %s was decrypted, but key %u in %s could NOT be destroyed: it is still there, so this "
+            "package, or a copy of it, can be opened again with that file, and single use no longer holds for the "
+            "key. Find out why the file can't be written (a failing or full drive?), then decrypt the package again "
+            "with -f, which destroys the key once it can; or delete %s if none of its other keys is needed", pkg,
+            (unsigned)p.idx + 1, bkey, bkey);
+    else if (di.key_kept == 2)
+        say("warning: key %u in %s was overwritten with zeros, but its state byte couldn't be set: the key is gone, "
+            "and a later run that reads it says so", (unsigned)p.idx + 1, bkey);
+    const char *kd = di.key_kept == 1 ? "NOT destroyed (see the security warning)" : "destroyed";
     char who[RM_LABEL_MAX + 32] = "";
     if (drop) { /* who signed it: nothing more is known than this identity, unless it's one you trust */
         uint8_t fp[RM_FP_LEN];
@@ -2247,10 +2265,10 @@ int pnp_remote_decrypt(const char *pkg, char *const *keys, int nkeys, const char
         note("wrote %s: from %s (signature checked), PNP Remote v3, COMPUTATIONAL SECURITY", out, who);
     else if (files)
         note("wrote the folder %s with %d files: from %s (signature checked), PNP Remote v3, COMPUTATIONAL "
-             "SECURITY; key %u destroyed", out, nf, sender.label, (unsigned)p.idx + 1);
+             "SECURITY; key %u %s", out, nf, sender.label, (unsigned)p.idx + 1, kd);
     else
-        note("wrote %s: from %s (signature checked), PNP Remote v3, COMPUTATIONAL SECURITY; key %u destroyed", out,
-             sender.label, (unsigned)p.idx + 1);
+        note("wrote %s: from %s (signature checked), PNP Remote v3, COMPUTATIONAL SECURITY; key %u %s", out,
+             sender.label, (unsigned)p.idx + 1, kd);
     for (char *f = files, *nl; f && (nl = strchr(f, '\n')); f = nl + 1) {
         *nl = 0;
         note("  %s", f);

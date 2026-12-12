@@ -85,6 +85,59 @@ check 'PNP_TEST_WRONG_SIGNER=1 as a -q --to "$BAN" --identity Alice.pnp-id -o fo
        [[ ! -e "$RD/b/forged" ]] && as b --bundle-info "$BA.key" | grep -q "used and destroyed: 1, left: 2"' \
     "a sealed header naming someone other than the bundle's identity is refused before the container is read (unnamed)"
 
+# ---- single use with two pnp at once, and a key that can't be destroyed (remote.c bkey_lock, bkey_destroy_fd)
+# until COND: COND checked every 0.05 s, up to 2 minutes (a guard, not a timing assumption: it waits for a condition)
+until_ok() { local i; for ((i = 0; i < 2400; i++)); do eval "$1" && return 0; sleep 0.05; done; return 1; }
+BL=$(bundle Bob Alice 1) && BLN=$(basename "$BL")
+cp -a "$RD/a/state" "$RD/a/state.keep" # two packages for the one key: the sender's record of it forgotten in between
+as a -q --to "$BLN" --identity Alice.pnp-id -o race1.pnp msg 2>/dev/null
+rm -rf "$RD/a/state" && mv "$RD/a/state.keep" "$RD/a/state"
+as a -q --to "$BLN" --identity Alice.pnp-id -o race2.pnp msg 2>/dev/null
+cp "$RD/a/race1.pnp" "$RD/a/race2.pnp" "$RD/b/"
+mkfifo "$T/release"
+flock -x "$BL.key" cat "$T/release" >/dev/null & # another holder of the bundle's lock, until a line is written
+holder=$!
+until_ok '! flock -n "$BL.key" true'
+for i in 1 2; do (as b -d race$i.pnp 2>"$T/race$i.err"; echo $? >"$T/race$i.rc") & done
+check 'until_ok "grep -q \"waiting for another pnp to finish with\" \"\$T/race1.err\" &&
+                grep -q \"waiting for another pnp to finish with\" \"\$T/race2.err\"" &&
+       [[ ! -e "$RD/b/race1" && ! -e "$RD/b/race2" ]]' \
+    "two decrypts with the same paired key at once both wait for the private bundle's lock before reading the key"
+echo >"$T/release"
+wait
+check '[[ $(cat "$T/race1.rc" "$T/race2.rc" | sort | tr "\n" " ") == "0 1 " ]] &&
+       w=$(grep -l "^0" "$T/race1.rc" "$T/race2.rc") && w=${w##*race} && w=${w%.rc} && l=$((3 - w)) &&
+       cmp -s "$RD/b/race$w" "$RD/a/msg" && [[ ! -e "$RD/b/race$l" ]] &&
+       grep -q "already used and destroyed" "$T/race$l.err" && as b --bundle-info "$BL.key" | grep -q "used and destroyed: 1, left: 0"' \
+    "once the lock is free, one of them decrypts and destroys the key; the other then finds it destroyed and writes nothing"
+BW=$(bundle Bob Alice 2) && BWN=$(basename "$BW")
+as a -q --to "$BWN" --identity Alice.pnp-id -o w1.pnp msg 2>/dev/null && cp "$RD/a/w1.pnp" "$RD/b/"
+if ((EUID)); then # root writes to a file whatever its mode
+    check 'chmod 400 "$BW.key" && { ! as b -q -d w1.pnp 2>"$T/err"; r=$?; as b -q --verify w1.pnp 2>/dev/null; v=$?
+           chmod 600 "$BW.key"; ((r == 0 && v == 0)); } && grep -q "can.t be opened for writing" "$T/err" &&
+           grep -q "nothing was decrypted and the key was kept" "$T/err" && [[ ! -e "$RD/b/w1" ]] &&
+           as b --bundle-info "$BW.key" | grep -q "used and destroyed: 0"' \
+        "a private bundle pnp can't write to: -d refuses before decrypting (the key couldn't be destroyed); --verify still reads it"
+else
+    echo "SKIP read-only private bundle check (running as root)"
+fi
+check 'PNP_TEST_DESTROY_FAIL=slot as b -d w1.pnp 2>"$T/err" && cmp -s "$RD/b/w1" "$RD/a/msg" &&
+       grep -q "SECURITY WARNING: w1.pnp was decrypted, but key 1 in .*could NOT be destroyed" "$T/err" &&
+       grep -q "key 1 NOT destroyed (see the security warning)" "$T/err" && ! grep -q "key 1 destroyed" "$T/err" &&
+       PNP_TEST_DESTROY_FAIL=slot as b -q -d w1.pnp -o w1q 2>"$T/err" && grep -q "SECURITY WARNING" "$T/err" &&
+       as b --bundle-info "$BW.key" | grep -q "used and destroyed: 0"' \
+    "decrypted, but the key couldn't be destroyed: the output is kept and a SECURITY WARNING says so (even under -q)"
+check 'PNP_TEST_DESTROY_FAIL=state as b -q -d -f w1.pnp 2>"$T/err" && cmp -s "$RD/b/w1" "$RD/a/msg" &&
+       grep -q "warning: key 1 in .*was overwritten with zeros, but its state byte couldn.t be set" "$T/err" &&
+       ! grep -q "SECURITY WARNING" "$T/err" &&
+       [[ $(od -An -v -tx1 -j $((96 + 2)) -N $SLOT "$BW.key" | tr -d " \n" | tr -d 0) == "" ]] &&
+       [[ $(od -An -tx1 -j 96 -N 1 "$BW.key" | tr -d " ") == 00 ]]' \
+    "stopped between zeroing a key's slot and setting its state byte: the key is gone (a warning, not a security one)"
+check '! as b -q -d -o w1again w1.pnp 2>"$T/err" && [[ ! -e "$RD/b/w1again" ]] &&
+       grep -q "key 1 of this bundle was destroyed (its slot is all zeros: the run that destroyed it stopped before marking it, which has now been done)" "$T/err" &&
+       [[ $(od -An -tx1 -j 96 -N 1 "$BW.key" | tr -d " ") == 01 ]] && as b --bundle-info "$BW.key" | grep -q "used and destroyed: 1, left: 1"' \
+    "the next decrypt sees the zeroed slot: says the key was destroyed (not damaged) and sets its state byte"
+
 # ---- the sandbox: once the files are open, a remote command can't touch anything outside their folders
 PNP_TEST_PROBE=/etc/hostname as b -q --verify copy.pnp 2>"$T/probe"
 if [[ -z "${PNP_SANITIZE:-}" ]] && grep -q "Permission denied" "$T/probe"; then

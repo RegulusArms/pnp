@@ -45,6 +45,12 @@ check 'cmp -s "$RD/bt/note.txt" "$RD/d/note.txt" && grep -q "key 1 destroyed" "$
     "interactive: continuing decrypts it with the private bundle found in the folder, and destroys the key"
 rtui "$RD/bt" "$RD/b/state" 'j\r\nq' # the private bundle: Enter shows its details
 check 'grep -q "used and destroyed: 1" "$T/tui.out"' "interactive: Enter on a key bundle shows its details"
+BK=$(bundle Bob Dana 1) && mkdir -p "$RD/bk" && cp "$BK.key" "$RD/bk/"
+(cd "$RD/d" && XDG_STATE_HOME="$DS" "$PNP" -q --to "$(basename "$BK")" --identity Dana.pnp-id -o "$RD/bk/note2.txt.pnp" note.txt 2>/dev/null)
+PNP_TEST_DESTROY_FAIL=slot rtui "$RD/bk" "$RD/b/state" 'G\rj\r\nq' # the package, Enter, I understand: its key can't be destroyed
+check 'cmp -s "$RD/bk/note2.txt" "$RD/d/note.txt" && grep -q "SECURITY WARNING: note2.txt.pnp was decrypted, but key 1" "$T/tui.out" &&
+       grep -q "key 1 NOT destroyed" "$T/tui.out"' \
+    "interactive: a key that couldn't be destroyed after decrypting gets the same SECURITY WARNING as on the command line"
 
 # several files selected with Space go in one package
 BM=$(bundle Bob Dana 1)

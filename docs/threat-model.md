@@ -167,7 +167,11 @@ leaving the five post-quantum KEMs and, for signatures, ML-DSA and SLH-DSA. On t
 - **Single use is kept:** the sender's record (`~/.local/state/pnp/remote/`, or the code cylinder's
   `pnp-remote/spent/`) and the recipient's slot destruction. A cylinder copied back from an old backup un-spends keys.
   A private bundle copied (or backed up) before a slot is destroyed keeps that key alive in the copy, and overwriting
-  in place isn't guaranteed on flash or copy-on-write filesystems.
+  in place isn't guaranteed on flash or copy-on-write filesystems. Two pnp runs decrypting with the same private
+  bundle at once take turns: each holds the bundle's lock (flock) from reading a key's state until it has destroyed
+  the key, so the second finds it destroyed. The lock binds pnp processes using that file, not a copy of it.
+  A key that can't be destroyed after decrypting (the drive failing, say) leaves the plaintext in place with a
+  SECURITY WARNING that the key is still there; a private bundle pnp can't write to is refused before decrypting.
 - **One bundle per correspondent:** pnp refuses a bundle made for someone else, since two senders sharing one would
   collide on keys (the second package couldn't be decrypted).
 - **Drop bundles give up single use within a period:** everyone sending in a period uses that period's key, so

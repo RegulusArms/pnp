@@ -270,8 +270,10 @@ struct rm_bkey {
     uint32_t days, grace;
 };
 int rm_bkey_read(const char *path, struct rm_bkey *k, uint8_t *states, size_t states_len, char *err, size_t errlen);
-/* Destroys key idx of a private bundle in place: its slot overwritten with zeros, then its state byte set, each
- * fsynced. 0, or -1 with err. */
+/* Destroys key idx of a private bundle in place, holding the bundle's lock (remote.c bkey_lock): its slot
+ * overwritten with zeros, then its state byte set, each fsynced. 0; -1 with err when the slot couldn't be zeroed
+ * (the key is still there); -2 with err when it was zeroed but its state byte couldn't be set (the key is gone; a
+ * later decrypt sees the zeros and says so). */
 int rm_bkey_destroy(const char *path, const struct rm_bkey *k, uint32_t idx, char *err, size_t errlen);
 /* A private drop bundle's keys whose time is over (today past window + grace) and not yet destroyed: destroys
  * them. The number destroyed, or -1 with err. */
@@ -326,6 +328,11 @@ struct rm_env_info {
     struct rm_id sender;                  /* out: who signed it */
     int has_reply, drop, multi;           /* out */
     int32_t first, last;                  /* out: a drop key's window */
+    void (*waiting)(const char *bkey_path); /* in, optional: called once if another pnp holds the bundle's lock */
+    /* out, when decrypted with a paired key: 0 the key destroyed; 1 it could NOT be destroyed and is still in the
+     * private bundle (single use no longer holds for it: a security warning); 2 its slot was zeroed but its state
+     * byte couldn't be set (the key is gone) */
+    int key_kept;
 };
 int rm_env_decrypt(const char *pkg_path, const char *bkey_path, const uint8_t *key, const char *out_path, int force,
                    int verify, char **files, struct rm_env_info *ei, char *err, size_t errlen);

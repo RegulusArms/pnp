@@ -610,8 +610,11 @@ security degrades.
 - The integrity checks: the inner layer's Wegman-Carter MAC and the outer layer's keyed BLAKE2b tag, each with its
   key from its layer's combiner (so each is only as strong as its combiner's secrecy).
 - Trust: the fingerprint comparison. A swapped `.pub` file that you trust without comparing defeats everything.
-- Single use: the sender's record and the recipient's slot destruction. Copying a private bundle before a slot is
-  destroyed keeps that key alive in the copy.
+- Single use: the sender's record and the recipient's slot destruction, which two pnp runs using the same private
+  bundle do one after the other (a lock on the file). Copying a private bundle before a slot is destroyed keeps that
+  key alive in the copy. If the key can't be destroyed after decrypting, the plaintext is kept and pnp prints a
+  SECURITY WARNING (decrypting again with `-f` destroys it once the file can be written); a private bundle pnp can't
+  write to is refused before decrypting.
 - Drop keys: IND-CCA2 security of the KEMs (reuse within a period), destruction on time (it happens at a pnp
   run on the computer that made the drop bundle, so a copy elsewhere keeps the keys), and the owner's identity
   checked against a second source before sending.

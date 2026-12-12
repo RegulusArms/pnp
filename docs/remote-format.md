@@ -289,8 +289,11 @@ for one person, the sender's fingerprint equal to the bundle's "for" fingerprint
 the container is read (no error names what the sealed header says until the signature checks out); (6) pass 1: one
 read of the container, computing both tags and D; both tags, then the composite signature against the keys in the
 sealed header; nothing decrypted yet; (7) pass 2: decrypt into part files, recomputing both tags and D; the outputs
-go in place only if both tags check again and D equals pass 1's. Then a paired key's slot is destroyed (zeroed, then
-its state byte set).
+go in place only if both tags check again and D equals pass 1's. Then a paired key's slot is destroyed (zeroed and
+fsynced, then its state byte set and fsynced). From reading the state byte to setting it, pnp holds an exclusive
+flock(2) on the private bundle (shared for `--verify` and drop keys, which aren't destroyed after use), so two runs
+can't both find a paired key unused. A slot of zeros under a 0 state byte is a key whose destruction stopped between
+the two steps: it is refused as destroyed, and its state byte set.
 
 **Size:** n - 32 bytes under one ChaCha20 stream (the inner layer's) keep n at most 256 GiB for every package,
 drops included. The outer keystream's 64-bit block counter has no such limit.

@@ -2,6 +2,24 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.2-alpha.2
+
+PNP Remote's single-use keys hold when two decrypts run at once, and a key that couldn't be destroyed is reported
+as a security problem. No file format changes.
+
+- **Two `pnp -d` runs with the same private bundle take turns.** Each holds a lock on the bundle from reading a
+  key's state until the key is destroyed. Before, two runs started together could both find a paired key unused and
+  both decrypt a package with it. The second now waits ("waiting for another pnp to finish with ..."), then finds
+  the key destroyed. `--verify` and drop keys take a shared lock.
+- **A private bundle pnp can't write to is refused before decrypting**, because the key couldn't be destroyed
+  afterwards. `--verify` still reads it.
+- **A key that couldn't be destroyed after decrypting** (a failing drive, say) gets a `SECURITY WARNING`, shown even
+  with `-q`: the plaintext is kept, the key is still in the private bundle, and single use no longer holds for it.
+  Decrypting the package again with `-f` destroys it once the file can be written. The same warning shows in the
+  interactive mode. Before, this was an ordinary warning that also hid any warning before it.
+- **A key whose destruction was cut short** (slot zeroed, state byte not yet set) is reported as destroyed on the
+  next decrypt, which finishes marking it. Before, it was reported as a damaged key or a wrong passphrase.
+
 ## 0.1.2-alpha.1
 
 PNP Remote can keep its state on the code cylinder, so the trust travels with the keys and the computer's state
