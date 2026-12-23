@@ -1,6 +1,9 @@
 # Pairs and groups (docs/group.md): sourced by tests/run.sh, which provides check, $PNP, $B and $T.
 # Meetings are made with the test build's --test-setup: every member's laptop, self stick and courier as files,
-# through the real meeting protocol (src/meeting.c). PNP_TEST_NOW fakes today's date.
+# through the real meeting protocol (src/meeting.c). PNP_TEST_NOW fakes today's date, PNP_TEST_KILL_ID chooses a kill
+# notice's ID (kill.c), PNP_TEST_LOCK_PAUSE=PATH stops a process between reading a pool's or signing file's counter and
+# saving it (group.c, uss.c: PATH.paused appears, it goes on when PATH exists), PNP_TEST_COURIER_LIE=from makes a
+# laptop write a signer block in another member's name at a meeting (meeting.c).
 
 G="$T/groups"
 rm -rf "$G" && mkdir -p "$G"
@@ -218,6 +221,82 @@ check 'gx --receive msg.pnp -o got --groups "$G/s3/m3" >/dev/null 2>&1 && ! gx -
        grep -q "alice reports" "$T/err"' \
     "a kill notice travels inside messages: the recipient learns of it from any message"
 cd "$T"
+
+# ---- a notice's signatures count for the content they signed, and nothing else
+gx --test-setup group:3 "$G/kx" 2>/dev/null
+X="$G/kxw" && mkdir -p "$X/a" "$X/c"
+kxid=00112233445566778899aabbccddeeff
+kxd=$(ls -d "$G"/kx/m1/pnp-group-*)
+(cd "$X/a" && PNP_TEST_KILL_ID=$kxid gx --kill group --groups "$G/kx/m1" -o v.pnp-kill -q)      # alice: the whole group
+(cd "$X/c" && PNP_TEST_KILL_ID=$kxid gx --kill member:bob --groups "$G/kx/m3" -o c.pnp-kill -q) # carol, same ID: expel bob
+cp "$X/c/c.pnp-kill" "$X/a/"
+(cd "$X/a" && gx --info --groups "$G/kx/m1" >"$T/info" 2>&1)
+check '! grep -q "bob was removed" "$T/info" && [[ $(od -An -tu1 -j40 -N1 "$kxd/kills/$kxid.pnp-kill" | tr -d " ") == 3 ]] &&
+       grep -q "1 compromise report" "$T/info" && grep -q "different content" "$T/info"' \
+    "a notice arriving under the ID of one already held, with different content, is ignored (said): the held one stays pending, nobody is expelled"
+cp "$X/c/c.pnp-kill" "$kxd/kills/$kxid.pnp-kill" # the held notice swapped by hand (someone with the cylinder)
+(cd "$T" && gx --info --groups "$G/kx/m1" >"$T/info" 2>&1)
+check '! grep -q "bob was removed" "$T/info" && grep -q "carol reports a member.s keys compromised; waiting for 1 more" "$T/info"' \
+    "the signers checked are remembered with the content they signed: swapped content voids them, so only carol counts"
+cp "$X/a/v.pnp-kill" "$X/bad.pnp-kill" && printf '\310' | dd of="$X/bad.pnp-kill" bs=1 seek=48 conv=notrunc 2>/dev/null # suspect member 200
+check '! gx --kill-sign "$X/bad.pnp-kill" --groups "$G/kx/m2" 2>"$T/err" && grep -q "member this group doesn.t have" "$T/err" &&
+       ! gx --kill-sign "$X/bad.pnp-kill" --groups "$G/kx/m3" 2>/dev/null && gx --info --groups "$G/kx/m3" >/dev/null 2>&1' \
+    "a notice naming a member the group doesn't have is refused by every reader, so it can never be applied and leave the group file unreadable"
+
+# ---- two pnp processes on one pool or signing file take turns (a lock on the file while an item or slot is taken)
+gx --test-setup group:3 "$G/lk" 2>/dev/null
+L="$G/lkw" && mkdir -p "$L" && cd "$L"
+printf 'first\n' >f1 && printf 'second\n' >f2
+lkp=$(ls "$G"/lk/m1/pnp-group-*/set-*/pool.1-2 | xargs ls -S | head -1)
+lk_before=$(od -An -tu4 -j36 -N4 "$lkp" | tr -d " ")
+PNP_TEST_LOCK_PAUSE="$L/go" gx --send f1 --to bob --groups "$G/lk/m1" -q -o f1.pnp &
+lk1=$!
+while [[ ! -e go.paused ]] && kill -0 $lk1 2>/dev/null; do sleep 0.05; done # the first holds the pool, mid-reservation
+gx --send f2 --to bob --groups "$G/lk/m1" -q -o f2.pnp &
+lk2=$!
+touch go
+wait $lk1; wait $lk2
+check '[[ -f f1.pnp && -f f2.pnp ]] && ! cmp -s <(head -c 16 f1.pnp) <(head -c 16 f2.pnp) &&
+       [[ $(od -An -tu4 -j36 -N4 "$lkp" | tr -d " ") == $((lk_before + 2)) ]] &&
+       gx --receive f1.pnp -o g1 --groups "$G/lk/m2" >/dev/null 2>&1 && gx --receive f2.pnp -o g2 --groups "$G/lk/m2" >/dev/null 2>&1 &&
+       cmp -s g1 f1 && cmp -s g2 f2' \
+    "two sends at once on one pool: the second waits for the first, so they take different items and both arrive"
+PNP_TEST_LOCK_PAUSE="$L/go2" gx --sign f1 --groups "$G/lk/m1" -q &
+lk1=$!
+while [[ ! -e go2.paused ]] && kill -0 $lk1 2>/dev/null; do sleep 0.05; done
+gx --sign f2 --groups "$G/lk/m1" -q &
+lk2=$!
+touch go2
+wait $lk1; wait $lk2
+check '[[ -f f1.pnp.sig && -f f2.pnp.sig ]] && [[ $(od -An -tu4 -j28 -N4 f1.pnp.sig) != $(od -An -tu4 -j28 -N4 f2.pnp.sig) ]] &&
+       gx --verify-sig f1 --groups "$G/lk/m2" >"$T/out" && gx --verify-sig f2 --groups "$G/lk/m2" >>"$T/out" &&
+       ! grep -q "different message" "$T/out" && [[ $(grep -c "accepted at level 1" "$T/out") == 2 ]]' \
+    "two signatures at once: the second waits, so each gets its own slot and no slot signs two messages"
+cd "$T"
+
+# ---- signatures from a killed key set are refused
+gx --test-setup group:3 "$G/kv" 2>/dev/null
+V="$G/kvw" && mkdir -p "$V" && cd "$V"
+printf 'the order\n' >ord
+gx --sign ord --groups "$G/kv/m1" -q
+gx --send ord --to carol --sign --groups "$G/kv/m1" -q -o ords.pnp
+gx --receive ords.pnp -o ordc --groups "$G/kv/m3" >/dev/null 2>&1 # carol keeps ordc.pnp-signed as evidence
+check 'gx --verify-sig ord --groups "$G/kv/m2" >"$T/out" && grep -q "accepted at level 1" "$T/out" &&
+       gx --verify-sig ordc.pnp-signed --groups "$G/kv/m2" >"$T/out" && grep -q "accepted at level 1" "$T/out"' \
+    "before a kill, bob accepts alice's signature, detached or inside a kept message"
+gx --kill group --groups "$G/kv/m1" -o kv.pnp-kill -q
+gx --kill-sign kv.pnp-kill --groups "$G/kv/m3" -q
+check '! gx --verify-sig ord --groups "$G/kv/m2" >"$T/out" 2>"$T/err" && grep -q "which was killed" "$T/err" && ! grep -q accepted "$T/out"' \
+    "once the key set is killed (the notice in the folder reaches bob), the same signature is refused and the kill named"
+check '! gx --verify-sig ordc.pnp-signed --groups "$G/kv/m2" >"$T/out" 2>"$T/err" && grep -q "which was killed" "$T/err" &&
+       ! grep -q accepted "$T/out"' \
+    "and so is the signature inside a kept message"
+cd "$T"
+
+# ---- a courier's records are taken only from the member who had it
+check '! PNP_TEST_COURIER_LIE=from gx --test-setup group:3 "$G/lie3" 2>"$T/err" && grep -q "redo this transfer with bob" "$T/err" &&
+       ! grep -q "with carol" "$T/err"' \
+    "a laptop that writes a record in another member's name is refused when the courier comes back, and the error names that laptop's owner"
 
 # ---- no activity log
 gc=$(ls -d "$G"/g3/m2/pnp-group-*)

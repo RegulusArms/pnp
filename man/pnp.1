@@ -162,7 +162,10 @@ key goes (a drive, or beside the file), whether to split it into shares (each to
 lock it with a passphrase (typed, or made by
 .BR \-\-gen\-passphrase ),
 the format, the container's size, the key form, and (for one file) hidden files, each with its key's drive and
-name.
+name. A made passphrase is shown once, to write down; after Enter it is cleared from the screen and from the
+terminal's scroll-back, where the terminal allows it (a terminal that keeps it a scroll up needs
+.BR clear (1)
+or closing).
 For .pnp files, it shows which key or shares it will decrypt with. A ciphertext is matched to its key by their
 shared ID, so renamed files still match; a missing key or share is named and the file skipped. When several keys
 are found for one container (its file's, hidden files', decoys), a row chooses among them, and for one file another

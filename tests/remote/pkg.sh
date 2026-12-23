@@ -259,6 +259,34 @@ check 'as b -q -d -f two.pnp 2>"$T/err" && grep -q "now two.old-1" "$T/err" && [
        cmp -s "$RD/b/two/big.bin" "$RD/a/big.bin"' \
     "-f moves the existing folder aside (FOLDER.old-1), never deleting it"
 
+# ---- files from many folders: every folder goes into the fence (none left out, the fence never skipped), and what
+# would fail the send is refused before a key is taken
+BF=$(bundle Bob Alice 3) && BFN=$(basename "$BF")
+for i in $(seq 14); do mkdir -p "$RD/far$i" && head -c $((1000 * i)) /dev/urandom >"$RD/far$i/part$i"; done
+FAR=(); for i in $(seq 14); do FAR+=("$RD/far$i/part$i"); done
+far_ok() { # far_ok PKG N: Bob gets PKG and finds every one of the N files in it, as sent
+    cp "$RD/a/$1" "$RD/b/" && as b -q -d "$1" 2>/dev/null || return 1
+    local i; for i in $(seq "$2"); do cmp -s "$RD/b/${1%.pnp}/part$i" "$RD/far$i/part$i" || return 1; done
+    [[ $(ls -A "$RD/b/${1%.pnp}" | wc -l) == "$2" ]]
+}
+check 'PNP_TEST_PROBE=/etc/hostname as a -q --to "$BFN" --identity Alice.pnp-id -o far12.pnp "${FAR[@]:0:12}" 2>"$T/err" &&
+       grep -q "^probe read /etc/hostname: " "$T/err" && grep -q "^probe create: " "$T/err" &&
+       as a --bundle-info "$BFN" | grep -q "used by you: 1, left: 2" && far_ok far12.pnp 12' \
+    "--to with 12 files from 12 folders outside the current one: fenced in (every folder allowed), sent with one key, every file received"
+check 'PNP_TEST_PROBE=/etc/hostname as a -q --to "$BFN" --identity Alice.pnp-id -o far14.pnp "${FAR[@]}" 2>"$T/err" &&
+       grep -q "^probe read /etc/hostname: " "$T/err" && grep -q "^probe create: " "$T/err" &&
+       as a --bundle-info "$BFN" | grep -q "used by you: 2, left: 1" && far_ok far14.pnp 14' \
+    "--to with 14 files from 14 folders: the fence is still put up, one key used, every file received"
+if [[ -z "${PNP_SANITIZE:-}" ]] && grep -q "Permission denied" "$T/probe"; then
+    check 'grep -q "probe read /etc/hostname: Permission denied" "$T/err" && grep -q "probe create: Permission denied" "$T/err"' \
+        "that fence keeps the run inside its folders (Landlock): nothing outside them can be read or made"
+fi
+head -c $((1 << 20)) /dev/urandom >"$RD/a/huge"
+check '! as a -q --to "$BFN" --identity Alice.pnp-id -o small.pnp --size 1M "${FAR[@]}" huge 2>"$T/err" &&
+       grep -q "the files don.t fit: a remote package holds at most n - 40 bytes" "$T/err" && [[ ! -e "$RD/a/small.pnp" ]] &&
+       as a --bundle-info "$BFN" | grep -q "used by you: 2, left: 1" && no_parts' \
+    "--size too small for the files is refused before a key is taken"
+
 # ---- --reply on a paired package: a bundle for the answer goes inside
 cp "$RD/a/msg" "$RD/a/ask"
 check 'B2=$(bundle Bob Alice 1) && as a -q --to "$(basename "$B2")" --identity Alice.pnp-id --reply 1 ask 2>/dev/null &&

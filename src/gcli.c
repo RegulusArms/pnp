@@ -637,8 +637,13 @@ static int cmd_verify_sig(const struct opts *o, const char *file, const char *si
         char err[512];
         if (evidence) {
             struct msg_result r;
-            if (msg_verify_evidence(g, file, &r, err, sizeof err) < 0)
-                continue;
+            if (msg_verify_evidence(g, file, &r, err, sizeof err) < 0) {
+                if (!r.is_signed) /* not a message of this group: try the next */
+                    continue;
+                say("%s", err); /* this group's, and its signature doesn't check: the reason */
+                done = 1;
+                break;
+            }
             ret = report_sig(g, r.from, r.sig_level, r.sig_exact, r.sig_reused, want, file);
             /* who it was sent to is part of what was signed: a signed message passed on to someone else says so */
             char list[1024] = "", who[48];

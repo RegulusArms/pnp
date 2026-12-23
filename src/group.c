@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -444,7 +445,13 @@ void grp_touch(const struct grp *g, const char *path)
 /* ---- pools ----
  *   0  8 "PNPPL001"   24 from   32 4 locators     40 8 pad bytes      56 8 zero
  *   8 16 key set ID   25 to     36 4 next locator 48 8 next offset
- *  then locators × 24 bytes (16-byte locator, 8-byte offset mask), then the pad bytes. */
+ *  then locators × 24 bytes (16-byte locator, 8-byte offset mask), then the pad bytes.
+ *
+ * An open pool holds the file's lock (flock(2), exclusive) from before its counters are read until pool_close. Two
+ * pnp processes on one cylinder (a shell loop sending in parallel, the interactive mode beside a command) would
+ * otherwise both read the same next locator and offset and both take the same item: the same pad used twice. The
+ * second simply waits for the first. The lock is advisory and binds pnp processes using this file, not a copy of it
+ * (a copy is a two-time pad whatever is done: never back up or restore a group folder). */
 int pool_open(const struct grp *g, const struct grp_set *s, int from, int to, struct pool *p, char *err, size_t errlen)
 {
     memset(p, 0, sizeof *p);
@@ -457,6 +464,11 @@ int pool_open(const struct grp *g, const struct grp_set *s, int from, int to, st
     p->fd = open(p->path, O_RDWR | O_CLOEXEC | O_NOATIME);
     if (p->fd < 0 && errno == EPERM)
         p->fd = open(p->path, O_RDWR | O_CLOEXEC);
+    if (p->fd >= 0 && flock(p->fd, LOCK_EX) < 0) {
+        snprintf(err, errlen, "%s: can't lock: %s", p->path, strerror(errno));
+        pool_close(p);
+        return -1;
+    }
     uint8_t h[POOL_HDR_LEN];
     struct stat st;
     if (p->fd < 0 || fstat(p->fd, &st) < 0 || pread(p->fd, h, sizeof h, 0) != (ssize_t)sizeof h) {
@@ -482,12 +494,33 @@ int pool_open(const struct grp *g, const struct grp_set *s, int from, int to, st
 void pool_close(struct pool *p)
 {
     if (p->fd >= 0)
-        close(p->fd);
+        close(p->fd); /* the lock goes with it */
     free(p->path);
     p->fd = -1, p->path = NULL;
 }
 
 static uint64_t pad_start(const struct pool *p) { return POOL_HDR_LEN + (uint64_t)p->nloc * GRP_LOC_ENTRY; }
+
+#ifdef PNP_TEST
+void grp_test_pause(void)
+{
+    const char *go = getenv("PNP_TEST_LOCK_PAUSE");
+    if (!go)
+        return;
+    char *mark = NULL;
+    if (asprintf(&mark, "%s.paused", go) >= 0) {
+        int fd = open(mark, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+        if (fd >= 0)
+            close(fd);
+        free(mark);
+    }
+    struct stat st;
+    for (int i = 0; i < 6000 && stat(go, &st) < 0; i++) { /* a minute at most */
+        struct timespec ts = {0, 10 * 1000 * 1000};
+        nanosleep(&ts, NULL);
+    }
+}
+#endif
 
 int pool_reserve(struct pool *p, uint64_t len, uint32_t *loc_i, uint8_t entry[GRP_LOC_ENTRY], uint64_t *off,
                  char *err, size_t errlen)
@@ -501,6 +534,9 @@ int pool_reserve(struct pool *p, uint64_t len, uint32_t *loc_i, uint8_t entry[GR
     *off = p->next_off;
     if (pread(p->fd, entry, GRP_LOC_ENTRY, POOL_HDR_LEN + (off_t)p->next_loc * GRP_LOC_ENTRY) != GRP_LOC_ENTRY)
         goto io;
+#ifdef PNP_TEST
+    grp_test_pause();
+#endif
     /* reserved before anything is read or released: a crash after this can only waste them, never reuse them */
     p->next_loc++;
     p->next_off += len;

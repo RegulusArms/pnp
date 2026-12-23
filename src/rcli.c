@@ -367,26 +367,46 @@ static int interactive; /* called by the interactive mode: no fence (it keeps br
 
 void pnp_remote_interactive(void) { interactive = 1; }
 
-/* the Landlock fence: file access only beneath the folders given, the state folder and the current one */
-static void fence(const char *const *paths, int n)
+/* the most paths a command fences in: --to's, one per file (each in a folder of its own, at worst), the bundle, the
+ * package and the identity */
+#define FENCE_MAX (RM_FILES_MAX + 3)
+
+/* the Landlock fence: file access only beneath the folders given (every one of them: a path is never left out
+ * for want of room), the state folder and the current one. -1, after saying why, when it can't be put up as asked;
+ * a caller then stops before anything irreversible (--to: before a key is taken). */
+static int fence(const char *const *paths, int n)
 {
     if (interactive)
-        return;
+        return 0;
 #ifdef PNP_TEST
     if (getenv("PNP_TEST_OLD_ORDER")) /* test hook (rlayer.c): layers forked late, which must still open their maps */
-        return;
+        return 0;
 #endif
-    char *dirs[16], *state = state_dir("");
-    int nd = 0;
-    for (int i = 0; i < n && nd < 13; i++)
-        if (paths[i])
-            dirs[nd++] = pnp_dir_of(paths[i]);
+    if (n < 0 || n > FENCE_MAX) {
+        say("%d paths to fence in, more than pnp allows for (a bug in pnp)", n);
+        return -1;
+    }
+    char *dirs[FENCE_MAX + 2], *state = state_dir("");
+    int nd = 0, ret = 0;
+    for (int i = 0; i < n; i++) {
+        if (!paths[i])
+            continue;
+        if (!(dirs[nd] = pnp_dir_of(paths[i]))) {
+            say("out of memory");
+            ret = -1;
+            break;
+        }
+        nd++;
+    }
     if (state)
         dirs[nd++] = state;
     dirs[nd++] = (char *)".";
-    pnp_sandbox_dirs(dirs, nd);
+    if (ret == 0)
+        pnp_sandbox_dirs(dirs, nd);
     for (int i = 0; i < nd - 1; i++)
         free(dirs[i]);
+    if (ret < 0)
+        return -1;
 #ifdef PNP_TEST
     /* test hook: what the fence lets through (as gcli.c's) */
     const char *probe = getenv("PNP_TEST_PROBE");
@@ -403,6 +423,7 @@ static void fence(const char *const *paths, int n)
             close(fd);
     }
 #endif
+    return 0;
 }
 
 struct ropts {
@@ -1366,8 +1387,13 @@ static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ro
     uint8_t myfp[RM_FP_LEN], ownfp[RM_FP_LEN];
     int ret = 1;
     char *out = NULL, *reply = NULL, *reply_key = NULL, *keep = NULL;
-    int made_reply = 0;
+    char *fdir[RM_FILES_MAX]; /* the files' folders, each different one once */
+    int made_reply = 0, nfd = 0;
     pnp_remote_warning();
+    if (nin < 1 || nin > RM_FILES_MAX) {
+        say("a remote package holds 1 to %d files", RM_FILES_MAX);
+        return id_done(me, 2);
+    }
     if (rm_bundle_read(bundle, &b, err, sizeof err) < 0) {
         say("%s", err);
         return id_done(me, 1);
@@ -1457,19 +1483,25 @@ static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ro
             goto out;
         }
     }
-    const char *paths[16] = {bundle, out, o->identity};
+    /* what the fence lets the run reach: the bundle, the package, the identity and each file's folder (one file per
+     * different folder; they all go in, however many) */
+    const char *paths[FENCE_MAX] = {bundle, out, o->identity};
     int np = 3;
-    for (int i = 0; i < nin && np < 16; i++) { /* the files' folders (each different one, up to the fence's room) */
+    for (int i = 0; i < nin; i++) {
         char *d = pnp_dir_of(ins[i]);
-        int seen = 0;
-        for (int j = 3; j < np && d; j++) {
-            char *e = pnp_dir_of(paths[j]);
-            seen |= e && !strcmp(d, e);
-            free(e);
+        if (!d) {
+            say("out of memory");
+            goto out;
         }
-        free(d);
-        if (!seen)
+        int seen = 0;
+        for (int j = 0; j < nfd && !seen; j++)
+            seen = !strcmp(d, fdir[j]);
+        if (seen) {
+            free(d);
+        } else {
+            fdir[nfd++] = d;
             paths[np++] = ins[i];
+        }
     }
     /* the files checked before a key is taken: each a regular file, names all different (several files) */
     for (int i = 0; i < nin; i++) {
@@ -1504,8 +1536,18 @@ static int cmd_to(const char *bundle, char *const *ins, int nin, const struct ro
         }
         rm_id_fp(me, myfp);
     }
-    if (np < 16) /* more different folders than the fence takes: run without it rather than fail */
-        fence(paths, np);
+    if (fence(paths, np) < 0)
+        goto out;
+    /* what rm_env_encrypt would refuse, checked here first, so that a paired key isn't taken for a package that
+     * can't be made: the files must fit the container (--size), and the layer processes must be running */
+    if (!rm_env_size((const char *const *)ins, nin, o->reply ? (uint32_t)o->reply : 0, o->size, err, sizeof err)) {
+        say("%s", err);
+        goto out;
+    }
+    if (!rl_has_rng(rl_get())) {
+        say("the layer processes have stopped: restart pnp");
+        goto out;
+    }
     if (b.drop) {
         int32_t first, last;
         char d1[16], d2[16], fps[RM_FP_STR];
@@ -1570,6 +1612,8 @@ out:
         unlink(reply);
         unlink(reply_key);
     }
+    for (int i = 0; i < nfd; i++)
+        free(fdir[i]);
     id_free(me);
     free(out);
     free(reply);

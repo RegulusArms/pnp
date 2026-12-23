@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -387,8 +388,19 @@ uint8_t *uss_sign(struct grp *g, struct grp_set *s, uint64_t len, uss_read_fn rd
     int fd = path ? open_rw(path) : -1;
     uint8_t h[USS_SIGN_HDR], *fns = NULL, *sig = NULL, *tags = NULL;
     struct stat st;
-    if (fd < 0 || fstat(fd, &st) < 0 || pread_all(fd, h, sizeof h, 0) < 0) {
+    if (fd < 0) {
         snprintf(err, errlen, "no signing keys for this key set (%s)", path ? path : "?");
+        goto out;
+    }
+    /* the file's lock (flock(2), exclusive) from before the next slot is read until the counter is saved and the
+     * slot wiped (released with the fd): two pnp processes signing at once would otherwise both take this slot and
+     * sign two messages with it. The second waits for the first. Advisory: it binds pnp processes using this file. */
+    if (flock(fd, LOCK_EX) < 0) {
+        snprintf(err, errlen, "%s: can't lock: %s", path, strerror(errno));
+        goto out;
+    }
+    if (fstat(fd, &st) < 0 || pread_all(fd, h, sizeof h, 0) < 0) {
+        snprintf(err, errlen, "no signing keys for this key set (%s)", path);
         goto out;
     }
     uint32_t slots = get32(h + 32), next = get32(h + 36);
@@ -415,6 +427,7 @@ uint8_t *uss_sign(struct grp *g, struct grp_set *s, uint64_t len, uss_read_fn rd
     int keep = 0;
 #ifdef PNP_TEST
     keep = getenv("PNP_TEST_KEEP_SLOT") != NULL; /* test hook: a misbehaving signer that reuses a slot */
+    grp_test_pause();
 #endif
     if (!keep && (pwrite(fd, c, 4, 36) != 4 || fsync(fd) < 0))
         goto io;
@@ -543,6 +556,25 @@ int uss_verify(struct grp *g, const uint8_t *sig, size_t siglen, uint64_t len, u
     }
     if (N != g->n - 1 || k != s->k || signer >= g->n || slot >= s->slots) {
         snprintf(err, errlen, "this signature doesn't fit its key set (damaged or altered)");
+        return -1;
+    }
+    /* a killed set's signatures are never accepted: its keys were reported compromised (or ended) by the group, so
+     * a signature made with them says nothing about who made it. A closed or replaced set still verifies while its
+     * verify keys are kept (the dispute period): the keys were never reported compromised. */
+    if (s->state == GRP_KILLED) {
+        char hex[2 * GRP_ID_LEN + 1], since[80] = "";
+        grp_hex(s->id, hex);
+        if (s->suspect_day > 1) {
+            char d[16];
+            grp_day_str(s->suspect_day, d);
+            snprintf(since, sizeof since, "; its keys are suspect since %s", d);
+        } else if (s->suspect_day == 1) {
+            snprintf(since, sizeof since, "; its keys are suspect from member %d's slot %u", s->suspect_member + 1,
+                     s->suspect_slot);
+        }
+        snprintf(err, errlen, "this signature was made with key set %.8s, which was killed (%s%s): it can't be "
+                 "accepted (pnp --info lists the kill)", hex,
+                 s->reason == GRP_R_ENDED ? "ended" : "reported compromised", since);
         return -1;
     }
     if (signer == g->me) {

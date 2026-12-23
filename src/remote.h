@@ -308,6 +308,12 @@ int rm_pkg_peek(const char *path, struct rm_pkg *p, char *err, size_t errlen);
 
 /* ---- packages (PNPRE003) */
 
+/* The container size n that rm_env_encrypt would give a package of the nin files in_paths (and a reply bundle of
+ * reply_keys keys, 0 for none), sized as size says (0: automatic): what it checks before writing, for the caller to
+ * check first, before a key is taken. 0 with err when the files can't be opened or don't fit. */
+uint64_t rm_env_size(const char *const *in_paths, int nin, uint32_t reply_keys, uint64_t size, char *err,
+                     size_t errlen);
+
 /* Encrypts the nin files in_paths to out_path for key index idx of the bundle at bundle_path (already checked with
  * rm_bundle_read; paired or drop), signed by sender (a private identity), carrying the public bundle at reply_path
  * inside when it isn't NULL. Several files go in with their names (each file's last path component). size: the

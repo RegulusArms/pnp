@@ -161,3 +161,13 @@ check '[[ -n "$dk" ]] && "$PNP" -q -d -k "$dk" -o "$T/tw/od" "$T/tw/a.txt.pnp" &
        [[ $(roff "$dk") == "$off" ]] && "$PNP" -q --verify -k "$T/media/OTHER/s.txt.key" "$T/tw/a.txt.pnp" &&
        grep -q "Decoy key for a.txt.pnp" "$T/tui.out"' \
     "interactive: d on a container makes a decoy key at the offset typed, and the hidden key still decrypts"
+# a container whose name carries a terminal control sequence (OSC 0 sets the window title): the line printed off the
+# full screen before the decoy is made shows it with ?, and the sequence's bytes never reach the terminal
+EV="zz$(printf '\033]0;PWNED\a').pnp"
+cp "$T/tw/a.txt.pnp" "$T/tw/$EV"
+# the last entry, d, the innocent file (i.txt, first); rows opens-to, where, already shown (one per key found for the
+# container: 3), key goes to, split, lock, key form, [Make]: 9 j, Enter
+tui 'Gd\rjjjjjjjjj\r\nq'
+check 'grep -aqF "a decoy key for zz?]0;PWNED?.pnp" "$T/tui.out" && ! grep -aqF "$(printf "\033]0;")" "$T/tui.out" &&
+       grep -q "Decoy key made" "$T/tui.out"' \
+    "interactive: a decoy for a container with control characters in its name shows them as ? off the full screen"

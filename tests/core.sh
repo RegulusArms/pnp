@@ -412,6 +412,12 @@ check 'grep -q "Your passphrase (12 words from the EFF list, about 155 bits)" "$
        "$PNP" -q -d -k "$T/media/KEYS/a.txt.pnp.key" --passphrase-file "$T/tuipass" "$T/tw/a.txt.pnp" &&
        cmp -s "$T/tw/a.txt" "$T/a.orig"' \
     "interactive: a generated passphrase can be made longer (12 words), and it decrypts the locked key"
+# once Enter is pressed the passphrase leaves the screen and the terminal's scroll-back (ED 3, where the terminal
+# honours it), so it isn't one scroll up away; the prompt says a terminal that doesn't may still keep a copy
+check 'p=$(grep -aobF "$(cat "$T/tuipass")" "$T/tui.out" | head -1 | cut -d: -f1) &&
+       e=$(grep -aobF "$(printf "\033[3J")" "$T/tui.out" | head -1 | cut -d: -f1) && [[ -n $p && -n $e && $p -lt $e ]] &&
+       grep -aq "scroll-back" "$T/tui.out"' \
+    "interactive: after Enter the generated passphrase is cleared from the screen and the scroll-back (ED 3)"
 rm -f "$T/tw/a.txt.pnp" "$T/media/KEYS/a.txt.pnp.key" && cp "$T/a.orig" "$T/tw/a.txt"
 tui 'j\rjjjlj\r\nq' # Format: 3 -> 2 (the size and key form rows go), [Encrypt]
 check '[[ $(head -c 8 "$T/tw/a.txt.pnp") == PNPCT002 ]] && "$B/xorcheck" "$T/a.orig" "$T/tw/a.txt.pnp" "$T/media/KEYS/a.txt.pnp.key"' \

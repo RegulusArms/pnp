@@ -78,8 +78,8 @@ int cs_read(struct cstore *c, const struct crec *r, uint64_t off, void *buf, siz
 int cs_verify(struct cstore *c, char *err, size_t errlen);
 /* Finds a record by type/from/to/signer/set (-1 = any). 0 or -1. */
 int cs_find(struct cstore *c, int type, int from, int to, int signer, int set, struct crec *r);
-/* Copies every record of src addressed to (or written for) dst's owner into dst (moving a courier's contents onto
- * the self stick). */
+/* Copies every record of src into dst (moving a courier's contents onto the self stick; meet_collect first checks
+ * that each was written by the member the courier was visiting, for its owner). */
 int cs_copy_all(struct cstore *src, struct cstore *dst, char *err, size_t errlen);
 /* Overwrites everything up to the records' end (and the header) with fresh random bytes, then reads it all back
  * to check the overwrite happened (a stick that ignores writes or fakes its size is caught). */

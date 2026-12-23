@@ -1546,6 +1546,39 @@ static int sender_parse(const uint8_t *b, int *kind, struct rm_id *id, char *err
     return 0;
 }
 
+/* the container size for len bytes of contents: size when given, else the smallest power of two with room; 0 with
+ * err when they don't fit */
+static uint64_t fit(uint64_t len, uint64_t size, const char *const *in_paths, int nin, char *err, size_t errlen)
+{
+    uint64_t n = size ? size : auto_size(len);
+    if (n < len + RM_ROOM || n > RM_PKG_MAX_N) {
+        snprintf(err, errlen, "%s%s fit: a remote package holds at most n - %d bytes, n at most 256 GiB",
+                 nin > 1 ? "the files" : in_paths[0], nin > 1 ? " don't" : " doesn't", RM_ROOM);
+        return 0;
+    }
+    return n;
+}
+
+uint64_t rm_env_size(const char *const *in_paths, int nin, uint32_t reply_keys, uint64_t size, char *err,
+                     size_t errlen)
+{
+    int fds[RM_FILES_MAX];
+    uint64_t sizes[RM_FILES_MAX], len = 0;
+    uint8_t *list = NULL;
+    size_t llen = 0;
+    for (int i = 0; i < RM_FILES_MAX; i++)
+        fds[i] = -1;
+    int ok = inputs_open(in_paths, nin, fds, sizes, &list, &llen, &len, err, errlen) == 0;
+    for (int i = 0; i < RM_FILES_MAX && i < nin; i++)
+        if (fds[i] >= 0)
+            close(fds[i]);
+    free(list);
+    if (!ok)
+        return 0;
+    len += 8 + (reply_keys ? bundle_size(reply_keys) : 0); /* as rm_env_encrypt counts them */
+    return fit(len, size, in_paths, nin, err, errlen);
+}
+
 int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, const char *bundle_path,
                    const struct rm_bundle *b, uint32_t idx, const struct rm_id *sender, const char *reply_path,
                    uint64_t size, int force, struct pnp_rng *rng, char *err, size_t errlen)
@@ -1586,12 +1619,9 @@ int rm_env_encrypt(const char *const *in_paths, int nin, const char *out_path, c
     }
     put64(pre, rlen);
     len += 8 + rlen;
-    uint64_t n = size ? size : auto_size(len);
-    if (n < len + RM_ROOM || n > RM_PKG_MAX_N) {
-        snprintf(err, errlen, "%s doesn't fit: a remote package holds at most n - %d bytes, n at most 256 GiB",
-                 nin > 1 ? "the files" : in_paths[0], RM_ROOM);
+    uint64_t n = fit(len, size, in_paths, nin, err, errlen);
+    if (!n)
         goto out;
-    }
     struct src src = {nin, 0, fds, sizes, in_paths, sizes[0], list, llen, 0, pre, sizeof pre, 0, rfd, rlen};
     /* the key set */
     bfd = open(bundle_path, O_RDONLY | O_CLOEXEC);

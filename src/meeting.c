@@ -172,6 +172,25 @@ static int copy_record(struct cstore *self, const struct crec *src, struct cstor
     return cs_end(&w, err, errlen);
 }
 
+/* writes onto the courier, as signer `as` to o, the block of signer `blk_of`'s functions that o will split (the N·k
+ * functions at o's position in every slot of the full record r) */
+static int write_block(struct cstore *self, const struct crec *r, struct cstore *courier, const struct grp_set *s, int N,
+                       int as, int o, int blk_of, char *err, size_t errlen)
+{
+    uint64_t blk = (uint64_t)N * s->k * USS_FN_LEN, slot_len = (uint64_t)N * blk;
+    struct crec rec = {R_SIGN_BLOCK, as, o, as, 0, (uint64_t)s->slots * blk, 0};
+    rec.set = r->set;
+    struct cwriter w;
+    if (cs_begin(courier, &w, &rec, err, errlen) < 0)
+        return -1;
+    for (uint32_t sl = 0; sl < s->slots; sl++)
+        if (copy_part(self, r, sl * slot_len + (uint64_t)rpos(blk_of, o) * blk, blk, &w) < 0) {
+            snprintf(err, errlen, "%s: %s", courier->path, strerror(errno));
+            return -1;
+        }
+    return cs_end(&w, err, errlen);
+}
+
 int meet_round1(const struct grp *roster, struct cstore *self, struct cstore *courier, char *err, size_t errlen)
 {
     if (check_visit(roster, courier, 1, err, errlen) < 0)
@@ -190,17 +209,19 @@ int meet_round1(const struct grp *roster, struct cstore *self, struct cstore *co
         if (has_sig(roster, s)) {
             if (cs_find(self, R_SIGN_FULL, me, me, -1, si, &r) < 0)
                 goto missing;
-            uint64_t blk = (uint64_t)N * s->k * USS_FN_LEN, slot_len = (uint64_t)N * blk;
-            struct crec as = {R_SIGN_BLOCK, me, o, me, si, (uint64_t)s->slots * blk, 0};
-            struct cwriter w;
-            if (cs_begin(courier, &w, &as, err, errlen) < 0)
-                return -1;
-            for (uint32_t sl = 0; sl < s->slots; sl++)
-                if (copy_part(self, &r, sl * slot_len + (uint64_t)rpos(me, o) * blk, blk, &w) < 0) {
-                    snprintf(err, errlen, "%s: %s", courier->path, strerror(errno));
-                    return -1;
-                }
-            if (cs_end(&w, err, errlen) < 0)
+#ifdef PNP_TEST
+            /* test hook: PNP_TEST_COURIER_LIE=from, a laptop that writes a signer block in another member's name
+             * (the first member who is neither me nor the courier's owner) ahead of its own */
+            const char *lie = getenv("PNP_TEST_COURIER_LIE");
+            if (lie && strcmp(lie, "from") == 0)
+                for (int S = 0; S < roster->n; S++)
+                    if (S != me && S != o) {
+                        if (write_block(self, &r, courier, s, N, S, o, me, err, errlen) < 0)
+                            return -1;
+                        break;
+                    }
+#endif
+            if (write_block(self, &r, courier, s, N, me, o, me, err, errlen) < 0)
                 return -1;
         }
     }
@@ -210,8 +231,33 @@ missing:
     return -1;
 }
 
-int meet_collect(struct cstore *courier, struct cstore *self, char *err, size_t errlen)
+int meet_collect(const struct grp *roster, struct cstore *courier, struct cstore *self, char *err, size_t errlen)
 {
+    /* Everything on the courier was written by the member it was visiting (it is overwritten between visits), so
+     * every record must say so: from that member, to the owner. A record in another member's name was written by
+     * the visitor's laptop, and the visitor is who to redo the transfer with; taking it would let one member plant
+     * material under another's name (and have the checks at import blame that other member). */
+    uint64_t pos = 0;
+    struct crec r;
+    int st;
+    char a[48], b[48];
+    while ((st = cs_record(courier, &pos, &r)) == 0)
+        if (r.from != courier->visiting || r.to != self->owner) {
+            grp_member_name(roster, courier->visiting < roster->n ? courier->visiting : 0, a, sizeof a);
+            if (r.from != courier->visiting)
+                snprintf(err, errlen, "%s came back from %s carrying a record in %s's name; the courier was blank "
+                         "when %s got it, so %s's laptop wrote it: refused; redo this transfer with %s", courier->path,
+                         a, grp_member_name(roster, r.from < roster->n ? r.from : 0, b, sizeof b), a, a, a);
+            else
+                snprintf(err, errlen, "%s came back from %s carrying a record addressed to %s, not to you: refused; "
+                         "redo this transfer with %s", courier->path, a,
+                         grp_member_name(roster, r.to < roster->n ? r.to : 0, b, sizeof b), a);
+            return -1;
+        }
+    if (st < 0) {
+        snprintf(err, errlen, "%s: its records are damaged: redo this transfer", courier->path);
+        return -1;
+    }
     if (cs_copy_all(courier, self, err, errlen) < 0)
         return -1;
     return cs_overwrite(courier, err, errlen);

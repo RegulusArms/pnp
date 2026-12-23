@@ -129,7 +129,11 @@ signatures add three assumptions of their own:
   back every courier between visits, and this also assumes nobody recovers what the overwrite didn't reach while
   holding it: remapped sectors on a spinning disk (preferred), or wear-levelled copies inside a flash chip.
 - **No restored key files:** a signing slot or pad range used twice breaks everything. pnp burns each one before
-  using it, but a group folder restored from a backup would bring used ones back.
+  using it (and two pnp processes on one group folder take turns, through a lock on the pool or signing file), but
+  a group folder restored from a backup, or a copy of one, would bring used ones back.
+- **The kill threshold counts signatures over one notice:** a member's signature counts only for the exact notice
+  it was checked over, so no member can put a notice of their own under another member's notice ID to borrow that
+  member's signature. A killed set's signatures are refused from then on.
 
 Validity windows rely on honest members' clocks (each checks messages against its own clock), not on cryptography.
 Who talks to whom is hidden from outsiders, but timing isn't, and neither are file sizes unless messages are sent

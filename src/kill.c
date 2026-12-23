@@ -11,9 +11,16 @@
  *
  * Received notices are kept in the group's kills/ folder as <notice ID>.pnp-kill, with <notice ID>.state beside it:
  * which signers have been checked (a seal can only be checked once: checking uses it up) and whether it's applied.
- * Notices also travel inside every message (kill_bundle / kill_absorb), so a kill spreads with ordinary traffic. */
+ * Notices also travel inside every message (kill_bundle / kill_absorb), so a kill spreads with ordinary traffic.
+ *
+ * A signature counts for a notice only as checked over exactly that notice's frame. So the state file carries a
+ * BLAKE2b of the frame the checks were made over, and checks are voided when the frame differs; and a notice that
+ * arrives under the ID of one already held is merged only when its frame is byte for byte the same, otherwise it is
+ * ignored. Without both, a member could put a notice of their own under another member's notice ID and have that
+ * member's (already counted) signature make up the threshold for theirs. */
 #define _GNU_SOURCE
 #include "kill.h"
+#include "blake2b.h"
 #include "fileio.h"
 #include "gmsg.h"
 #include "uss.h"
@@ -30,9 +37,9 @@
 #include <unistd.h>
 
 static const char MAGIC_KILL[8] = {'P', 'N', 'P', 'K', 'L', '0', '0', '1'};
-static const char MAGIC_STATE[8] = {'P', 'N', 'P', 'K', 'S', '0', '0', '1'};
+static const char MAGIC_STATE[8] = {'P', 'N', 'P', 'K', 'S', '0', '0', '2'};
 #define KILL_FILE_MAX (64u << 20)
-#define STATE_LEN (8 + 1 + 32)
+#define STATE_LEN (8 + 1 + 32 + 32) /* magic, applied, checked signers, BLAKE2b-256 of the frame they were checked over */
 
 static void put32(uint8_t *b, uint32_t v)
 {
@@ -72,8 +79,8 @@ int kill_parse(const uint8_t *b, size_t len, struct kill_notice *k)
     k->scope = b[40], k->member = b[41], k->reason = b[42], k->nsets = b[43];
     k->suspect_day = (int32_t)get32(b + 44), k->suspect_member = b[48], k->suspect_slot = get32(b + 52);
     if (k->scope < KS_SETS || k->scope > KS_LEAVE || k->reason < GRP_R_COMPROMISED || k->reason > GRP_R_ENDED ||
-        k->nsets > KILL_MAX_SETS || (k->scope == KS_SETS) != (k->nsets > 0))
-        return -1;
+        k->nsets > KILL_MAX_SETS || (k->scope == KS_SETS) != (k->nsets > 0) || b[49] || b[50] || b[51])
+        return -1; /* the zero bytes must be zero: one frame, one way to write it (serialise gives these bytes back) */
     k->frame_len = 56 + (size_t)k->nsets * GRP_ID_LEN;
     if (len < k->frame_len + 1)
         return -1;
@@ -228,20 +235,34 @@ static int write_whole(const struct grp *g, const char *path, const uint8_t *b, 
     return ok ? 0 : -1;
 }
 
+/* whether a parsed notice is for this group and names only members it has (a notice at the threshold is applied
+ * to the group file, which refuses a member index past the roster: so one is refused here, by every reader) */
+static int fits(const struct grp *g, const struct kill_notice *k)
+{
+    return memcmp(k->group, g->id, GRP_ID_LEN) == 0 && k->suspect_member < g->n &&
+           ((k->scope != KS_MEMBER && k->scope != KS_LEAVE) || k->member < g->n);
+}
+
 struct kstate {
     int applied;
-    uint8_t checked[32]; /* signers whose signature has been checked */
+    uint8_t checked[32]; /* signers whose signature has been checked, over the frame hashed in frame_hash */
+    uint8_t frame_hash[32];
 };
 
-static void state_load(const struct grp *g, const uint8_t id[GRP_ID_LEN], struct kstate *st)
+/* The state of the notice with this ID, for the frame given: checks recorded over a different frame are void (they
+ * said nothing about this one), so they are dropped and the signatures are checked again. */
+static void state_load(const struct grp *g, const uint8_t id[GRP_ID_LEN], const uint8_t *frame, size_t flen,
+                       struct kstate *st)
 {
     memset(st, 0, sizeof *st);
+    pnp_blake2b(st->frame_hash, sizeof st->frame_hash, frame, flen);
     char *p = kills_path(g, id, ".state");
     size_t len = 0;
     uint8_t *b = p ? read_small(p, STATE_LEN, &len) : NULL;
     if (b && len == STATE_LEN && memcmp(b, MAGIC_STATE, 8) == 0) {
         st->applied = b[8] == 1;
-        memcpy(st->checked, b + 9, 32);
+        if (memcmp(b + 41, st->frame_hash, 32) == 0)
+            memcpy(st->checked, b + 9, 32);
     }
     free(b), free(p);
 }
@@ -252,55 +273,66 @@ static int state_save(const struct grp *g, const uint8_t id[GRP_ID_LEN], const s
     memcpy(b, MAGIC_STATE, 8);
     b[8] = (uint8_t)st->applied;
     memcpy(b + 9, st->checked, 32);
+    memcpy(b + 41, st->frame_hash, 32);
     char *p = kills_path(g, id, ".state"), err[256] = "";
     int r = p ? write_whole(g, p, b, sizeof b, err, sizeof err) : -1;
     free(p);
     return r;
 }
 
-/* stores a notice in kills/, merging its signatures with a copy already there; 0 */
+/* Stores a notice in kills/. A copy already there with the same frame, byte for byte, keeps its signatures and gains
+ * the arriving ones it lacks; one with a different frame under this ID stays as it is and the arriving notice is
+ * ignored. 0 stored or merged, 1 ignored, -1 on an error. */
 static int store_notice(struct grp *g, const struct kill_notice *in)
 {
     char *p = kills_path(g, in->id, ".pnp-kill");
-    if (!p)
+    size_t inlen;
+    uint8_t *inb = serialise(in, &inlen); /* the arriving frame: its first frame_len bytes */
+    if (!p || !inb) {
+        free(p), free(inb);
         return -1;
+    }
     size_t len = 0;
     uint8_t *b = read_small(p, KILL_FILE_MAX, &len);
-    /* the notice to keep: the one arriving (with its own copies of the signatures), plus any signatures the copy
-     * already stored has that it lacks */
-    struct kill_notice fresh, have;
-    memcpy(&fresh, in, sizeof fresh);
-    fresh.sig = NULL;
-    fresh.nsig = 0;
-    for (int i = 0; i < in->nsig; i++)
-        add_sig(&fresh, in->sig[i].signer, in->sig[i].kind, in->sig[i].data, in->sig[i].len);
-    int changed = 1, ret = 0;
-    if (b && kill_parse(b, len, &have) == 0) {
-        if (memcmp(have.group, in->group, GRP_ID_LEN) == 0 && have.frame_len == in->frame_len) {
-            for (int j = 0; j < have.nsig; j++) {
-                int known = 0;
-                for (int i = 0; i < fresh.nsig; i++)
-                    known |= fresh.sig[i].signer == have.sig[j].signer;
-                if (!known)
-                    add_sig(&fresh, have.sig[j].signer, have.sig[j].kind, have.sig[j].data, have.sig[j].len);
-            }
-            changed = fresh.nsig > have.nsig; /* nothing new: leave the stored copy as it is */
-        }
+    struct kill_notice keep, have;
+    int changed = 1, ret = 0, held = b && kill_parse(b, len, &have) == 0;
+    if (held && (have.frame_len != in->frame_len || memcmp(b, inb, in->frame_len) != 0)) {
         kill_free(&have);
+        ret = 1;
+        goto out;
     }
-    struct kill_notice *keep = &fresh;
-    free(b);
+    if (held) {
+        keep = have; /* the stored copy's signatures as they are, plus the arriving ones from other signers */
+        for (int i = 0; i < in->nsig; i++) {
+            int known = 0;
+            for (int j = 0; j < have.nsig; j++)
+                known |= have.sig[j].signer == in->sig[i].signer;
+            if (!known)
+                add_sig(&keep, in->sig[i].signer, in->sig[i].kind, in->sig[i].data, in->sig[i].len);
+        }
+        changed = keep.nsig > have.nsig; /* nothing new: leave the stored copy as it is */
+    } else {
+        memcpy(&keep, in, sizeof keep);
+        keep.sig = NULL;
+        keep.nsig = 0;
+        for (int i = 0; i < in->nsig; i++)
+            add_sig(&keep, in->sig[i].signer, in->sig[i].kind, in->sig[i].data, in->sig[i].len);
+    }
     if (changed) {
         size_t n;
-        uint8_t *out = serialise(keep, &n);
+        uint8_t *out = serialise(&keep, &n);
         char err[256] = "";
         ret = out ? write_whole(g, p, out, n, err, sizeof err) : -1;
         free(out);
     }
-    kill_free(keep);
-    free(p);
+    kill_free(&keep);
+out:
+    free(b), free(inb), free(p);
     return ret;
 }
+
+static const char IGNORED_NOTE[] =
+    "a kill notice arrived under the ID of one already held, with different content: it was ignored";
 
 int kill_tolerance_left(const struct grp *g)
 {
@@ -415,10 +447,14 @@ static int check_sig(struct grp *g, const uint8_t *frame, size_t flen, const str
 static int process_one(struct grp *g, const uint8_t *b, size_t len, void (*say)(const char *fmt, ...))
 {
     struct kill_notice k;
-    if (kill_parse(b, len, &k) < 0 || memcmp(k.group, g->id, GRP_ID_LEN) != 0)
+    if (kill_parse(b, len, &k) < 0)
         return 0;
+    if (!fits(g, &k)) {
+        kill_free(&k);
+        return 0;
+    }
     struct kstate st;
-    state_load(g, k.id, &st);
+    state_load(g, k.id, b, k.frame_len, &st);
     int changed = 0;
     for (int i = 0; i < k.nsig; i++) {
         int sg = k.sig[i].signer;
@@ -480,8 +516,8 @@ int kill_process(struct grp *g, const char *extra_dir, void (*say)(const char *f
             uint8_t *b = read_small(p, KILL_FILE_MAX, &len);
             struct kill_notice k;
             if (b && kill_parse(b, len, &k) == 0) {
-                if (memcmp(k.group, g->id, GRP_ID_LEN) == 0)
-                    store_notice(g, &k);
+                if (fits(g, &k) && store_notice(g, &k) == 1 && say)
+                    say("%s: %s", p, IGNORED_NOTE);
                 kill_free(&k);
             }
             free(b), free(p);
@@ -530,9 +566,9 @@ int kill_pending_for(struct grp *g, const struct grp_set *s)
         size_t len = 0;
         uint8_t *b = read_small(p, KILL_FILE_MAX, &len);
         struct kill_notice k;
-        if (b && kill_parse(b, len, &k) == 0) {
+        if (b && kill_parse(b, len, &k) == 0 && fits(g, &k)) {
             struct kstate st;
-            state_load(g, k.id, &st);
+            state_load(g, k.id, b, k.frame_len, &st);
             int count = 0;
             for (int i = 0; i < g->n; i++)
                 count += grp_bit(st.checked, i);
@@ -589,8 +625,11 @@ void kill_absorb(struct grp *g, const uint8_t *b, size_t len, void (*say)(const 
             break;
         struct kill_notice k;
         if (kill_parse(b + at, n, &k) == 0) {
-            if (memcmp(k.group, g->id, GRP_ID_LEN) == 0 && store_notice(g, &k) == 0)
+            int r = fits(g, &k) ? store_notice(g, &k) : -1;
+            if (r == 0)
                 any = 1;
+            else if (r == 1 && say)
+                say("%s", IGNORED_NOTE);
             kill_free(&k);
         }
         at += n;
@@ -610,6 +649,14 @@ int kill_make(struct grp *g, int scope, int member, const uint8_t (*sets)[GRP_ID
         snprintf(err, errlen, "getrandom: %s", strerror(errno));
         return -1;
     }
+#ifdef PNP_TEST
+    /* test hook: the notice's ID chosen (32 hex digits), so a test can make two notices under one ID */
+    const char *fixed_id = getenv("PNP_TEST_KILL_ID");
+    if (fixed_id && grp_unhex(fixed_id, k.id) < 0) {
+        snprintf(err, errlen, "PNP_TEST_KILL_ID isn't 32 hex digits");
+        return -1;
+    }
+#endif
     k.scope = scope, k.member = member, k.reason = reason, k.nsets = nsets;
     if (nsets)
         memcpy(k.sets, sets, (size_t)nsets * GRP_ID_LEN);
@@ -635,7 +682,7 @@ int kill_make(struct grp *g, int scope, int member, const uint8_t (*sets)[GRP_ID
     if (ok) {
         store_notice(g, &k);
         struct kstate st;
-        memset(&st, 0, sizeof st);
+        state_load(g, k.id, b, k.frame_len, &st);
         grp_set_bit(st.checked, g->me);
         state_save(g, k.id, &st);
         process_one(g, b, n, NULL);
@@ -659,6 +706,10 @@ int kill_cosign(struct grp *g, const char *path, char *err, size_t errlen)
         return -1;
     }
     int ret = -1;
+    if (!fits(g, &k)) {
+        snprintf(err, errlen, "%s names a member this group doesn't have: refused", path);
+        goto out;
+    }
     for (int i = 0; i < k.nsig; i++)
         if (k.sig[i].signer == g->me) {
             snprintf(err, errlen, "you have already signed this notice");
@@ -672,7 +723,10 @@ int kill_cosign(struct grp *g, const char *path, char *err, size_t errlen)
         snprintf(err, errlen, "this notice already carries every signature it can");
         goto out;
     }
-    store_notice(g, &k);
+    if (store_notice(g, &k) == 1) {
+        snprintf(err, errlen, "a notice with this ID but different content is already held: %s isn't signed", path);
+        goto out;
+    }
     kill_process(g, NULL, NULL); /* check the signatures already there first, while their items are fresh */
     struct kill_sig mine = {0, 0, NULL, 0};
     int signed_ok = sign_frame(g, b, k.frame_len, &mine, err, errlen) == 0 &&
@@ -685,7 +739,7 @@ int kill_cosign(struct grp *g, const char *path, char *err, size_t errlen)
     if (nb && write_whole(g, path, nb, n, err, errlen) == 0) {
         store_notice(g, &k);
         struct kstate st;
-        state_load(g, k.id, &st);
+        state_load(g, k.id, nb, k.frame_len, &st);
         grp_set_bit(st.checked, g->me);
         state_save(g, k.id, &st);
         process_one(g, nb, n, NULL);

@@ -99,7 +99,9 @@ pnp --meet --self /dev/sdX1 --courier /dev/sdY1
 2. **Two rounds of courier swaps.** The wizard says, step by step, whose courier to hand on and whose you'll get.
    Your laptop writes onto the courier it receives, you hand it straight back, and when your own courier returns
    your laptop moves its contents onto your self drive, overwrites it and reads it back. Each step is checked: a
-   courier addressed to someone else is refused.
+   courier addressed to someone else is refused, and so is a courier that comes back carrying a record in any name
+   but that of the member who had it (only their laptop could have written it; the wizard says whose laptop, and to
+   redo that transfer with them).
 3. **The check.** Each laptop verifies a test signature and a test seal from every other member, in memory, and
    shows a ✓ for each.
 
@@ -156,6 +158,10 @@ In the interactive mode (`pnp` alone), the same actions are a key away:
 - **A message names its sender and recipients** inside both the signature and the encryption. So a signed message
   passed on to someone else shows who it was originally sent to (Davis, 2001).
 - **Messages arriving out of order** are found up to 16 items ahead; `--lookahead N` looks further.
+- **Two pnp processes at once** on the same group (a shell loop sending in parallel, the interactive mode beside a
+  command) take turns: a pool or signing file is locked while an item or slot is taken from it, so the second waits
+  for the first and takes the next one. The lock is between processes using that file; a copy of a group folder is
+  a two-time pad whatever they do, which is why one is never to be made.
 - **A signature isn't exact** when any of its tags fails to match. An honest signer's signatures, checked with
   undamaged keys, are always exact,
   so pnp reports any other as "NOT EXACT: someone tampered with it", even when it's still accepted at a lower
@@ -171,7 +177,13 @@ Each key set is valid for its window, in the group's time zone.
 - **Receiving** is refused once the **receiver's own clock** is past the window plus the grace days. So a stolen
   key set is useless afterwards, whatever date a forger writes into a message.
 - **When a window has closed,** the next run of pnp wipes the set's unused slots and pad.
-- **Verify keys** are kept for disputes, unless the group set a dispute period.
+- **Verify keys** are kept for disputes, unless the group set a dispute period. A signature from a closed set (or
+  from a replaced one, after a re-meeting) still checks for as long as they are kept: those keys were never reported
+  compromised.
+- **A killed set's signatures are refused,** detached or inside a kept message, with the kill named (and, when the
+  notice gave one, the date or slot its keys are suspect from). The group reported those keys compromised (or
+  ended), so a signature made with them says nothing about who made it. A message's signature must also be from the
+  key set the message was sent with.
 - **The clock guard:** if the laptop's clock goes back before a day pnp has already seen, pnp stops until you
   confirm with `--clock-ok`.
 
@@ -189,6 +201,11 @@ Windows are a group policy enforced by honest members' clocks. pnp has no networ
   - In a pair, either person can kill alone.
 - **How notices spread:** pnp checks for notices in the group's `kills/` folder and the current folder before every
   action, and passes them on inside every message.
+- **What a signature counts for:** exactly the notice it was checked over. A notice that arrives under the ID of one
+  already held is merged with it only when its content is the same byte for byte; otherwise it is ignored and pnp
+  says so. (Without this, one member could put a notice of their own under another member's notice ID and have that
+  member's own, already counted, signature make up the threshold for it.) A notice naming a member the group doesn't
+  have is refused by every reader.
 - **Leaving:** `pnp --leave` ends your own signing keys and pools, and only yours. The others carry on, warned that
   their tolerance for cheaters is now lower, until they meet again. You keep your verify keys unless you add
   `--wipe-verify`.

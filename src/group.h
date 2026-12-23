@@ -162,4 +162,10 @@ int grp_find_all(const char *root, char **dirs, int max);
 /* the creation of a group's files from a roster (meeting.c and the test setup) */
 int grp_mkdirs(const struct grp *g, char *err, size_t errlen);
 
+#ifdef PNP_TEST
+/* test hook: with PNP_TEST_LOCK_PAUSE=PATH, stops between reading a counter and saving it (pool_reserve, uss_sign),
+ * creating PATH.paused to say so, until PATH exists: tests/group.sh widens the window two processes race in */
+void grp_test_pause(void);
+#endif
+
 #endif

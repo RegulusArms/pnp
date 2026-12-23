@@ -673,6 +673,12 @@ static int check_signature(struct grp *g, int fd, const struct frame *f, struct 
         snprintf(err, errlen, "the signature inside is from a different member than the sender: refused");
         return -1;
     }
+    /* a message is signed with the key set it is sent with (msg_send): a signature from another set inside it was
+     * put there by hand (uss_verify has already refused a killed set's) */
+    if (res->set && memcmp(ur.set_id, res->set->id, GRP_ID_LEN) != 0) {
+        snprintf(err, errlen, "the signature inside is from a different key set than the message: refused");
+        return -1;
+    }
     res->sig_level = ur.level, res->sig_exact = ur.exact, res->sig_reused = ur.reused;
     return 0;
 }

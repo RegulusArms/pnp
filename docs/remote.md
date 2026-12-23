@@ -364,11 +364,13 @@ The package names no one: only the bundle ID and the key number are in the clear
 **Several files in one package.** Given more than one file, `--to` writes one package (`FIRST+N.pnp`, N being how
 many more, unless `-o`) that holds them all, using one key. Their names (each file's own name, without its folder)
 and sizes go inside the container, encrypted, ahead of the files: the package shows only its size bucket, not how
-many files there are or what they're called. Names must all be different; the files are checked before a key is
-taken. Decrypting makes a **new folder** named after the package (`report.pnp` gives `report/`), built under a
-hidden name beside it and renamed into place only after the signature and the integrity check pass. A folder of
-that name already there is refused, or with `-f` moved aside to `report.old-1` (never deleted). Files only: folders
-aren't packed. A single file still makes the same package as before (PNPRC001), decrypted to a file.
+many files there are or what they're called. Names must all be different. The files may come from any number of
+folders (each is let into the run's sandbox); whatever would stop the send (a file that can't be read, a name that
+can't go in, files that don't fit `--size`) is checked before a key is taken, so a refused send costs none.
+Decrypting makes a **new folder** named after the package (`report.pnp` gives `report/`), built under a hidden name
+beside it and renamed into place only after the signature and the integrity check pass. A folder of that name
+already there is refused, or with `-f` moved aside to `report.old-1` (never deleted). Files only: folders aren't
+packed. A single file still makes the same package as before (PNPRC001), decrypted to a file.
 
 **Receiving.** `pnp -d FILE.pnp`: the private bundle (from `-k`, beside the package, in the current folder, or in
 the code cylinder's `pnp-remote/bundles/`; the interactive mode also looks at the top of each drive) says whom it was made for. The signature is checked against that

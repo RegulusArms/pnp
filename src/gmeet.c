@@ -192,7 +192,7 @@ int pnp_test_setup(const char *spec, const char *dir)
                 if (cs_address(&cour[o], m, round, err, sizeof err) < 0 ||
                     (round == 1 ? meet_round1(&ros[m], &self[m], &cour[o], err, sizeof err)
                                 : meet_round2(&ros[m], &self[m], &cour[o], err, sizeof err)) < 0 ||
-                    meet_collect(&cour[o], &self[o], err, sizeof err) < 0)
+                    meet_collect(&ros[o], &cour[o], &self[o], err, sizeof err) < 0)
                     goto fail;
             }
         if (round == 1)
@@ -574,7 +574,7 @@ static int rounds(struct wiz *w, struct pnp_rng *rng)
                 goto fail;
             }
             free(p);
-            if (meet_collect(&own, &self, err, sizeof err) < 0) {
+            if (meet_collect(g, &own, &self, err, sizeof err) < 0) {
                 cs_close(&own);
                 goto fail;
             }

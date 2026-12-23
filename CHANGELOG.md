@@ -2,6 +2,38 @@
 
 What changed in each version of pnp, newest first.
 
+## 0.1.2-alpha.3
+
+Fixes from a code review of the whole program: one way to meet a group's kill threshold with a single signature,
+two cases where single use didn't hold between processes, and two places the interactive mode trusted a file name.
+No file format changes; the kill state files in a group folder are rewritten on first use.
+
+- **A kill notice's signatures count only for the content they signed.** A notice arriving under the ID of one
+  already held is merged only when its content is byte for byte the same; otherwise it's ignored and a note says
+  so. The checks recorded for a notice are kept with a hash of what was checked, and dropped when that differs.
+  Before, a member could put a notice of their own under another member's notice ID and have that member's
+  already-counted signature make up the threshold for it. Notices naming a member the group doesn't have are
+  refused by every reader (they could leave the group folder unreadable).
+- **Two pnp processes on one cylinder take turns on a pool or a signing file** (a file lock held from reading the
+  counter to writing it back). Before, two sends or two signatures started together could use the same pad range
+  or the same signing slot.
+- **Signatures made with a killed key set are refused**, with the kill named, whether detached or inside a kept
+  message. A message's signature must also come from the message's own key set. Closed and replaced sets still
+  verify while their verify keys are kept (the dispute period).
+- **A courier record is accepted only from the member the courier was handed to.** A laptop that writes a record
+  in another member's name is refused when the courier comes back, and the wizard names that laptop's owner
+  instead of the member it impersonated.
+- **PNP Remote's `--to` fences in every file's folder, however many there are**, and checks everything that could
+  stop the send (files that don't fit `--size`, the layer processes gone) before a paired key is taken, so a
+  refused send costs no key. Before, files in more than about a dozen different folders either failed to open
+  after the key was already recorded as used (a key lost) or, with more, ran with the sandbox silently off.
+- **The interactive mode cleans every file name it prints after leaving its screen**: the name of a remote
+  package being decrypted and of a container a decoy key is made for. A received file whose name carried a
+  terminal escape sequence could drive the terminal when opened.
+- **A generated passphrase is cleared from the terminal's scroll-back too** (where the terminal honours it) once
+  Enter is pressed, and the prompt says to run `clear` or close the terminal if it's still there a scroll up.
+  It's written to the terminal straight from locked memory, so no copy sits in stdio's buffer.
+
 ## 0.1.2-alpha.2
 
 PNP Remote's single-use keys hold when two decrypts run at once, and a key that couldn't be destroyed is reported

@@ -107,6 +107,21 @@ static void flush_screen(void)
     scr_len = 0;
 }
 
+/* writes n bytes of s straight to the terminal, around stdio: for the generated passphrase, so no copy of it is
+ * left in stdout's buffer (ordinary heap, never wiped) */
+static void put_raw(const char *s, size_t n)
+{
+    for (size_t off = 0; off < n;) {
+        ssize_t w = write(STDOUT_FILENO, s + off, n - off);
+        if (w < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        off += (size_t)w;
+    }
+}
+
 static void get_size(void)
 {
     struct winsize w;
@@ -1602,14 +1617,21 @@ static int run_encrypt(int nsel)
         if (ep.gen) {
             if (pnp_make_passphrase(ep.words, passbuf, PNP_PASS_MAX, 0) < 0)
                 goto done;
-            printf("\nYour passphrase (%d words from the EFF list, about %d bits):\n\n    %s\n\n"
-                   "Write it down now and keep it apart from the key: without it the files can't be decrypted.\n",
-                   ep.words, ep.words * 1292 / 100, passbuf);
+            printf("\nYour passphrase (%d words from the EFF list, about %d bits):\n\n    ", ep.words,
+                   ep.words * 1292 / 100);
+            fflush(stdout);
+            put_raw(passbuf, strlen(passbuf)); /* from the locked buffer itself: no copy in stdio's */
+            printf("\n\nWrite it down now and keep it apart from the key: without it the files can't be decrypted.\n"
+                   "After Enter the screen and the terminal's scroll-back are cleared, where the terminal\n"
+                   "allows it. If yours still shows the passphrase a scroll up, run clear or close the terminal.\n");
             if (wait_enter("Press Enter once it's written down.") < 0) {
                 ret = -1;
                 goto done;
             }
-            printf("\033[2J\033[H"); /* off the screen once written down */
+            /* off the screen once written down: ED 2 alone leaves it in the scroll-back of terminals that scroll
+             * erased lines into their history (VTE), so ED 3 clears the scroll-back too, where it's honoured */
+            printf("\033[H\033[2J\033[3J");
+            fflush(stdout);
         } else {
             long n = pnp_read_passphrase(NULL, 1, passbuf, PNP_PASS_MAX, err, sizeof err);
             if (n < 0) {
@@ -1636,7 +1658,10 @@ static int run_encrypt(int nsel)
             if (dc.check[c])
                 checks[nc++] = dc.cand[c];
         struct decoy_opts dopt = {dc.at_set, dc.at, checks, nc};
-        printf("--- a decoy key for %s\n", dc.ct);
+        char shown[sizeof dc.ct];
+        snprintf(shown, sizeof shown, "%s", dc.ct);
+        pnp_clean(shown); /* the container's name, like every name printed off the full screen */
+        printf("--- a decoy key for %s\n", shown);
         fflush(stdout);
         int r = pnp_decoy(dc.ct, dc.innocent, &dopt, outs, ep.shares ? nouts : 1, ep.shares, ep.force, 0, &po,
                           ep.padded);
@@ -2577,8 +2602,11 @@ static void remote_decrypt(const char *name)
     use_cylinder(1);
     int have = find_bundle_key(name, bkey, sizeof bkey) == 0;
     char *bk[1] = {bkey};
+    char shown[PATH_MAX];
+    snprintf(shown, sizeof shown, "%s", name);
+    pnp_clean(shown); /* a received package may carry any name */
     term_leave();
-    printf("pnp: decrypting %s\n\n", name);
+    printf("pnp: decrypting %s\n\n", shown);
     fflush(stdout);
     pnp_remote_decrypt(name, bk, have, NULL, 0, NULL, 0);
     fflush(stdout);

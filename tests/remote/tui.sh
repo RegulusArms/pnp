@@ -159,6 +159,15 @@ check 'grep -qF "identity $EVIL (v3 fingerprint)" "$T/tui.out" && ! rawname "$T/
 rtui "$RD/te" "$DS" 'Gk\r\nq' # the bundle above it, Enter: its details
 check 'grep -qF "owner: $EVIL" "$T/tui.out" && ! rawname "$T/tui.out"' \
     "interactive: a bundle's details show its owner's name with control characters as ?"
+# a received package saved under a name carrying a terminal control sequence (OSC 0 sets the window title): the line
+# printed off the full screen before decrypting shows it with ?, and the sequence's bytes never reach the terminal
+trust a Bob && BE=$(bundle Bob Alice 1) && echo "to Bob" >"$RD/a/zzz.txt" && as a -q --to "$BE" --identity Alice.pnp-id zzz.txt
+EVPKG="zzz$(printf '\033]0;PWNED\a').pnp"
+mkdir -p "$RD/tp" && cp "$RD/a/zzz.txt.pnp" "$RD/tp/$EVPKG" && cp "$BE.key" "$RD/tp/"
+rtui "$RD/tp" "$RD/b/state" 'G\rj\r\nq' # the package (the last entry), Enter, I understand, continue
+check 'grep -aqF "pnp: decrypting zzz?]0;PWNED?.pnp" "$T/tui.out" && ! grep -aqF "$(printf "\033]0;")" "$T/tui.out" &&
+       cmp -s "$RD/tp/${EVPKG%.pnp}" "$RD/a/zzz.txt"' \
+    "interactive: decrypting a package with control characters in its name shows them as ? off the full screen"
 v1_files "$RD/v1" && mkdir -p "$RD/old" && cp "$RD/v1/old.pnp" "$RD/old/"
 rtui "$RD/old" "$DS" 'G\rq' # old.pnp, Enter
 check 'grep -q "Remote (retired)" "$T/tui.out" && grep -q "Remote v1 was retired; pnp 0.1.1-alpha.12 and earlier read it" "$T/tui.out" &&

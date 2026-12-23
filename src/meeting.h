@@ -23,7 +23,7 @@ int meet_make_splits(const struct grp *roster, struct cstore *self, struct pnp_r
 int meet_round2(const struct grp *roster, struct cstore *self, struct cstore *courier, char *err, size_t errlen);
 /* The owner, with their courier back: checks it, moves its records onto the self stick, overwrites it and reads
  * it back. */
-int meet_collect(struct cstore *courier, struct cstore *self, char *err, size_t errlen);
+int meet_collect(const struct grp *roster, struct cstore *courier, struct cstore *self, char *err, size_t errlen);
 /* At home: makes the group folder under root from the self stick, then checks every test signature and seal.
  * Prints nothing; on success *dir is the new folder (malloc'd). */
 int meet_import(struct cstore *self, const char *root, char **dir, char *err, size_t errlen);
